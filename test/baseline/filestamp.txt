@@ -1,0 +1,4 @@
+fileStamp 形如 2026-12-05-16-58-01: true
+里面没有冒号: true
+前 10 位就是日期: true
+拒绝带冒号的文件名: line 9:49: cannot write 2020-01-01-00:00:00.save: ':' is not allowed in Windows file names (use '-' or '_')

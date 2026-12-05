@@ -1817,6 +1817,16 @@ print((b - a) / 86400000)   # 从元旦到今天过了多少天
 所以 `timeParts(1764935123)` 和 `timeParts(1764935123000)` 结果一样。
 `lib/time.esc` 里的 `dateOf` / `stamp` / `nowStamp` / `weekdayName` 都不用改，`duration(秒)` 仍然吃秒。
 
+**名字里带时间的文件**：`timeOf()` 给的是 `16:58:01`，冒号在 Windows 文件名里是非法的，
+拼进路径会报 `cannot write ...: ':' is not allowed in Windows file names`。
+用 `tm.fileStamp(ts)` 代替，它给 `2026-12-05-16-58-01`，能直接当文件名：
+
+```esc
+import lib/time.esc as tm
+str f = tm.fileStamp(now()) + ".save"
+writeFile(f, "玩家名字：happ")
+```
+
 ## 标准库
 
 `lib/` 下 29 个模块：math、array、str、io、fmt、rand、num、algo、set、dict、path、json、csv、mat、

@@ -2,6 +2,29 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.22.1 — 2026-12-05
+
+### 语言
+
+- **写文件失败时把原因说清楚**：`writeFile` / `appendFile` 由于文件名含 `: * ? " < > |`
+  写不进去时，以前只说 `cannot write xxx`，现在会指名道姓：
+
+  ```
+  cannot write 2026-12-05-16:52:37.save: ':' is not allowed in Windows file names (use '-' or '_')
+  ```
+
+  踩坑场景：把 `timeOf()` 的 `16:52:37` 直接拼进文件名。
+
+### 标准库
+
+- `lib/time.esc` 新增 **`fileStamp(ts)`**：`2026-12-05-16-58-01`，能直接当文件名用
+  （`stamp()` 那种带冒号的只能给人看，不能进路径）。
+
+### 测试
+
+- 新增 `test\filestamp.esc`：`fileStamp` 形状、无冒号、前 10 位等于 `dateOf`、
+  带冒号的路径被拒且错误消息可读。
+
 ## 0.22.0 — 2026-12-05
 
 ### 语言

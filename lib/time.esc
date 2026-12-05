@@ -64,6 +64,13 @@ func yearOf(int ts) -> int { array p = timeParts(ts); return p[0] }
 func monthOf(int ts) -> int { array p = timeParts(ts); return p[1] }
 func dayOf(int ts) -> int { array p = timeParts(ts); return p[2] }
 
+# 能直接当文件名的完整时间：2026-12-05-16-58-01
+# （Windows 文件名不许带 ":"，所以 stamp 那种 16:58:01 拼进文件名会写不进去）
+func fileStamp(int ts) -> str {
+    array p = timeParts(ts)
+    return format("%d-%s-%s-%s-%s-%s", p[0], pad2(p[1]), pad2(p[2]), pad2(p[3]), pad2(p[4]), pad2(p[5]))
+}
+
 # 从 "2026-01-01" 或 "2026-01-01 08:30:00" 还原时间戳
 func parseStamp(str s) -> int {
     str t = s.trim()

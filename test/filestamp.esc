@@ -1,0 +1,11 @@
+import lib/time.esc as tm
+# 文件名不能带 :（Windows），fileStamp 给的是能直接用的那种
+str s = tm.fileStamp(now())
+print("fileStamp 形如 2026-12-05-16-58-01:", s.len() == 19 and s[4] == "-" and s[10] == "-" and s[13] == "-")
+print("里面没有冒号:", s.find(":") == -1)
+print("前 10 位就是日期:", s[0:10] == tm.dateOf(now()))
+
+# 带冒号的文件名写不进去，报错要说清原因
+try { writeFile("2020-01-01-00:00:00.save", "x") } catch (str e) {
+    print("拒绝带冒号的文件名:", e)
+}

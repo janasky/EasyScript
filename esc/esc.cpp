@@ -4817,7 +4817,21 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         if (!filePathArg(args, 0, fn.c_str(), path)) return Variant::makeBool(false);
         std::string text = toStr(args[1]);
         bool ok = saveTextFile(path, text, fn == "appendFile");
-        if (!ok && g_exec) perr("cannot write %s\n", path.c_str());
+        if (!ok && g_exec)
+        {
+#ifdef _WIN32
+            // 失败最常见的原因就是文件名里带了 Windows 不让用的字符，
+            // 比如把 timeOf() 的 "16:52:37" 直接拼进文件名，要把话说清楚
+            size_t at = path.find_first_of("<>:\"|?*");
+            if (at != std::string::npos && !(path[at] == ':' && at == 1))
+                perr("cannot write %s: '%c' is not allowed in Windows file names (use '-' or '_')\n",
+                     path.c_str(), path[at]);
+            else
+                perr("cannot write %s\n", path.c_str());
+#else
+            perr("cannot write %s\n", path.c_str());
+#endif
+        }
         return Variant::makeBool(ok);
     }
     if (fn == "readText")
@@ -15623,7 +15637,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.0";
+static const char *ESC_VERSION = "0.22.1";
 
 static void printUsage()
 {
