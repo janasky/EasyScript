@@ -1,3 +1,6 @@
+# makeTime / timeParts 往返：不打印绝对时间戳（那个值随时区变，CI 是 UTC 会挂）
 int ts = makeTime(2026, 1, 1, 8, 0, 0)
-print("makeTime:", ts, timeParts(ts))
-print("cwd:", cwd())
+array p = timeParts(ts)
+print("makeTime 往返:", p[0] == 2026 and p[1] == 1 and p[2] == 1 and p[3] == 8 and p[4] == 0 and p[5] == 0)
+print("2026-01-01 是周四:", p[6] == 4)
+print("毫秒量级（13 位）:", ts > 100000000000 and ts < 10000000000000)

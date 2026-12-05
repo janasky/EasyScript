@@ -1,2 +1,3 @@
-makeTime: 1767225600000 [2026, 1, 1, 8, 0, 0, 4]
-cwd: E:\code\lang\EasyScript\test
+makeTime 往返: true
+2026-01-01 是周四: true
+毫秒量级（13 位）: true
