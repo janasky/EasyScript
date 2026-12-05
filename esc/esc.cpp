@@ -1169,6 +1169,26 @@ static std::string genericKindOfName(const std::string &t)
     return t;
 }
 
+// 文件类内建的路径参数：必须是真字符串、非空。
+// 以前是裸 toStr(args[0])，writeFile(0, 0) 会把数字 0 变成文件名 "0"，
+// 在当前目录留下一个叫 0 的文件（内容 "0"），事后特别难查。
+static bool filePathArg(const std::vector<Variant> &args, size_t i, const char *fn, std::string &out)
+{
+    if (i >= args.size()) return false;
+    if (args[i].tag != Variant::TAG_STR)
+    {
+        if (g_exec) perr("%s: path must be a string, got %s (check the argument order)\n", fn, variantTypeName(args[i]).c_str());
+        return false;
+    }
+    out = std::get<std::string>(args[i].data);
+    if (out.empty() || out.find_first_not_of(" \t\r\n") == std::string::npos)
+    {
+        if (g_exec) perr("%s: path is empty\n", fn);
+        return false;
+    }
+    return true;
+}
+
 static std::string inferGenericArgsCore(const std::vector<std::string> &typeParams,
                                         const std::vector<std::pair<TokenType, std::string>> &params,
                                         const std::vector<std::string> &paramTypeName,
@@ -4348,20 +4368,27 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     if (fn == "removeFile")
     {
         if (args.empty()) return Variant(0LL);
-        return Variant::makeBool(std::remove(ioPath(toStr(args[0])).c_str()) == 0);
+        std::string p;
+        if (!filePathArg(args, 0, "removeFile", p)) return Variant::makeBool(false);
+        return Variant::makeBool(std::remove(ioPath(p).c_str()) == 0);
     }
     if (fn == "renameFile")
     {
         if (args.size() < 2) return Variant(0LL);
-        return Variant::makeBool(std::rename(ioPath(toStr(args[0])).c_str(), ioPath(toStr(args[1])).c_str()) == 0);
+        std::string from, to;
+        if (!filePathArg(args, 0, "renameFile", from)) return Variant::makeBool(false);
+        if (!filePathArg(args, 1, "renameFile", to)) return Variant::makeBool(false);
+        return Variant::makeBool(std::rename(ioPath(from).c_str(), ioPath(to).c_str()) == 0);
     }
     if (fn == "mkdir")
     {
         if (args.empty()) return Variant(0LL);
+        std::string p;
+        if (!filePathArg(args, 0, "mkdir", p)) return Variant::makeBool(false);
 #ifdef _WIN32
-        return Variant::makeBool(_mkdir(ioPath(toStr(args[0])).c_str()) == 0);
+        return Variant::makeBool(_mkdir(ioPath(p).c_str()) == 0);
 #else
-        return Variant::makeBool(mkdir(toStr(args[0]).c_str(), 0755) == 0);
+        return Variant::makeBool(mkdir(p.c_str(), 0755) == 0);
 #endif
     }
     if (fn == "now" || fn == "nowMs")
@@ -4786,7 +4813,8 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             if (g_exec) perr("%s needs (path, text)\n", fn.c_str());
             return Variant(0LL);
         }
-        std::string path = toStr(args[0]);
+        std::string path;
+        if (!filePathArg(args, 0, fn.c_str(), path)) return Variant::makeBool(false);
         std::string text = toStr(args[1]);
         bool ok = saveTextFile(path, text, fn == "appendFile");
         if (!ok && g_exec) perr("cannot write %s\n", path.c_str());
@@ -4799,7 +4827,8 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             if (g_exec) perr("readText needs (path)\n");
             return Variant(std::string(""));
         }
-        std::string path = toStr(args[0]), text;
+        std::string path, text;
+        if (!filePathArg(args, 0, "readText", path)) return Variant(std::string(""));
         if (!loadSourceFile(path, text))
         {
             if (g_exec) perr("cannot read %s\n", path.c_str());
@@ -15594,7 +15623,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.21.0";
+static const char *ESC_VERSION = "0.22.0";
 
 static void printUsage()
 {

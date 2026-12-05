@@ -1,0 +1,18 @@
+# 路径参数必须是字符串：以前 writeFile(0, 0) 会把数字 0 当文件名，在当前目录
+# 留下一个叫 0 的文件（内容 "0"），事后极难查
+func report(str what, str msg) -> void { print(what + ": " + msg) }
+
+try { writeFile(0, 0) } catch (str e) { report("writeFile(0,0)", e) }
+try { appendFile(0, 0) } catch (str e) { report("appendFile(0,0)", e) }
+try { removeFile(0) } catch (str e) { report("removeFile(0)", e) }
+try { renameFile(0, "x") } catch (str e) { report("renameFile(0,x)", e) }
+try { mkdir(0) } catch (str e) { report("mkdir(0)", e) }
+try { readText(0) } catch (str e) { report("readText(0)", e) }
+try { writeFile("", "x") } catch (str e) { report("空路径", e) }
+try { writeFile("   ", "x") } catch (str e) { report("纯空格路径", e) }
+
+# 正常用法不受影响
+int ok = writeFile("_pathguard_tmp.txt", "hello")
+print("正常写:", ok, readText("_pathguard_tmp.txt"))
+print("正常删:", removeFile("_pathguard_tmp.txt"))
+print("删完还在吗:", exists("_pathguard_tmp.txt"))

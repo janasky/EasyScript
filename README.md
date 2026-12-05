@@ -86,6 +86,8 @@ EasyScript/
 */
 ```
 
+块注释**不嵌套**：`/* a /* b */` 在第一个 `*/` 就结束。没闭合会报 `unclosed /* block comment`。
+
 ### 变量与类型
 
 ```esc
@@ -1767,6 +1769,10 @@ print(u, v)                      # 4 5
 | `exists(路径)` `isDir(路径)` `isFile(路径)` `fileSize(路径)` | 文件信息 |
 | `readDir(目录)` `mkdir(路径)` `removeFile(路径)` `renameFile(旧, 新)` | 目录与文件操作 |
 | `readText(路径)` `writeFile(路径, 内容)` `appendFile(路径, 内容)` | 文本读写 |
+
+`readText` / `writeFile` / `appendFile` / `removeFile` / `renameFile` / `mkdir` 的**路径必须是字符串、不能为空**，
+传数字会直接报错（`writeFile: path must be a string, got int`）—— 不然 `writeFile(0, 0)`
+会在当前目录建出一个叫 `0` 的文件，很难查。
 | `substr(s, 起, 个数)` `upper(s)` `lower(s)` `trim(s)` `split(s, 分隔)` `join(数组, 分隔)` `find(s, 子)` `replace(s, 旧, 新)` | 字符串函数式写法 |
 | `abs min max pow floor ceil round sqrt` | 数学；`min/max` 可以给多个值或一个数组 |
 | `assert(条件[, 消息])` `panic(消息)` | 断言 / 主动中断（都报 error） |

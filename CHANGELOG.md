@@ -2,6 +2,32 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.22.0 — 2026-12-05
+
+### 语言
+
+- **文件类内建的路径参数必须是字符串、且非空**。以前是裸 `toStr(args[0])`，数字 `0` 会变成
+  文件名 `"0"`：`writeFile(0, 0)` 就在当前目录里留下一个叫 `0` 的文件（内容 `0`），
+  `appendFile(0, 0)` 再来一次就成了 2 字节的 `00`，事后极难查是哪来的。
+  现在直接报错：
+
+  ```
+  line 5:22: writeFile: path must be a string, got int (check the argument order)
+  line 11:25: writeFile: path is empty
+  ```
+
+  覆盖 `writeFile` / `appendFile` / `readText` / `removeFile` / `renameFile` / `mkdir`
+  （`renameFile` 两个路径都查）。正常传字符串完全不受影响。
+
+### 编辑器（vscode-esc 0.7.1）
+
+- **块注释 `/* … */` 终于有注释色（斜体）了**：`esc.tmLanguage.json` 的 `comments` 里原来只有
+  `#` 行注释的规则，`/* */` 被当成除号和乘号处理。现在加了 `comment.block.esc`。
+
+### 测试
+
+- 新增 `test\pathguard.esc`：7 种错误路径参数逐个断言被拦、正常读写的回归。
+
 ## 0.21.0 — 2026-12-05
 
 ### 语言

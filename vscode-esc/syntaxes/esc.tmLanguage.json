@@ -18,6 +18,11 @@
     "comments": {
       "patterns": [
         {
+          "name": "comment.block.esc",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
           "name": "comment.line.number-sign.esc",
           "match": "#.*$"
         }
