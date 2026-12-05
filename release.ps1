@@ -1,0 +1,198 @@
+# 一条命令发版：编译（可选）→ 回归 → 打 zip → git tag → push → 建 GitHub Release → 传资产
+#
+#   .\release.ps1                  用 esc.cpp 里的 ESC_VERSION 发当前版本
+#   .\release.ps1 -Build           先重新编译 esc.exe 并跑全量回归，再发
+#   .\release.ps1 -Notes "手写正文"  Release 正文不用 CHANGELOG，改成这段
+#   .\release.ps1 -Force           同名资产已存在就删掉重传（默认跳过）
+#   .\release.ps1 -NoPush          只打 zip 和 tag，不推远端
+#   .\release.ps1 -DryRun          只打印计划，什么都不改
+#
+# 前提：origin 指向 GitHub 仓库、本机已用 Git Credential Manager 登录过（git push 能直接过）。
+
+[CmdletBinding()]
+param(
+    [switch]$Build,
+    [string]$Notes = '',
+    [switch]$Force,
+    [switch]$NoPush,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $root
+
+function Say($msg) { Write-Host $msg }
+$script:stepNo = 0
+function Step($msg) {
+    $script:stepNo++
+    Write-Host ''
+    Write-Host "[$script:stepNo] $msg" -ForegroundColor Cyan
+}
+
+# ---------------- 1. 版本号 ----------------
+$cppPath = Join-Path $root 'esc\esc.cpp'
+$m = [regex]::Match([System.IO.File]::ReadAllText($cppPath), 'ESC_VERSION\s*=\s*"([^"]+)"')
+if (-not $m.Success) { throw "esc.cpp 里找不到 ESC_VERSION" }
+$ver = $m.Groups[1].Value
+$tag = "v$ver"
+$zipName = "esc-$ver-win64.zip"
+$zipPath = Join-Path $root "dist\$zipName"
+
+Step "版本 $ver（tag $tag）"
+
+# ---------------- 2. 仓库信息 ----------------
+$remote = ''
+try { $remote = (git remote get-url origin 2>$null).Trim() } catch { }
+if (-not $remote) { throw "没有 origin 远程仓库，先 git remote add origin <url>" }
+if ($remote -notmatch 'github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$') { throw "origin 不是 GitHub 仓库：$remote" }
+$owner = $Matches[1]
+$repo = $Matches[2]
+Say "仓库 $owner/$repo"
+
+# ---------------- 3. 编译 + 回归 ----------------
+if ($Build) {
+    Step '编译 esc.exe'
+    if (Test-Path 'D:\Program Files\mingw64\bin\g++.exe') {
+        $env:PATH = 'D:\Program Files\mingw64\bin;C:\Windows\System32;C:\Windows;' + $env:PATH
+    }
+    Get-Process esc_new, esc -ErrorAction SilentlyContinue | Stop-Process -Force
+    Push-Location (Join-Path $root 'esc')
+    try {
+        if ((Test-Path 'esc.rc') -and (Test-Path 'esc.ico')) {
+            & windres esc.rc -O coff -o esc.res.o
+            if ($LASTEXITCODE -ne 0) { throw 'windres 失败' }
+        }
+        $gargs = @('esc.cpp')
+        if (Test-Path 'esc.res.o') { $gargs += 'esc.res.o' }
+        $gargs += @('-o', 'esc.exe', '-std=c++17', '-O2', '-static', '-static-libgcc', '-static-libstdc++', '-Wl,--stack,33554432')
+        & g++ @gargs
+        if ($LASTEXITCODE -ne 0) { throw 'g++ 编译失败' }
+        Say ("编译成功：" + (Get-Item 'esc.exe').Length + " 字节")
+    } finally { Pop-Location }
+
+    Step '全量回归'
+    & (Join-Path $root 'run_all.ps1') | Select-Object -Last 3 | ForEach-Object { Say $_ }
+    if ($LASTEXITCODE -ne 0) { throw '有用例没通过，先修再发' }
+}
+
+# ---------------- 4. 工作区必须干净 ----------------
+Step '检查工作区'
+$dirty = git status --porcelain
+if ($dirty) {
+    Say '有未提交的改动：'
+    $dirty | Select-Object -First 10 | ForEach-Object { Say "  $_" }
+    if (-not $DryRun) { throw '先 commit 再发版（git add -A; git commit -m "..."）' }
+    Say '（DryRun：继续只打印计划）'
+} else { Say '干净' }
+
+# ---------------- 5. 打 zip ----------------
+Step "打 $zipName"
+$dist = Join-Path $root 'dist'
+if (-not (Test-Path $dist)) { New-Item -ItemType Directory -Path $dist | Out-Null }
+$stage = Join-Path $dist '_stage'
+if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+
+if (-not $DryRun) {
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    Copy-Item '.\esc\esc.exe' (Join-Path $stage 'esc.exe')
+    Copy-Item '.\README.md' $stage
+    if (Test-Path '.\CHANGELOG.md') { Copy-Item '.\CHANGELOG.md' $stage }
+    if (Test-Path '.\lib') { Copy-Item '.\lib' $stage -Recurse }
+    if (Test-Path '.\code') { Copy-Item '.\code' (Join-Path $stage 'examples') -Recurse }
+    $zipArgs = @{ Path = (Join-Path $stage '*'); DestinationPath = $zipPath; Force = $true }
+    Compress-Archive @zipArgs
+    Remove-Item $stage -Recurse -Force
+    Say ("打好：" + (Get-Item $zipPath).Length + " 字节")
+} else { Say '（DryRun：跳过）' }
+
+# ---------------- 6. tag ----------------
+Step "tag $tag"
+$hasTag = $false
+try { git rev-parse -q --verify "refs/tags/$tag" | Out-Null; $hasTag = $true } catch { }
+if ($hasTag) { Say "已存在，跳过" }
+elseif ($DryRun) { Say "（DryRun：会创建注释 tag）" }
+else {
+    git tag -a $tag -m "EasyScript $ver"
+    if ($LASTEXITCODE -ne 0) { throw 'git tag 失败' }
+    Say '已创建'
+}
+
+# ---------------- 7. push ----------------
+if ($NoPush) { Step '跳过推送（-NoPush）' }
+else {
+    Step '推送到 GitHub'
+    if ($DryRun) { Say "（DryRun：git push origin HEAD; git push origin $tag）" }
+    else {
+        git push origin HEAD | Select-Object -Last 3 | ForEach-Object { Say $_ }
+        if ($LASTEXITCODE -ne 0) { throw 'git push 失败' }
+        git push origin $tag | Select-Object -Last 3 | ForEach-Object { Say $_ }
+        if ($LASTEXITCODE -ne 0) { throw 'git push tag 失败' }
+    }
+}
+
+# ---------------- 8. Release + 资产 ----------------
+Step 'GitHub Release'
+if ($DryRun) {
+    Say "（DryRun：POST /repos/$owner/$repo/releases，tag $tag，资产 $zipName）"
+    Say '完成（什么都没改）'
+    return
+}
+
+# 拿 GCM 里存的 github 凭据（只留在变量里，不打印）
+$credOut = ("protocol=https`nhost=github.com`n`n" | git credential fill 2>$null)
+$tok = ($credOut | Select-String -Pattern '^password=' | Select-Object -First 1) -replace '^password=', ''
+if (-not $tok) { throw '取不到 GitHub 凭据：先在终端 git push 一次，让凭据管理器记住' }
+$h = @{ Authorization = "token $tok"; 'User-Agent' = 'easyscript-release'; 'Accept' = 'application/vnd.github+json' }
+
+# 正文：-Notes 优先，否则取 CHANGELOG 里本版本那一段
+$bodyText = $Notes
+if (-not $bodyText) {
+    $clog = Join-Path $root 'CHANGELOG.md'
+    if (Test-Path $clog) {
+        $lines = [System.IO.File]::ReadAllText($clog) -split "`r?`n"
+        $s = -1; $e = $lines.Count
+        for ($k = 0; $k -lt $lines.Count; $k++) {
+            if ($s -lt 0 -and $lines[$k] -match ('^##\s+' + [regex]::Escape($ver))) { $s = $k; continue }
+            if ($s -ge 0 -and $lines[$k] -match '^## ') { $e = $k; break }
+        }
+        if ($s -ge 0) { $bodyText = (($lines[($s + 1)..($e - 1)]) -join "`n").Trim() }
+    }
+}
+if (-not $bodyText) { $bodyText = "EasyScript $ver" }
+$head = "对应解释器 ``esc.exe`` $ver。下载下方 Assets 里的 ``$zipName``（含 esc.exe + lib/ + 示例 + README + CHANGELOG）。`n`n"
+if ($bodyText -notmatch '下载下方 Assets') { $bodyText = $head + $bodyText }
+
+$rel = $null
+try {
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$repo/releases/tags/$tag" -Headers $h -TimeoutSec 30
+    Say "已存在：$($rel.html_url)"
+    $patch = @{ body = $bodyText } | ConvertTo-Json -Depth 3
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$repo/releases/$($rel.id)" -Method Patch -Headers $h -Body ([System.Text.Encoding]::UTF8.GetBytes($patch)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 30
+    Say '正文已更新'
+} catch {
+    $payload = @{ tag_name = $tag; name = "EasyScript $ver"; body = $bodyText; draft = $false; prerelease = $false } | ConvertTo-Json -Depth 3
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$repo/releases" -Method Post -Headers $h -Body ([System.Text.Encoding]::UTF8.GetBytes($payload)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 60
+    Say "已创建：$($rel.html_url)"
+}
+
+# 资产
+$old = $rel.assets | Where-Object { $_.name -eq $zipName }
+if ($old) {
+    if ($Force) {
+        Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$repo/releases/assets/$($old.id)" -Method Delete -Headers $h -TimeoutSec 30
+        Say "删掉旧资产（-Force）"
+        $old = $null
+    } else { Say "资产 $zipName 已存在，跳过（要替换加 -Force）" }
+}
+if (-not $old) {
+    $up = "https://uploads.github.com/repos/$owner/$repo/releases/$($rel.id)/assets?name=$zipName"
+    $asset = Invoke-RestMethod -Uri $up -Method Post -Headers $h -InFile $zipPath -ContentType 'application/zip' -TimeoutSec 300
+    Say "上传成功：$($asset.size) 字节"
+}
+
+# ---------------- 9. 结果 ----------------
+Write-Host ''
+Write-Host "发布完成：$($rel.html_url)" -ForegroundColor Green
+Write-Host "下载直链：https://github.com/$owner/$repo/releases/download/$tag/$zipName"
