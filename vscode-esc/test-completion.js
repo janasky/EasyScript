@@ -2,6 +2,8 @@
 //   node test-completion.js
 // 覆盖：类成员解析 / 继承链 / 变量→类型推断 / 模块命名空间名
 const Module = require('module');
+const pathMod = require('path');
+const ROOT = pathMod.resolve(__dirname, '..');   // 仓库根：CI 上不是 E:\code\...
 const origLoad = Module._load;
 
 const Kind = new Proxy({}, { get: (t, k) => String(k) });
@@ -31,7 +33,7 @@ const stub = {
     registerDocumentSymbolProvider: () => ({ dispose() { } })
   },
   workspace: {
-    workspaceFolders: [{ uri: { fsPath: 'E:\\code\\lang\\EasyScript' } }],
+    workspaceFolders: [{ uri: { fsPath: ROOT } }],
     getConfiguration: () => ({ get: () => '' }),
     textDocuments: [],
     onDidOpenTextDocument: () => ({}),
@@ -40,7 +42,12 @@ const stub = {
     onDidCloseTextDocument: () => ({}),
     findFiles: async () => []
   },
-  window: { activeTextEditor: null },
+  window: {
+    activeTextEditor: null,
+    showWarningMessage: (m) => { captured.warn = m; },
+    showErrorMessage: (m) => { captured.err = m; },
+    showInformationMessage: (m) => { captured.info = m; }
+  },
   commands: { registerCommand: () => ({}) },
   Uri: {},
   TextEdit: { replace: (r, t) => ({ range: r, text: t }) }
@@ -185,7 +192,7 @@ ok(!!comp, '补全 provider 注册上了');
 function makeDoc(lines, file) {
   return {
     languageId: 'esc',
-    uri: { fsPath: file || 'E:\\code\\lang\\EasyScript\\test\\fake.esc' },
+    uri: { fsPath: file || pathMod.join(ROOT, 'test', 'fake.esc') },
     isUntitled: true,
     lineCount: lines.length,
     lineAt: (i) => ({ text: lines[i] }),
@@ -370,7 +377,7 @@ console.log('[8] 悬停');
 function hoverDoc(lines) {
   return {
     languageId: 'esc',
-    uri: { fsPath: 'E:\\code\\lang\\EasyScript\\test\\fake.esc' },
+    uri: { fsPath: pathMod.join(ROOT, 'test', 'fake.esc') },
     isUntitled: true,
     lineCount: lines.length,
     lineAt: i => ({ text: lines[i] }),
@@ -463,7 +470,7 @@ function finish() {
   process.exit(fail ? 1 : 0);
 }
 {
-  const exePath = 'E:\\code\\lang\\EasyScript\\esc\\esc.exe';
+  const exePath = pathMod.join(ROOT, 'esc', 'esc.exe');
   if (!require('fs').existsSync(exePath)) {
     ok(true, '跳过（本机没有 esc.exe）');
     finish();
@@ -474,7 +481,7 @@ function finish() {
     const bad = ['func f( {', ''];
     const docBad = {
       languageId: 'esc', isUntitled: false,
-      uri: { fsPath: 'E:\\code\\lang\\EasyScript\\test\\.tmp-live.esc' },
+      uri: { fsPath: pathMod.join(ROOT, 'test', '.tmp-live.esc') },
       lineCount: bad.length,
       lineAt: i => ({ text: bad[i] }),
       getText: () => bad.join('\n') + '\n'
@@ -482,7 +489,7 @@ function finish() {
     const good = ['func f(int a) -> int {', '    return a', '}'];
     const docGood = {
       languageId: 'esc', isUntitled: false,
-      uri: { fsPath: 'E:\\code\\lang\\EasyScript\\test\\.tmp-live.esc' },
+      uri: { fsPath: pathMod.join(ROOT, 'test', '.tmp-live.esc') },
       lineCount: good.length,
       lineAt: i => ({ text: good[i] }),
       getText: () => good.join('\n') + '\n'
@@ -497,7 +504,7 @@ function finish() {
       const r = d1.length ? d1[0].range : null;
       ok(!!r && r.endChar - r.startChar > 0 && r.endChar - r.startChar < 8,
         '范围收窄到记号而不是整行: 列 ' + (r ? r.startChar : '?') + '→' + (r ? r.endChar : '?'));
-      ok(!require('fs').existsSync('E:\\code\\lang\\EasyScript\\test\\.tmp-live.esc'), '临时文件已清理');
+      ok(!require('fs').existsSync(pathMod.join(ROOT, 'test', '.tmp-live.esc')), '临时文件已清理');
       captured.diag = null;
       captured.change({ document: docGood });
       setTimeout(() => {
