@@ -1,4 +1,4 @@
-﻿true false
+true false
 4
 TT
 1024

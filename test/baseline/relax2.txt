@@ -1,4 +1,4 @@
-﻿-- 多继承 --
+-- 多继承 --
 run-base base 1
 true true true
 dual 2 true true

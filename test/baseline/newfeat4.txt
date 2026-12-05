@@ -1,4 +1,4 @@
-﻿-- 链式比较 --
+-- 链式比较 --
 true false true
 -- in --
 true false true true

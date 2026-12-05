@@ -10,19 +10,20 @@ const stub = {
   CompletionItemKind: Kind,
   SymbolKind: Kind,
   DiagnosticSeverity: { Error: 1 },
-  Range: class { constructor(a, b, c, d) { this.s = a; this.e = c; } },
+  Range: class { constructor(a, b, c, d) { this.startLine = a; this.startChar = b; this.endLine = c; this.endChar = d; this.s = a; this.e = c; } },
   Position: class { constructor(l, c) { this.line = l; this.character = c; } },
   CompletionItem: class { constructor(n, k) { this.label = n; this.kind = k; } },
-  MarkdownString: class { constructor(s) { this.value = s; } },
+  MarkdownString: class { constructor(s) { this.value = s; } appendMarkdown(v) { this.value += v; } appendCodeblock(v, l) { this.value += '```' + (l || '') + '\n' + v + '\n```'; } },
+  Hover: class { constructor(c) { this.contents = c; } },
   Location: class { constructor(u, p) { this.uri = u; this.range = p; } },
   Diagnostic: class { constructor(r, m) { this.range = r; this.message = m; } },
   DocumentSymbol: class { constructor(n, d, k) { this.name = n; } },
   languages: {
-    createDiagnosticCollection: () => ({ set() { }, delete() { }, dispose() { } }),
+    createDiagnosticCollection: () => ({ set(u, l) { captured.diag = l; captured.diagUri = u; }, delete() { }, dispose() { } }),
     registerCompletionItemProvider: (sel, prov) => { captured.completion = prov; return { dispose() { } }; },
     registerDocumentFormattingEditProvider: (sel, prov) => { captured.format = prov; return { dispose() { } }; },
     registerDefinitionProvider: () => ({ dispose() { } }),
-    registerHoverProvider: () => ({ dispose() { } }),
+    registerHoverProvider: (sel, prov) => { captured.hover = prov; return { dispose() { } }; },
     registerDocumentSymbolProvider: () => ({ dispose() { } })
   },
   workspace: {
@@ -30,6 +31,7 @@ const stub = {
     getConfiguration: () => ({ get: () => '' }),
     textDocuments: [],
     onDidOpenTextDocument: () => ({}),
+    onDidChangeTextDocument: (cb) => { captured.change = cb; return { dispose() { } }; },
     onDidSaveTextDocument: () => ({}),
     onDidCloseTextDocument: () => ({}),
     findFiles: async () => []
@@ -324,5 +326,146 @@ console.log('[6] 格式化 provider');
   ok(again === out, '幂等');
 }
 
-console.log(`\n通过 ${pass}，失败 ${fail}`);
-process.exit(fail ? 1 : 0);
+// ---------------- 7. 函数签名解析（hover 用） ----------------
+console.log('[7] 函数签名解析');
+{
+  const { parseFuncSigs, parseParams, sigText } = ext.__internals;
+
+  // 7.1 参数：类型 / 名字 / 默认值 / 引用
+  const ps = parseParams('int a, str b = "hi", int &c, array xs = {1, 2}');
+  ok(ps.length === 4, '切出 4 个参数');
+  ok(ps[0].type === 'int' && ps[0].name === 'a' && !ps[0].def, 'int a');
+  ok(ps[1].name === 'b' && ps[1].def === '"hi"', '默认值带字符串');
+  ok(ps[2].byRef === true && ps[2].name === 'c', '引用参数 &c');
+  ok(ps[3].name === 'xs' && ps[3].def === '{1, 2}', '默认值里的逗号不切参数');
+
+  // 7.2 一行函数定义
+  const sigs = parseFuncSigs([
+    'func add(int a, int b = 2) -> int {',
+    '    return a + b',
+    '}',
+    'static func make(int n) -> Point {',
+    'export func plain(str s = "x") {',
+    '# func commented(int z)',
+    'func map<T>(array<T> xs, func f) -> array<T> {'
+  ]);
+  ok(sigs.has('add'), 'add 认出');
+  ok(sigText(sigs.get('add')[0]) === 'func add(int a, int b = 2) -> int', 'add 签名: ' + sigText(sigs.get('add')[0]));
+  ok(sigs.has('make'), 'static func 也能认');
+  ok(sigs.has('plain') && sigs.get('plain')[0].ret === '', 'export func + 无返回类型');
+  ok(!sigs.has('commented'), '注释里的不认');
+  ok(sigs.has('map') && sigs.get('map')[0].params.length === 2, '泛型函数 + func 形参: ' + sigs.get('map')[0].params.map(p => p.name).join(','));
+
+  // 7.3 多行参数（编辑器里常见写法：一行没写完就不猜）
+  const multiline = parseFuncSigs(['func longway(', '    int a,', '    int b']).get('longway');
+  ok(!multiline, '跨行参数不误报');
+}
+
+// ---------------- 8. 悬停 ----------------
+console.log('[8] 悬停');
+function hoverDoc(lines) {
+  return {
+    languageId: 'esc',
+    uri: { fsPath: 'E:\\code\\lang\\EasyScript\\test\\fake.esc' },
+    isUntitled: true,
+    lineCount: lines.length,
+    lineAt: i => ({ text: lines[i] }),
+    getText: r => (r ? lines[r.line].slice(r.s, r.e) : lines.join('\n')),
+    getWordRangeAtPosition: pos => {
+      const t = lines[pos.line] || '';
+      let s = pos.character, e = pos.character;
+      while (s > 0 && /\w/.test(t[s - 1])) s--;
+      while (e < t.length && /\w/.test(t[e])) e++;
+      if (s === e) return null;
+      return { line: pos.line, s, e };
+    }
+  };
+}
+function hoverAt(lines, line, ch) {
+  const h = captured.hover.provideHover(hoverDoc(lines), { line, character: ch });
+  if (!h) return '';
+  return typeof h.contents.value === 'string' ? h.contents.value : '';
+}
+{
+  ok(!!captured.hover, 'hover provider 注册上了');
+
+  const src = [
+    'class P {',
+    '    int x = 0',
+    '    str name = "n"',
+    '    func add(int a, int b = 2) -> int {',
+    '        return x + a + b',
+    '    }',
+    '}',
+    'P p = P()',
+    'p.x',
+    'func add(int a, int b = 2) -> int {',
+    '    return a + b',
+    '}',
+    'add(1)'
+  ];
+  const hx = hoverAt(src, 8, 2);        // p.x 的 x
+  ok(/field/.test(hx) && /int x/.test(hx), '成员 hover: 字段类型 —— ' + JSON.stringify(hx.slice(0, 40)));
+  const hm = hoverAt(src, 8, 0);        // p 本身不算成员
+  ok(!/field/.test(hm), '变量本身不误判成成员');
+  const hf = hoverAt(src, 12, 1);       // add(1)
+  ok(/func add\(int a, int b = 2\) -> int/.test(hf), '函数 hover: 完整签名 —— ' + JSON.stringify(hf.slice(0, 50)));
+  ok(/命名实参/.test(hf), '函数 hover: 提示可以写命名实参');
+  const hk = hoverAt(['if true {', '}'], 0, 1);
+  ok(/关键字/.test(hk), '关键字 hover');
+  const hb = hoverAt(['print("x")'], 0, 2);
+  ok(/内建函数/.test(hb), '内建 hover');
+}
+
+// ---------------- 9. 打字实时诊断（真的起 esc --check 进程） ----------------
+console.log('[9] 实时诊断');
+function finish() {
+  console.log(`\n通过 ${pass}，失败 ${fail}`);
+  process.exit(fail ? 1 : 0);
+}
+{
+  const exePath = 'E:\\code\\lang\\EasyScript\\esc\\esc.exe';
+  if (!require('fs').existsSync(exePath)) {
+    ok(true, '跳过（本机没有 esc.exe）');
+    finish();
+  } else if (typeof captured.change !== 'function') {
+    ok(false, 'onDidChangeTextDocument 没被注册');
+    finish();
+  } else {
+    const bad = ['func f( {', ''];
+    const docBad = {
+      languageId: 'esc', isUntitled: false,
+      uri: { fsPath: 'E:\\code\\lang\\EasyScript\\test\\.tmp-live.esc' },
+      lineCount: bad.length,
+      lineAt: i => ({ text: bad[i] }),
+      getText: () => bad.join('\n') + '\n'
+    };
+    const good = ['func f(int a) -> int {', '    return a', '}'];
+    const docGood = {
+      languageId: 'esc', isUntitled: false,
+      uri: { fsPath: 'E:\\code\\lang\\EasyScript\\test\\.tmp-live.esc' },
+      lineCount: good.length,
+      lineAt: i => ({ text: good[i] }),
+      getText: () => good.join('\n') + '\n'
+    };
+    captured.diag = null;
+    captured.change({ document: docBad });
+    ok(captured.diag === null, '触发后不是立刻同步检查（有防抖）');
+    setTimeout(() => {
+      const d1 = captured.diag || [];
+      ok(d1.length > 0, '语法错误进了 Problems：' + d1.length + ' 条');
+      ok(d1.length && /param name/.test(d1[0].message), '消息来自 esc：' + (d1.length ? JSON.stringify(d1[0].message) : ''));
+      const r = d1.length ? d1[0].range : null;
+      ok(!!r && r.endChar - r.startChar > 0 && r.endChar - r.startChar < 8,
+        '范围收窄到记号而不是整行: 列 ' + (r ? r.startChar : '?') + '→' + (r ? r.endChar : '?'));
+      ok(!require('fs').existsSync('E:\\code\\lang\\EasyScript\\test\\.tmp-live.esc'), '临时文件已清理');
+      captured.diag = null;
+      captured.change({ document: docGood });
+      setTimeout(() => {
+        const d2 = captured.diag || [];
+        ok(d2.length === 0, '改对之后诊断清空');
+        finish();
+      }, 1500);
+    }, 1500);
+  }
+}

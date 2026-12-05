@@ -2,6 +2,51 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.20.0 — 2026-12-05
+
+### 语言
+
+- **`and` / `or` / `not`**：和 `&&` / `||` / `!` 完全等价的另一套写法，优先级、短路行为一模一样。
+  `a and b`、`not a`、`if x or y { … }` 都能用。
+- **命名实参补全到所有调用形式**：原来只有顶层函数能写 `f(b = 2)`，现在方法、静态方法、
+  构造（`init` / 无 init 的 struct 按字段名）、lambda、函数值调用都支持，顺序随意：
+
+  ```
+  Point(b = 9, a = 2)          // 构造
+  obj.method(x = 1, y = 2)     // 方法
+  Child.make(b = 4, a = 3)     // 静态方法
+  g(v = 1, u = 3)              // lambda
+  f(1, c = 3)                  // 位置实参打头，命名实参跳过后面的默认值
+  ```
+
+  - 默认值里可以用前面的形参名（`func f(int a, int b = a + 1)`）。
+  - **引用参数**按命名重排后仍然写回：`func bump(int &v)` 调 `bump(v = n)` 会真的改掉 `n`。
+  - 报错：`add has no param named c` / `add: param a given twice` /
+    `positional argument cannot follow a named one in add(...)`。
+  - 位置实参后面不能再跟位置实参之外的东西；命名实参也不要求连续。
+- **`func` 可以当形参类型**：`func apply2(func f)`，之前会报 `need a param name`。
+- lambda 形参也能带默认值：`(v = 1) -> v`。
+
+### 细节
+
+- 内建函数（`substr` 之流）**不支持**命名实参，仍按位置调用。
+
+### 测试
+
+- 新增 `test\namedargs.esc`（19 行输出：函数 / 方法 / 静态 / 构造 / struct 字段 / 继承方法 /
+  引用参数写回 / 泛型 / lambda / 默认值引用前参）与负例 `test\namedargs_error.esc`。
+- 新增 `test\logickw.esc`：`and`/`or`/`not` 与 `&&`/`!` 混用、短路不触发副作用。
+- 全量 134 个用例（36 个负例）全部通过。
+
+### 编辑器（vscode-esc 0.7.0）
+
+- **悬停升级**：函数显示完整签名 + 每个参数的类型/默认值 + 命名实参提示 + 定义位置；
+  `obj.成员` 显示字段类型 / 方法签名 / getter·setter·operator 标签 / 是不是继承来的；
+  `模块别名.成员` 显示来自哪个文件。
+- **Problems 实时诊断**：打字停止 500ms 后就检查（写同目录临时文件再跑 `esc --check`，
+  不需要先保存，`import "lib/…"` 也照常解析），红波浪线只标出错的记号而不是整行。
+- 语法高亮与关键字表补上 `and` / `or` / `not`。
+
 ## 0.19.0 — 2026-12-05
 
 ### 语言

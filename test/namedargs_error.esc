@@ -1,0 +1,6 @@
+func add(int a, int b = 2) -> int {
+    return a + b
+}
+print(add(1, c = 3))
+print(add(1, a = 2))
+print(add(b = 1, 2))

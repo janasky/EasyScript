@@ -209,7 +209,7 @@ print(0 - a < a)      # true
 | 比较 | `== != < > <= >=`，可以链着写：`1 < x < 5` 等价于 `1 < x && x < 5` |
 | 归属 | `x in 数组` · `key in 字典` · `子串 in 字符串`，值是 `true`/`false`（内部就是 1/0） |
 | 正则 | `s =~ 模式` · `s !~ 模式`（等价于 `reMatch`，中文按字符） |
-| 逻辑 | `&&`（与）· `\|\|`（或）· `!`（非），都短路（`&&` `\|\|` 不支持重载，`!` 可以） |
+| 逻辑 | `&&`（与）· `\|\|`（或）· `!`（非），都短路（`&&` `\|\|` 不支持重载，`!` 可以）；另有等价的 `and` `or` `not` |
 | 位运算 | `<< >> & \| ^ ~` |
 | 三元 | `cond ? a : b` |
 | 空合并 | `a ?? b`（a 是 null 才取 b） |
@@ -222,6 +222,15 @@ print(0 - a < a)      # true
 | 下标/切片 | `a[i]` · `a[st:en]`（end 不含，负数从尾部算） |
 
 除法按 C++：两边都是整数就是整除，任一边是 float 结果才是浮点。
+
+`and` / `or` / `not` 和 `&&` / `||` / `!` 是同一套东西，优先级和短路行为完全一致，随便挑一种写：
+
+```esc
+bool a = true
+bool b = false
+print(a and b, a or b, not a)      # false true false
+print(b and panic("不会执行"))      # 短路：右边不求值
+```
 
 行尾写 `\` 表示下一行接上（长表达式折行用）：
 
@@ -548,6 +557,29 @@ print(show(1), show("x"), show(1, 2))
 func box(int w, int h = 1) -> int { return w * h }
 print(box(h = 3, w = 2))           # 6
 ```
+
+方法、静态方法、构造、lambda、函数值调用都支持同一套写法：
+
+```esc
+class Point {
+    int x = 0
+    int y = 0
+    init func(int a, int b) { x = a; y = b }
+    func add(int d = 0, int e = 0) -> int { return x + y + d + e }
+    static func make(int a, int b) -> Point { return Point(a, b) }
+}
+
+Point p = Point(b = 9, a = 2)              # 构造：x=2 y=9
+print(p.add(e = 6, d = 5))                 # 22（x=2 + y=9 + d=5 + e=6）
+print(Point.make(b = 4, a = 3).x)          # 3
+
+func f(int a, int b = 100, int c = 200) -> int { return a + b + c }
+print(f(1, c = 3))                         # 位置实参打头，命名实参跳过默认值 → 104
+```
+
+引用参数按命名重排后照样写回：`func bump(int &v) { v = v + 10 }` 调 `bump(v = n)` 会改掉 `n`。
+写错名字会直接报错：`add has no param named z`、`add: param a given twice`、
+`positional argument cannot follow a named one in add(...)`。内建函数（`substr` 之类）只按位置传参。
 
 **多值返回**：`return 1, 2` 打包成数组，调用方可以直接在多声明里接住：`int a, b = f()`、`var a, b = f()`，也可以先声明再 `a, b = f()`。
 

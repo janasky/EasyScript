@@ -1,8 +1,8 @@
 {
   "name": "esc-language",
   "displayName": "EasyScript",
-  "description": "EasyScript (esc) 语言支持：语法高亮、括号匹配、代码片段、错误诊断、补全（类成员/getter/模块别名/运算符/运算符方法）、格式化（esc --fmt）、断点调试入口、跳转定义、文档大纲、文件图标",
-  "version": "0.6.4",
+  "description": "EasyScript (esc) 语言支持：语法高亮、括号匹配、代码片段、实时错误诊断（打字即查）、悬停（函数签名/参数名/成员/模块导出）、补全（类成员/getter/模块别名/运算符/运算符方法）、格式化（esc --fmt）、断点调试入口、跳转定义、文档大纲、文件图标",
+  "version": "0.7.0",
   "publisher": "easyscript",
   "engines": { "vscode": "^1.70.0" },
   "categories": ["Programming Languages"],

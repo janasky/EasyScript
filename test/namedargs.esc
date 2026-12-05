@@ -1,0 +1,84 @@
+# 命名实参：位置实参在前，`形参名 = 值` 按名字落到剩下的位置上
+func fmt3(int a, int b = 20, int c = 30) -> int {
+    return a * 100 + b * 10 + c
+}
+print("01 位置:", fmt3(1, 2))
+print("02 乱序:", fmt3(b = 2, a = 1))
+print("03 跳默认:", fmt3(1, c = 3))
+print("04 全命名:", fmt3(c = 3, a = 1, b = 2))
+
+# 默认值可以引用前面的形参（命名跳过中间那个也算数）
+func chain(int a, int b = a * 2, int c = b + 1) -> int {
+    return a * 1000 + b * 100 + c
+}
+print("05 全默认:", chain(1))
+print("06 跳 b:", chain(1, c = 7))
+print("07 只给 a:", chain(a = 5))
+
+# 构造：有 init 走 init 的形参名，没有 init 走字段名
+class Point {
+    int x
+    int y
+    init func(int a, int b = 7) {
+        this.x = a
+        this.y = b
+    }
+}
+Point p = Point(b = 9, a = 2)
+print("08 构造命名:", p.x, p.y)
+
+struct Raw {
+    int a = 1
+    int b = 2
+    str c = "x"
+}
+Raw r = Raw(c = "hi", a = 9)
+print("09 字段命名:", r.a, r.b, r.c)
+Raw r2 = Raw(b = 5)
+print("10 只给中间字段:", r2.a, r2.b, r2.c)
+
+# 方法：子类 / 从父类继承来的都能用
+class Base {
+    func greet(str who = "world", str punct = "!") -> str {
+        return "hi " + who + punct
+    }
+}
+class Child : Base {
+    func add(int d = 1, int e = 2) -> int {
+        return d + e
+    }
+    static func make(int a, int b = 5) -> Child {
+        return Child()
+    }
+}
+Child ch = Child()
+print("11 父类方法:", ch.greet(punct = "?", who = "esc"))
+print("12 子类方法:", ch.add(e = 40))
+print("13 静态方法:", Child.make(b = 4, a = 3) is Child)
+
+# 引用参数 + 命名实参：照样写回
+func bump(int &v) {
+    v = v + 10
+}
+int n = 1
+bump(v = n)
+print("14 引用写回:", n)
+
+# 泛型 + 命名
+func first<T>(array<T> xs, T dflt = 0) -> T {
+    if xs.len() == 0: return dflt
+    return xs[0]
+}
+print("15 泛型命名:", first<int>(xs = {7, 8}))
+print("16 泛型默认:", first<int>({}))
+
+# lambda 带默认值，命名实参调用
+func apply2(func f) -> int {
+    return f(3)
+}
+var g = func(int u, int v = 5) -> int { return u * 10 + v }
+print("17 lambda 默认:", g(1))
+print("18 lambda 命名:", g(v = 1, u = 3))
+
+# 链式调用
+print("19 链式:", Child().add(d = 5, e = 6))

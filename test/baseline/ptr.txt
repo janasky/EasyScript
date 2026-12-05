@@ -1,4 +1,4 @@
-﻿hello from void
+hello from void
 null
 5
 <ptr x>

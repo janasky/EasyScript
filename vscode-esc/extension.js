@@ -1,5 +1,5 @@
 // EasyScript (esc) 语言支持：
-//   · 诊断 —— 保存/打开时跑 `esc --check <file>`，把 line L:C: error: ... 变成波浪线
+//   · 诊断 —— 打开/保存/打字（防抖 500ms，写临时文件）跑 `esc --check`，把 line L:C: error: ... 变成波浪线
 //   · 补全 —— 关键字 / 内建函数 / 本文件符号 / lib 模块名
 //             + `alias.` 与裸 import 模块名 → 模块导出
 //             + `obj.` → 按声明类型列出类的字段、方法、getter/setter（含继承来的）
@@ -348,11 +348,156 @@ function escExe() {
   return name;   // 交给 PATH
 }
 
+// ---------------- 函数签名 ----------------
+// 解析 func 定义：名字 / 参数（类型、名字、默认值、引用）/ 返回类型 / 行号
+// 只为悬停和签名提示服务，认不出来就跳过，不追求完整语法。
+function parseParams(raw) {
+  const parts = [];
+  let depth = 0, cur = '';
+  for (const ch of raw) {
+    if (ch === '(' || ch === '<' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === '>' || ch === ']' || ch === '}') depth--;
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) parts.push(cur);
+  const out = [];
+  for (let s of parts) {
+    s = s.trim();
+    if (!s || s === '...') continue;
+    let def = '';
+    const eq = s.indexOf('=');
+    if (eq >= 0) { def = s.slice(eq + 1).trim(); s = s.slice(0, eq).trim(); }
+    const byRef = /&/.test(s);
+    s = s.replace(/&/g, ' ').replace(/\.\.\./g, ' ').trim();
+    const toks = s.split(/\s+/).filter(Boolean);
+    if (!toks.length) continue;
+    if (toks.length === 1) out.push({ type: '', name: toks[0], def, byRef });
+    else out.push({ type: toks.slice(0, -1).join(' '), name: toks[toks.length - 1], def, byRef });
+  }
+  return out;
+}
+
+function parseFuncSigs(lines) {
+  const map = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const line = stripComment(lines[i]);
+    const m = line.match(/^\s*(?:export\s+)?(?:(?:static|private|public|protected|abstract|override|final)\s+)*(func)\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(/);
+    if (!m) continue;
+    // 从 '(' 开始配对找到 ')'
+    let start = line.indexOf('(', line.indexOf(m[2]) + m[2].length);
+    if (start < 0) continue;
+    let depth = 0, end = -1;
+    for (let k = start; k < line.length; k++) {
+      if (line[k] === '(') depth++;
+      else if (line[k] === ')') { depth--; if (depth === 0) { end = k; break; } }
+    }
+    if (end < 0) continue;
+    const rawParams = line.slice(start + 1, end);
+    const rest = line.slice(end + 1);
+    const rm = rest.match(/->\s*([^{\n]+)/);
+    const ret = rm ? rm[1].trim() : '';
+    const name = m[2];
+    const sig = {
+      name, params: parseParams(rawParams), ret,
+      line: i, col: line.indexOf(name),
+      text: line.trim()
+    };
+    if (!map.has(name)) map.set(name, []);
+    map.get(name).push(sig);
+  }
+  return map;
+}
+
+const sigCache = new Map();   // file -> { mtime, sigs }
+
+function sigsOfFile(file) {
+  let st;
+  try { st = fs.statSync(file); } catch (e) { return new Map(); }
+  const hit = sigCache.get(file);
+  if (hit && hit.mtime === st.mtimeMs) return hit.sigs;
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return new Map(); }
+  const sigs = parseFuncSigs(text.split(/\r?\n/));
+  sigCache.set(file, { mtime: st.mtimeMs, sigs });
+  return sigs;
+}
+
+function sigText(sig) {
+  const ps = sig.params.map(p => {
+    let s = (p.type ? p.type + ' ' : '') + (p.byRef ? '&' : '') + p.name;
+    if (p.def) s += ' = ' + p.def;
+    return s;
+  }).join(', ');
+  return 'func ' + sig.name + '(' + ps + ')' + (sig.ret ? ' -> ' + sig.ret : '');
+}
+
+function hoverForSig(sig, where) {
+  const md = new vscode.MarkdownString('');
+  md.appendCodeblock(sigText(sig), 'esc');
+  const named = sig.params.filter(p => p.name && !p.byRef);
+  if (named.length) {
+    md.appendMarkdown('参数：' + sig.params.map(p => {
+      let s = '`' + p.name + '`';
+      if (p.type) s += ': ' + p.type;
+      if (p.def) s += ' = ' + p.def;
+      return s;
+    }).join(' · '));
+    md.appendMarkdown('\n\n可以用命名实参调用，例如 `' + sig.name + '(' + named[named.length - 1].name + ' = …)`，顺序随意。');
+  }
+  if (where) md.appendMarkdown('\n\n定义在 `' + where + '`');
+  return new vscode.Hover(md);
+}
+
+// ---------------- 悬停：成员 ----------------
+function memberHover(doc, pos, owner, member) {
+  const classes = collectClasses(doc);
+  let type = '';
+  if (owner === 'this' || owner === 'super') {
+    const here = enclosingClass(classes, pos.line);
+    if (here) type = owner === 'this' ? here.name : (here.bases[0] || '');
+  } else {
+    const vt = varTypes(doc, classes);
+    if (vt.has(owner)) type = vt.get(owner);
+    else if (classes.has(owner)) type = owner;      // 类名.: 静态成员
+  }
+  if (!type) return null;
+  const ms = membersOf(type, classes);
+  const hit = ms.filter(m => m.name === member);
+  if (!hit.length) return null;
+  const md = new vscode.MarkdownString('');
+  for (const m of hit) {
+    const tag = m.kind === 'getter' ? 'getter' : m.kind === 'setter' ? 'setter'
+      : m.kind === 'init' ? 'constructor' : m.kind === 'operator' ? 'operator'
+        : m.kind === 'field' ? 'field' : 'method';
+    md.appendMarkdown('**' + tag + '** `' + m.name + '`' + (m.from ? ' · 来自 `' + m.from + '`' : '') + '\n\n');
+    if (m.detail) md.appendCodeblock(m.detail, 'esc');
+  }
+  return new vscode.Hover(md);
+}
+
 // ---------------- 诊断 ----------------
-function runCheck(doc) {
+// useDisk = true：直接查磁盘文件（打开 / 保存 / 手动检查）
+// useDisk = false：把编辑器里还没保存的内容写到临时文件再查（打字时的实时检查）
+function runCheck(doc, useDisk) {
   if (!diagCol || doc.languageId !== 'esc' || doc.isUntitled) return;
   const exe = escExe();
-  cp.execFile(exe, ['--check', doc.uri.fsPath], { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+  let target = doc.uri.fsPath;
+  let tmp = null;
+  if (useDisk === false) {
+    // 临时文件必须放在文档同一目录：import "lib/xxx.esc" 是相对源文件解析的，
+    // 放到系统临时目录会让所有 import 都报"找不到模块"。
+    tmp = path.join(path.dirname(doc.uri.fsPath), '.esc-live-' + process.pid + '.esc');
+    try {
+      fs.writeFileSync(tmp, doc.getText(), 'utf8');
+      target = tmp;
+    } catch (e) {
+      tmp = null;
+      target = doc.uri.fsPath;
+    }
+  }
+  cp.execFile(exe, ['--check', target], { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+    if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { } }
     if (!diagCol) return;
     const out = (stdout || '') + (stderr || '');
     const list = [];
@@ -362,9 +507,15 @@ function runCheck(doc) {
       const ln = Math.max(0, Math.min(parseInt(m[1], 10) - 1, doc.lineCount - 1));
       const col = Math.max(0, parseInt(m[2], 10) - 1);
       const text = doc.lineAt(ln).text;
-      const start = Math.min(col, text.length);
+      // 列号可能落在空格上（esc 报的是 token 起始位置，有时前面还有空白），往后挪到真记号上
+      let start = Math.min(col, text.length);
+      while (start < text.length && /\s/.test(text[start])) start++;
+      // 尽量只把出问题的那个记号标红，不够就一路标到行尾
+      const rest = text.slice(start);
+      const wm = rest.match(/^[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*|^\d+|^\S+/);
+      const end = wm ? start + wm[0].length : text.length;
       list.push(new vscode.Diagnostic(
-        new vscode.Range(ln, start, ln, text.length),
+        new vscode.Range(ln, start, ln, Math.max(end, start + 1)),
         m[3].trim(),
         vscode.DiagnosticSeverity.Error
       ));
@@ -380,6 +531,17 @@ function runCheck(doc) {
     }
     diagCol.set(doc.uri, list);
   });
+}
+
+// 打字时实时检查：500ms 防抖，避免每敲一个字都起一个进程
+let liveTimer = null;
+function scheduleLiveCheck(doc) {
+  if (!doc || doc.languageId !== 'esc' || doc.isUntitled) return;
+  if (liveTimer) clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    liveTimer = null;
+    runCheck(doc, false);
+  }, 500);
 }
 
 // ---------------- 文档内符号 ----------------
@@ -489,24 +651,29 @@ function activate(context) {
 
   const sel = { language: 'esc' };
 
-  // 诊断：打开 / 保存
+  // 诊断：打开 / 保存 / 打字（打字走 500ms 防抖 + 临时文件，不要求先保存）
   context.subscriptions.push(
-    vscode.workspace.onDidOpenTextDocument(d => { if (d.languageId === 'esc') runCheck(d); })
+    vscode.workspace.onDidOpenTextDocument(d => { if (d.languageId === 'esc') runCheck(d, true); })
   );
   context.subscriptions.push(
-    vscode.workspace.onDidSaveTextDocument(d => { if (d.languageId === 'esc') runCheck(d); })
+    vscode.workspace.onDidSaveTextDocument(d => { if (d.languageId === 'esc') runCheck(d, true); })
   );
+  if (vscode.workspace.onDidChangeTextDocument) {
+    context.subscriptions.push(
+      vscode.workspace.onDidChangeTextDocument(e => scheduleLiveCheck(e.document))
+    );
+  }
   context.subscriptions.push(
     vscode.workspace.onDidCloseTextDocument(d => diagCol.delete(d.uri))
   );
   // 已经开着的文档也查一遍
-  for (const d of vscode.workspace.textDocuments) if (d.languageId === 'esc') runCheck(d);
+  for (const d of vscode.workspace.textDocuments) if (d.languageId === 'esc') runCheck(d, true);
 
   // 命令：手动检查当前文件
   context.subscriptions.push(
     vscode.commands.registerCommand('esc.checkFile', () => {
       const ed = vscode.window.activeTextEditor;
-      if (ed) runCheck(ed.document);
+      if (ed) runCheck(ed.document, true);
     })
   );
 
@@ -646,16 +813,63 @@ function activate(context) {
     })
   );
 
-  // 悬停：显示定义所在那一行
+  // 悬停：成员 → 函数签名（带参数名/默认值）→ 类/字段 → 模块导出 → 内建
   context.subscriptions.push(
     vscode.languages.registerHoverProvider(sel, {
       provideHover(doc, pos) {
         const w = wordAt(doc, pos);
         if (!w) return null;
-        for (const s of docSymbols(doc)) {
-          if (s.name === w.word) return new vscode.Hover(new vscode.MarkdownString('`' + s.kind + '` **' + s.name + '**\n\n```esc\n' + s.text + '\n```'));
+
+        // 1) xxx.成员
+        const before = doc.lineAt(pos.line).text.slice(0, pos.character);
+        const dot = before.match(/([A-Za-z_]\w*)\s*\.\s*$/);
+        if (dot) {
+          const mh = memberHover(doc, pos, dot[1], w.word);
+          if (mh) return mh;
+          // 模块别名：显示是从哪个文件导出的
+          for (let i = 0; i < doc.lineCount; i++) {
+            const imp = parseImportLine(doc.lineAt(i).text);
+            if (!imp) continue;
+            const nm = imp.alias || moduleNameOf(imp.raw);
+            if (nm !== dot[1]) continue;
+            const file = resolveImportFile(doc, imp.raw);
+            if (!file) continue;
+            for (const s of moduleExports(file)) {
+              if (s.name !== w.word) continue;
+              const md = new vscode.MarkdownString('');
+              md.appendMarkdown('`' + s.kind + '` **' + s.name + '** · 来自 `' + path.basename(file) + '`\n\n');
+              md.appendCodeblock(s.detail || s.name, 'esc');
+              return new vscode.Hover(md);
+            }
+          }
+          return null;
         }
-        if (BUILTINS.indexOf(w.word) >= 0) return new vscode.Hover(new vscode.MarkdownString('**' + w.word + '** — 内建函数'));
+
+        // 2) 本文件里的函数：完整签名 + 参数名提示（可以写命名实参）
+        const sigs = parseFuncSigs(lineTexts(doc));
+        if (sigs.has(w.word)) {
+          const first = sigs.get(w.word)[0];
+          return hoverForSig(first, path.basename(doc.uri.fsPath) + ':' + (first.line + 1));
+        }
+
+        // 3) 其它符号（类 / 变量 / 枚举 / 命名空间 / 运算符）
+        for (const s of docSymbols(doc)) {
+          if (s.name === w.word) {
+            const md = new vscode.MarkdownString('');
+            md.appendMarkdown('`' + s.kind + '` **' + s.name + '**\n\n');
+            md.appendCodeblock(s.text, 'esc');
+            return new vscode.Hover(md);
+          }
+        }
+
+        // 4) 内建
+        if (BUILTINS.indexOf(w.word) >= 0) {
+          return new vscode.Hover(new vscode.MarkdownString('**' + w.word + '** — 内建函数（`esc --help` 里有完整说明）'));
+        }
+        // 5) 关键字
+        if (KEYWORDS.indexOf(w.word) >= 0) {
+          return new vscode.Hover(new vscode.MarkdownString('`' + w.word + '` — EasyScript 关键字'));
+        }
         return null;
       }
     })
@@ -694,6 +908,7 @@ module.exports = {
   // 单元测试用的钩子（VS Code 不会用到）
   __internals: {
     parseImportLine, resolveImportFile, moduleExports, namespaceMembers, scanTopLevel,
-    parseClasses, membersOf, varTypes, moduleNameOf
+    parseClasses, membersOf, varTypes, moduleNameOf,
+    parseFuncSigs, parseParams, sigText
   }
 };

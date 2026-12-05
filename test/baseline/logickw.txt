@@ -1,0 +1,7 @@
+01 and: false
+02 or: true
+03 not: false
+04 混合: true
+05 短路: false
+06 短路或: true
+07 和符号混用: true

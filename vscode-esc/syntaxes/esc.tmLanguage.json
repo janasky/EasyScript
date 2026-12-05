@@ -123,7 +123,7 @@
         },
         {
           "name": "keyword.control.flow.esc",
-          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|try|catch|finally|throw|is|defer|yield|match)\\b"
+          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|try|catch|finally|throw|is|defer|yield|match|and|or|not)\\b"
         },
         {
           "name": "keyword.control.member.esc",

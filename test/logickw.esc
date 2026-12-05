@@ -1,0 +1,9 @@
+bool a = true
+bool b = false
+print("01 and:", a and b)
+print("02 or:", a or b)
+print("03 not:", not a)
+print("04 混合:", not (a and b) or b)
+print("05 短路:", b and panic("不该跑到这里"))
+print("06 短路或:", a or panic("不该跑到这里"))
+print("07 和符号混用:", (a && not b) or (not a and b))

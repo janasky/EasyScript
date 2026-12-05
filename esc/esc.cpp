@@ -1610,6 +1610,20 @@ std::vector<const StructDef *> baseChainOf(const std::string &cls)
     return out;
 }
 
+// ---------- 命名实参（定义在 Parser 之后，先声明） ----------
+// f(1, c = 3)：位置实参占前几位，`形参名 = 值` 按名字填到剩下对应位置。
+static bool arrangeNamedArgs(const std::string &who,
+                             const std::vector<std::string> &pnames,
+                             std::vector<Variant> &args,
+                             const std::vector<std::pair<std::string, Variant>> &named,
+                             std::vector<char> &given,
+                             std::vector<Variant *> *argSlots = nullptr,
+                             const std::vector<Variant *> *namedSlots = nullptr);
+static std::vector<std::string> paramNamesOfMethod(const MethodDef &md);
+static const MethodDef *findMethodByNamed(const std::string &cls, const std::string &m,
+                                          const std::vector<std::pair<std::string, Variant>> &named,
+                                          std::string &owner, std::set<std::string> &seen);
+
 // t 是不是 nm 本身或它的子类（沿 base 链往上走，含所有基类）
 bool isA(const std::string &t, const std::string &nm)
 {
@@ -2481,7 +2495,8 @@ bool anyFloat(const Variant &a, const Variant &b)
 bool g_inToStr = false;
 Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
                      std::vector<Variant> &args, bool &found,
-                     const std::vector<Variant *> *argSlots);
+                     const std::vector<Variant *> *argSlots = nullptr,
+                     const std::vector<char> *given = nullptr);
 
 std::string toStr(const Variant &v)
 {
@@ -2667,6 +2682,10 @@ TokenType checkKeyword(const std::string &s)
     if (s == "throw")  return TOK_THROW;
     if (s == "finally") return TOK_FINALLY;
     if (s == "is")     return TOK_IS;
+    // Python 风格的逻辑词：和 && || ! 完全等价（同一批 token，优先级与短路语义都一致）
+    if (s == "and")    return TOK_AND;
+    if (s == "or")     return TOK_OR;
+    if (s == "not")    return TOK_NOT;
     return TOK_IDENT;
 }
 
@@ -3401,10 +3420,10 @@ static bool hasUserOp(const std::string &sym)
     return false;
 }
 
-// 运算符重载：类里写 func +(P o) 就能让 o1 + o2 走这个方法
 Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
                      std::vector<Variant> &args, bool &found,
-                     const std::vector<Variant *> *argSlots);
+                     const std::vector<Variant *> *argSlots,
+                     const std::vector<char> *given);
 
 static bool tryOpOverload(const Variant &a, const Variant &b, const char *op, Variant &out)
 {
@@ -5004,10 +5023,12 @@ Variant callFuncByName(const std::string &nm, std::vector<Variant> &args, bool &
 // 在 cls（含父类链）上调方法 m；selfSlot 指向对象本身，方法里改 this 会写回 *selfSlot
 Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
                      std::vector<Variant> &args, bool &found,
-                     const std::vector<Variant *> *argSlots = nullptr);
+                     const std::vector<Variant *> *argSlots,
+                     const std::vector<char> *given);
 Variant callStaticMethod(const std::string &cls, const std::string &m,
                          std::vector<Variant> &args, bool &found,
-                         const std::vector<Variant *> *argSlots = nullptr);
+                         const std::vector<Variant *> *argSlots = nullptr,
+                         const std::vector<char> *given = nullptr);
 Variant applyArrayMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 Variant applyStrMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 Variant applyDictMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
@@ -5177,6 +5198,7 @@ public:
     Variant parsePostfix(Variant v, Variant *root = nullptr);   // 值后面接 [i] / .method(...)
     Variant parseMethodCall(Variant *slot, Variant *root = nullptr); // 已吃掉 '.' 后面那串，按左值调用方法
     Variant *peekArgSlot();           // 当前实参若是单个变量（后面紧跟 , 或 )），返回它的槽
+    bool namedAhead(std::string &pn); // 当前位置是「形参名 = 」的命名实参开头吗
     void parseSuite(bool exec);       // ':' 后面的语句块
     void parseBraceSuite(bool exec);  // '{ ... }' 语句块
     void parseBraceBody(bool exec, bool newScope = true);   // 已吃掉 '{' 之后的块体，负责吃掉 '}'
@@ -5228,7 +5250,8 @@ Variant Parser::parseLambda()
         {
             TokenType t = TOK_IDENT;
             if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
-                current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+                current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR ||
+                current.type == TOK_FUNC)   // func f：参数是函数值
             {
                 t = current.type;
                 advance();
@@ -5238,9 +5261,32 @@ Variant Parser::parseLambda()
                 perr("need a param name in lambda\n");
                 break;
             }
-            fd.params.push_back({t, current.strVal});
-            fd.byRef.push_back(false);
+            std::string pname = current.strVal;
             advance();
+            // int v = 5：默认值（token 录下来，调用时在帧里求值，能引用前面的形参）
+            bool hasDef = false;
+            std::vector<Token> dtoks;
+            if (current.type == TOK_EQ)
+            {
+                advance();
+                bool savedG = g_exec;
+                bool savedRec = lex.recording;
+                g_exec = false;
+                lex.recFrames.push_back(&dtoks);
+                lex.recording = true;
+                parseExpr();
+                lex.recording = savedRec;
+                lex.recFrames.pop_back();
+                g_exec = savedG;
+                hasDef = true;
+            }
+            fd.params.push_back({t, pname});
+            fd.paramTypeName.push_back("");
+            fd.byRef.push_back(false);
+            fd.hasDefault.push_back(hasDef);
+            fd.defaults.push_back(Variant(0LL));
+            fd.defaultToks.push_back(dtoks);
+            fd.paramNames.push_back(pname);
             if (current.type == TOK_COMMA) { advance(); if (isListCloseTok(current.type)) break; continue; }
             break;
         }
@@ -6942,16 +6988,32 @@ bool Parser::tryStaticCall(Variant &out)
 
     std::vector<Variant> args;
     std::vector<Variant *> argSlots;    // 引用参数要能写回
+    std::vector<std::pair<std::string, Variant>> namedArgs;   // Counter.make(b = 2)
+    std::vector<Variant *> namedSlots;
+    bool anyNamed = false;
     if (current.type != TOK_RPAREN)
     {
-        argSlots.push_back(peekArgSlot());
-        args.push_back(parseExpr());
-        while (current.type == TOK_COMMA)
+        for (;;)
         {
+            std::string pn;
+            if (namedAhead(pn))
+            {
+                advance(); advance();
+                Variant *sl = peekArgSlot();
+                namedArgs.push_back({pn, parseExpr()});
+                namedSlots.push_back(sl);
+                argSlots.push_back(nullptr);
+                anyNamed = true;
+            }
+            else
+            {
+                argSlots.push_back(peekArgSlot());
+                if (anyNamed) perr("positional argument cannot follow a named one (in static call)\n");
+                args.push_back(parseExpr());
+            }
+            if (current.type != TOK_COMMA) break;
             advance();
             if (isListCloseTok(current.type)) break;
-            argSlots.push_back(peekArgSlot());
-            args.push_back(parseExpr());
         }
     }
     if (current.type == TOK_RPAREN) advance();
@@ -6960,8 +7022,20 @@ bool Parser::tryStaticCall(Variant &out)
     out = Variant(0LL);
     if (!g_exec) return true;           // 录制阶段只吃语法
 
+    std::vector<char> given;
+    if (anyNamed)
+    {
+        const MethodDef *sm = nullptr;
+        std::string sowner;
+        for (const StructDef *s : baseChainOf(cls))
+            for (auto &mm : s->methods)
+                if (mm.name == mname && mm.isStatic) { sm = &mm; sowner = s->name; break; }
+        if (sm && !arrangeNamedArgs(sowner + "." + mname, paramNamesOfMethod(*sm), args, namedArgs, given, &argSlots, &namedSlots))
+            return true;
+    }
+
     bool found = false;
-    out = callStaticMethod(cls, mname, args, found, &argSlots);
+    out = callStaticMethod(cls, mname, args, found, &argSlots, anyNamed ? &given : nullptr);
     if (!found && g_exec)
         perr("%s has no static method %s\n", cls.c_str(), mname.c_str());
     return true;
@@ -7025,13 +7099,27 @@ bool Parser::tryStructInit(Variant &out)
     advance();   // 吃掉 '('
 
     std::vector<Variant> args;
+    std::vector<std::pair<std::string, Variant>> namedArgs;   // P(b = 9, a = 2)
+    bool anyNamed = false;
     if (current.type != TOK_RPAREN)
     {
-        args.push_back(parseExpr());
-        while (current.type == TOK_COMMA)
+        for (;;)
         {
+            std::string pn;
+            if (namedAhead(pn))
+            {
+                advance(); advance();
+                namedArgs.push_back({pn, parseExpr()});
+                anyNamed = true;
+            }
+            else
+            {
+                if (anyNamed) perr("positional argument cannot follow a named one (in %s(...))\n", nm.c_str());
+                args.push_back(parseExpr());
+            }
+            if (current.type != TOK_COMMA) break;
             advance();
-            args.push_back(parseExpr());
+            if (isListCloseTok(current.type)) break;
         }
     }
     if (current.type == TOK_RPAREN) advance();
@@ -7044,6 +7132,27 @@ bool Parser::tryStructInit(Variant &out)
     collectFields(sd.name, fnames, ftypes, fHasDef, fDefs);
 
     bool hasInit = (findMethod(sd.name, "init") != nullptr);
+
+    // 命名实参：有 init 按 init 的形参名重排，没有 init 就按字段名重排
+    std::vector<char> given;
+    if (anyNamed)
+    {
+        const MethodDef *initMd = hasInit ? findMethod(sd.name, "init") : nullptr;
+        if (initMd && !initMd->params.empty())
+        {
+            if (!arrangeNamedArgs(nm + "(...)", paramNamesOfMethod(*initMd), args, namedArgs, given))
+            {
+                out = Variant();
+                return true;
+            }
+        }
+        else if (!arrangeNamedArgs(nm, fnames, args, namedArgs, given))
+        {
+            out = Variant();
+            return true;
+        }
+    }
+
     if (!hasInit && args.size() > fnames.size() && g_exec)
         perr("%s has only %d fields, got %d\n", nm.c_str(), (int)fnames.size(), (int)args.size());
 
@@ -7051,7 +7160,8 @@ bool Parser::tryStructInit(Variant &out)
     o.type = sd.name;
     for (size_t i = 0; i < fnames.size(); i++)
     {
-        if (i < args.size())          o.fields[fnames[i]] = typedByDecl(ftypes[i], args[i]);
+        bool has = given.empty() ? (i < args.size()) : (i < given.size() && given[i]);
+        if (has)                      o.fields[fnames[i]] = typedByDecl(ftypes[i], args[i]);
         else if (fHasDef[i])          o.fields[fnames[i]] = deepCopy(fDefs[i]);   // 每个实例各一份初值
         else if (ftypes[i] == TOK_ARRAY) o.fields[fnames[i]] = Variant(ArrayT{});   // array 字段没写初值：空数组，不是 0
         else                          o.fields[fnames[i]] = typedByDecl(ftypes[i], Variant(0LL));
@@ -7062,7 +7172,7 @@ bool Parser::tryStructInit(Variant &out)
     {
         Variant self(o);
         bool found = false;
-        callMethodOn(sd.name, "init", &self, args, found);
+        callMethodOn(sd.name, "init", &self, args, found, nullptr, anyNamed ? &given : nullptr);
         if (self.tag == Variant::TAG_OBJ) o = std::get<ObjT>(self.data);
     }
     out = Variant(o);
@@ -8572,6 +8682,117 @@ Variant Parser::parsePostfix(Variant v, Variant *root)
     return v;
 }
 
+// 当前位置是「形参名 = 」的命名实参开头吗（'==' 是另一个 token，不会误判）
+bool Parser::namedAhead(std::string &pn)
+{
+    if (current.type != TOK_IDENT) return false;
+    Lexer::Snap s = lex.snapshot();
+    Token tk = current;
+    markRecord();
+    pn = current.strVal;
+    advance();
+    bool named = (current.type == TOK_EQ);
+    lex.restore(s);
+    current = tk;
+    rollbackRecord();
+    return named;
+}
+
+// 把「位置实参 + 命名实参」重排成按形参顺序摆好的 args：
+//   f(1, c = 3)  →  args[0] = 1、args[2] = 3，given = {1, 0, 1}
+// given 标出哪些位置真的给了值，没给的地方交给调用方填默认值。
+// 出错返回 false（已经 perr 过），调用方别再往下走。
+static bool arrangeNamedArgs(const std::string &who,
+                             const std::vector<std::string> &pnames,
+                             std::vector<Variant> &args,
+                             const std::vector<std::pair<std::string, Variant>> &named,
+                             std::vector<char> &given,
+                             std::vector<Variant *> *argSlots,
+                             const std::vector<Variant *> *namedSlots)
+{
+    // 形参位置 → 实参槽（引用参数写回要用，命名实参乱序时不能直接按下标取）
+    std::vector<Variant *> ns(pnames.size(), nullptr);
+    auto fillSlots = [&]() {
+        if (!argSlots) return;
+        for (size_t i = 0; i < args.size() && i < ns.size(); i++)
+            if (i < argSlots->size()) ns[i] = (*argSlots)[i];
+    };
+    given.assign(pnames.size(), 0);
+    if (named.empty())
+    {
+        for (size_t i = 0; i < args.size() && i < given.size(); i++) given[i] = 1;
+        return true;
+    }
+    if (args.size() > pnames.size())
+    {
+        perr("%s takes %d argument(s), but %d positional given\n", who.c_str(), (int)pnames.size(), (int)args.size());
+        return false;
+    }
+    std::vector<Variant> na(pnames.size());
+    std::vector<char> ng(pnames.size(), 0);
+    for (size_t i = 0; i < args.size(); i++) { na[i] = args[i]; ng[i] = 1; }
+    if (argSlots) { fillSlots(); }
+    bool bad = false;
+    for (size_t j = 0; j < named.size(); j++)
+    {
+        auto &pr = named[j];
+        int idx = -1;
+        for (size_t i = 0; i < pnames.size(); i++)
+            if (pnames[i] == pr.first) { idx = (int)i; break; }
+        if (idx < 0)
+        {
+            perr("%s has no param named %s\n", who.c_str(), pr.first.c_str());
+            bad = true;
+            continue;
+        }
+        if (ng[idx])
+        {
+            perr("%s: param %s given twice\n", who.c_str(), pr.first.c_str());
+            bad = true;
+            continue;
+        }
+        na[idx] = pr.second;
+        ng[idx] = 1;
+        if (argSlots && namedSlots && j < namedSlots->size()) ns[idx] = (*namedSlots)[j];
+    }
+    args = na;
+    given = ng;
+    if (argSlots) *argSlots = ns;
+    return !bad;
+}
+
+static std::vector<std::string> paramNamesOfMethod(const MethodDef &md)
+{
+    std::vector<std::string> out;
+    for (auto &p : md.params) out.push_back(p.second);
+    return out;
+}
+
+// 沿继承链找「形参名能对得上这组命名实参」的同名方法（方法当值调用时用）
+static const MethodDef *findMethodByNamed(const std::string &cls, const std::string &m,
+                                          const std::vector<std::pair<std::string, Variant>> &named,
+                                          std::string &owner, std::set<std::string> &seen)
+{
+    if (!seen.insert(cls).second) return nullptr;
+    const StructDef *sd = findStructRaw(cls);
+    if (!sd) return nullptr;
+    for (auto &mm : sd->methods)
+    {
+        if (mm.name != m) continue;
+        bool ok = true;
+        for (auto &pr : named)
+        {
+            bool hit = false;
+            for (auto &pp : mm.params) if (pp.second == pr.first) { hit = true; break; }
+            if (!hit) { ok = false; break; }
+        }
+        if (ok) { owner = sd->name; return &mm; }
+    }
+    for (auto &b : sd->bases)
+        if (const MethodDef *r = findMethodByNamed(b, m, named, owner, seen)) return r;
+    return nullptr;
+}
+
 // 当前实参若恰好是单个变量名（后面紧跟 , 或 )），返回它的槽；否则 nullptr。
 Variant *Parser::peekArgSlot()
 {
@@ -8602,16 +8823,33 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
 
     std::vector<Variant> args;
     std::vector<Variant *> argSlots;   // 实参是单个变量时的槽（引用参数要写回）
+    std::vector<std::pair<std::string, Variant>> namedArgs;   // 命名实参 p.add(e = 5)
+    std::vector<Variant *> namedSlots;
+    bool anyNamed = false;
     if (current.type != TOK_RPAREN)
     {
-        argSlots.push_back(peekArgSlot());
-        args.push_back(parseExpr());
-        while (current.type == TOK_COMMA)
+        for (;;)
         {
+            std::string pn;
+            if (namedAhead(pn))
+            {
+                advance();      // 形参名
+                advance();      // '='
+                Variant *sl = peekArgSlot();
+                namedArgs.push_back({pn, parseExpr()});
+                namedSlots.push_back(sl);
+                argSlots.push_back(nullptr);
+                anyNamed = true;
+            }
+            else
+            {
+                argSlots.push_back(peekArgSlot());
+                if (anyNamed) perr("positional argument cannot follow a named one (in .%s(...))\n", m.c_str());
+                args.push_back(parseExpr());
+            }
+            if (current.type != TOK_COMMA) break;
             advance();
             if (isListCloseTok(current.type)) break;
-            argSlots.push_back(peekArgSlot());
-            args.push_back(parseExpr());
         }
     }
     if (current.type == TOK_RPAREN) advance();
@@ -8656,8 +8894,21 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
         }
         // class 上定义的方法（含父类链）
         std::string cls = std::get<ObjT>(slot->data).type;
+        std::vector<char> given;
+        if (anyNamed)
+        {
+            // 先按命名实参挑出那个方法，再把实参重排到它的形参顺序上
+            std::string owner;
+            std::set<std::string> seen;
+            const MethodDef *md = findMethodByNamed(cls, m, namedArgs, owner, seen);
+            if (md)
+            {
+                if (!arrangeNamedArgs(owner + "." + m, paramNamesOfMethod(*md), args, namedArgs, given, &argSlots, &namedSlots))
+                    return Variant();
+            }
+        }
         bool found = false;
-        Variant r = callMethodOn(cls, m, slot, args, found, &argSlots);
+        Variant r = callMethodOn(cls, m, slot, args, found, &argSlots, anyNamed ? &given : nullptr);
         if (!found)
         {
             perr("%s has no method %s\n", cls.c_str(), m.c_str());
@@ -10706,7 +10957,8 @@ void Parser::parseFunc()
         TokenType t = TOK_IDENT;
         std::string ptd;
         if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
-            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR ||
+            current.type == TOK_FUNC)   // func f：参数是函数值（回调）
         {
             t = current.type;
             ptd = parseTypeDesc();
@@ -10982,6 +11234,7 @@ bool Parser::tryCallFunc(Variant &out)
     std::vector<Variant> args;
     std::vector<Variant *> argSlots;      // 实参是单个变量时的槽（引用参数要写回）
     std::vector<std::pair<std::string, Variant>> namedArgs;   // 命名实参 f(b=1)
+    std::vector<Variant *> namedSlots;                        // 命名实参分别是哪个变量（引用参数写回）
     bool anyNamed = false;
 
     // 探测 "名字 ="（'==' 是另一个 token，不会误判成命名实参）
@@ -11005,7 +11258,9 @@ bool Parser::tryCallFunc(Variant &out)
         {
             advance();      // 形参名
             advance();      // '='
+            Variant *sl = peekArgSlot();   // v = 变量 时也要能写回
             namedArgs.push_back({pn, parseExpr()});
+            namedSlots.push_back(sl);
             argSlots.push_back(nullptr);
             anyNamed = true;
             return;
@@ -11024,6 +11279,7 @@ bool Parser::tryCallFunc(Variant &out)
             argSlots.push_back(simple ? findVarRef(vn) : nullptr);
         }
         else argSlots.push_back(nullptr);
+        if (anyNamed) perr("positional argument cannot follow a named one in %s(...)\n", nm.c_str());
         args.push_back(parseExpr());
     };
 
@@ -11064,24 +11320,13 @@ bool Parser::tryCallFunc(Variant &out)
     std::vector<char> given;
     if (anyNamed)
     {
-        std::vector<Variant> na(def.params.size());
-        std::vector<char> ng(def.params.size(), 0);
-        for (size_t i = 0; i < args.size() && i < na.size(); i++) { na[i] = args[i]; ng[i] = 1; }
-        for (auto &pr : namedArgs)
+        std::vector<std::string> pnames;
+        for (auto &p : def.params) pnames.push_back(p.second);
+        if (!arrangeNamedArgs(nm, pnames, args, namedArgs, given, &argSlots, &namedSlots))
         {
-            int idx = -1;
-            for (size_t i = 0; i < def.params.size(); i++)
-                if (def.params[i].second == pr.first) { idx = (int)i; break; }
-            if (idx < 0)
-            {
-                perr("%s has no param named %s\n", nm.c_str(), pr.first.c_str());
-                continue;
-            }
-            na[idx] = pr.second;
-            ng[idx] = 1;
+            out = Variant();
+            return true;
         }
-        args = na;
-        given = ng;
     }
 
     // 泛型：先推断 T 的绑定；能推全就换成这个调用点的特化版本（单态化），
@@ -11221,9 +11466,23 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
     advance();   // '('
     std::vector<Variant> args;
     std::vector<Variant *> argSlots;
+    std::vector<std::pair<std::string, Variant>> namedArgs;   // g(b = 1)
+    std::vector<Variant *> namedSlots;
+    bool anyNamed = false;
     if (current.type != TOK_RPAREN)
     {
         auto takeArg = [&]() {
+            std::string pn;
+            if (namedAhead(pn))
+            {
+                advance(); advance();
+                Variant *sl = peekArgSlot();
+                namedArgs.push_back({pn, parseExpr()});
+                namedSlots.push_back(sl);
+                argSlots.push_back(nullptr);
+                anyNamed = true;
+                return;
+            }
             if (current.type == TOK_IDENT)
             {
                 Lexer::Snap s2 = lex.snapshot();
@@ -11238,15 +11497,44 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
                 argSlots.push_back(simple ? findVarRef(vn) : nullptr);
             }
             else argSlots.push_back(nullptr);
+            if (anyNamed) perr("positional argument cannot follow a named one (in %s(...))\n", nm.c_str());
             args.push_back(parseExpr());
         };
         takeArg();
-        while (current.type == TOK_COMMA) { advance(); takeArg(); }
+        while (current.type == TOK_COMMA) { advance(); if (isListCloseTok(current.type)) break; takeArg(); }
     }
     if (current.type == TOK_RPAREN) advance();
     else if (g_exec) perr("missing ) in function value call\n");
 
     if (!g_exec) return Variant(0LL);
+
+    std::vector<char> given;
+    // 命名实参重排：方法当值按方法形参名，函数值按函数形参名
+    if (anyNamed)
+    {
+        const MethodDef *bmd = nullptr;
+        if (bound)
+        {
+            std::string bowner;
+            std::set<std::string> bseen;
+            bmd = findMethodByNamed(g_boundMethods[nm].cls, g_boundMethods[nm].m, namedArgs, bowner, bseen);
+        }
+        if (bmd)
+        {
+            if (!arrangeNamedArgs(nm, paramNamesOfMethod(*bmd), args, namedArgs, given, &argSlots, &namedSlots)) return Variant(0LL);
+        }
+        else if (!bound && fidx < funcs.size())
+        {
+            std::vector<std::string> pnames;
+            for (auto &p : funcs[fidx].params) pnames.push_back(p.second);
+            if (!arrangeNamedArgs(nm, pnames, args, namedArgs, given, &argSlots, &namedSlots)) return Variant(0LL);
+        }
+        else
+        {
+            perr("%s does not take named arguments\n", nm.c_str());
+            return Variant(0LL);
+        }
+    }
 
     // 方法当值：找回绑定时那个真实对象再调，字段改动会写回原对象
     if (bound)
@@ -11274,7 +11562,8 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
             selfPtr = &selfCopy;
         }
         bool f2 = false;
-        Variant r = callMethodOn(bm.cls, bm.m, selfPtr, args, f2);
+        Variant r = callMethodOn(bm.cls, bm.m, selfPtr, args, f2, nullptr, anyNamed ? &given : nullptr);
+        if (!f2 && g_exec) perr("%s has no method %s\n", bm.cls.c_str(), bm.m.c_str());
         if (!f2 && g_exec) perr("%s has no method %s\n", bm.cls.c_str(), bm.m.c_str());
         g_methodCall = true;
         return r;
@@ -11290,7 +11579,7 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
 
     FuncDef def = funcs[fidx];
 
-    std::vector<Var> fr = buildFrame(def, args);
+    std::vector<Var> fr = buildFrame(def, args, anyNamed ? &given : nullptr);
     frames.push_back(fr);
     frameLevel.push_back(false);
 
@@ -13142,7 +13431,8 @@ Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool 
 // 执行完把 this 写回 *selfSlot，所以 a.m() 能改到 a 的字段。
 Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
                      std::vector<Variant> &args, bool &found,
-                     const std::vector<Variant *> *argSlots)
+                     const std::vector<Variant *> *argSlots,
+                     const std::vector<char> *given)
 {
     found = false;
     if (!selfSlot || selfSlot->tag != Variant::TAG_OBJ) return Variant(0LL);
@@ -13203,7 +13493,8 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
     for (size_t k = 0; k < md.params.size(); k++)
     {
         Variant av(0LL);
-        if (k < args.size()) av = args[k];
+        bool hasArg = given ? (k < given->size() && (*given)[k]) : (k < args.size());
+        if (hasArg) av = args[k];
         else if (k < md.hasDefault.size() && md.hasDefault[k])
         {
             if (k < md.defaultToks.size() && !md.defaultToks[k].empty())
@@ -13361,7 +13652,8 @@ static void bootstrapBuiltinClasses()
 // Counter.make(3)：不建对象，本类的 static 字段以裸名临时进帧，执行完写回
 Variant callStaticMethod(const std::string &cls, const std::string &m,
                          std::vector<Variant> &args, bool &found,
-                         const std::vector<Variant *> *argSlots)
+                         const std::vector<Variant *> *argSlots,
+                         const std::vector<char> *given)
 {
     found = false;
     std::string owner;
@@ -13409,7 +13701,8 @@ Variant callStaticMethod(const std::string &cls, const std::string &m,
     for (size_t k = 0; k < md.params.size(); k++)
     {
         Variant av(0LL);
-        if (k < args.size()) av = args[k];
+        bool hasArg = given ? (k < given->size() && (*given)[k]) : (k < args.size());
+        if (hasArg) av = args[k];
         else if (k < md.hasDefault.size() && md.hasDefault[k])
         {
             if (k < md.defaultToks.size() && !md.defaultToks[k].empty())
@@ -15298,7 +15591,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.19.0";
+static const char *ESC_VERSION = "0.20.0";
 
 static void printUsage()
 {

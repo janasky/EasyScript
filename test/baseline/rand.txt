@@ -1,4 +1,4 @@
-﻿same seed repeatable: 1
+same seed repeatable: 1
 diff seed differs: true
 nextInt in range: 1
 nextFloat in [0,1): 1
