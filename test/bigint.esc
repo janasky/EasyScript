@@ -1,0 +1,40 @@
+// int 不封顶：小整数还是 64 位快路径，溢出自动升级成任意精度，结果落回范围再降回去
+func power(int x, int y) -> int {
+    if y == 0: return 1
+    int t = power(x, y / 2)
+    return t * t * (y % 2 == 1 ? x : 1)
+}
+
+print(power(2, 128))
+print(2 ** 200)
+print(9223372036854775807 + 1)
+print(-9223372036854775807 - 2)
+print(123456789012345678901234567890)
+print(0x10000000000000000)
+print(str(power(2, 1000)).len())
+
+int a = 2 ** 100
+print(a / 7, a % 7)
+print((0 - a) / 7, (0 - a) % 7)
+print(a > power(2, 99), a == power(2, 100), a < 5)
+print(abs(0 - a), int(a))
+print(1 << 100, (1 << 100) >> 99, -8 >> 1)
+print((1 << 100) | 1, (1 << 100) & 0, ~(-5), ~a)
+print(a + 0.5)
+print(typeof(a))
+
+func twice(int x) -> int { return x * 2 }
+print(twice(a))
+
+struct Box { int v }
+Box bx = Box(a)
+print(bx.v)
+
+dict d = {}
+d[a] = "big"
+print(d[2 ** 100])
+
+int fac = 1
+int i = 2
+while i <= 30 { fac = fac * i; i += 1 }
+print(fac)

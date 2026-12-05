@@ -13,6 +13,7 @@
 #include <set>
 #include <cstring>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <functional>
@@ -307,6 +308,389 @@ std::string ioPath(const std::string &u8)
 }
 
 struct Variant;
+
+// ---------------- 任意精度整数 ----------------
+// int 不封顶（和 Python 一样）：小整数还是 long long（快），一旦溢出就自动提升成 BigInt，
+// 结果落回 long long 范围再降回去——用户看到的始终是一个 int 类型。
+struct BigInt
+{
+    int sign = 0;                 // -1 / 0 / 1
+    std::vector<uint32_t> mag;    // 小端 32 位 limb，无前导零
+
+    static const int MAX_BITS = 1 << 22;    // 上限约 126 万位十进制，防止 2**100000000 撑爆内存
+
+    int bits() const
+    {
+        if (mag.empty()) return 0;
+        uint32_t top = mag.back();
+        int b = 32 * ((int)mag.size() - 1);
+        while (top) { b++; top >>= 1; }
+        return b;
+    }
+    bool isZero() const { return sign == 0; }
+    void norm()
+    {
+        while (!mag.empty() && mag.back() == 0) mag.pop_back();
+        if (mag.empty()) sign = 0;
+    }
+    static BigInt zero() { return BigInt(); }
+    static BigInt fromLL(long long v)
+    {
+        BigInt r;
+        if (v == 0) return r;
+        r.sign = (v < 0) ? -1 : 1;
+        unsigned long long u = (v < 0) ? (0ULL - (unsigned long long)v) : (unsigned long long)v;
+        while (u) { r.mag.push_back((uint32_t)(u & 0xFFFFFFFFu)); u >>= 32; }
+        return r;
+    }
+    // 能塞进 long long 就塞，塞不进返回 false
+    bool toLL(long long &out) const
+    {
+        if (sign == 0) { out = 0; return true; }
+        if (mag.size() > 2) return false;
+        unsigned long long u = mag[0];
+        if (mag.size() > 1) u |= ((unsigned long long)mag[1]) << 32;
+        if (sign > 0)
+        {
+            if (u > 0x7FFFFFFFFFFFFFFFULL) return false;
+            out = (long long)u;
+            return true;
+        }
+        if (u > 0x8000000000000000ULL) return false;
+        out = (long long)(0ULL - u);
+        return true;
+    }
+    std::string str() const
+    {
+        if (sign == 0) return "0";
+        std::vector<uint32_t> t = mag;
+        std::vector<uint32_t> parts;          // 低位段在前，每段 9 个十进制位
+        const uint32_t BASE = 1000000000u;
+        while (!t.empty())
+        {
+            unsigned long long rem = 0;
+            for (int i = (int)t.size() - 1; i >= 0; i--)
+            {
+                unsigned long long cur = (rem << 32) | t[i];
+                t[i] = (uint32_t)(cur / BASE);
+                rem = cur % BASE;
+            }
+            while (!t.empty() && t.back() == 0) t.pop_back();
+            parts.push_back((uint32_t)rem);
+        }
+        std::string out;
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%u", parts.back());      // 最高段不补零
+        out += buf;
+        for (int i = (int)parts.size() - 2; i >= 0; i--)
+        {
+            snprintf(buf, sizeof(buf), "%09u", parts[i]);
+            out += buf;
+        }
+        if (sign < 0) return "-" + out;
+        return out;
+    }
+    static BigInt parse(const std::string &s, int base = 10)
+    {
+        BigInt r;
+        size_t i = 0;
+        bool neg = false;
+        if (i < s.size() && (s[i] == '+' || s[i] == '-')) { neg = (s[i] == '-'); i++; }
+        if (base == 10 && i + 1 < s.size() && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'))
+        {
+            base = 16;
+            i += 2;
+        }
+        else if (base == 10 && i + 1 < s.size() && s[i] == '0' && (s[i + 1] == 'b' || s[i + 1] == 'B'))
+        {
+            base = 2;
+            i += 2;
+        }
+        for (; i < s.size(); i++)
+        {
+            int d;
+            if (isdigit((unsigned char)s[i])) d = s[i] - '0';
+            else if (isalpha((unsigned char)s[i])) d = tolower((unsigned char)s[i]) - 'a' + 10;
+            else break;
+            if (d < 0 || d >= base) break;
+            r = mulSmallAdd(r, (uint32_t)base, (uint32_t)d);
+        }
+        if (neg && r.sign) r.sign = -1;
+        return r;
+    }
+    // r = r * m + a（m、a 都是小整数，用来做十进制/十六进制累乘）
+    static BigInt mulSmallAdd(const BigInt &r, uint32_t m, uint32_t a)
+    {
+        BigInt out;
+        out.sign = r.sign;
+        out.mag = r.mag;
+        unsigned long long carry = a;
+        for (size_t i = 0; i < out.mag.size() || carry; i++)
+        {
+            if (i == out.mag.size()) out.mag.push_back(0);
+            unsigned long long cur = (unsigned long long)out.mag[i] * m + carry;
+            out.mag[i] = (uint32_t)(cur & 0xFFFFFFFFu);
+            carry = cur >> 32;
+        }
+        if (out.sign == 0 && a != 0) out.sign = 1;
+        out.norm();
+        return out;
+    }
+    static int cmpMag(const BigInt &a, const BigInt &b)
+    {
+        if (a.mag.size() != b.mag.size()) return a.mag.size() < b.mag.size() ? -1 : 1;
+        for (int i = (int)a.mag.size() - 1; i >= 0; i--)
+            if (a.mag[i] != b.mag[i]) return a.mag[i] < b.mag[i] ? -1 : 1;
+        return 0;
+    }
+    static int cmp(const BigInt &a, const BigInt &b)
+    {
+        if (a.sign != b.sign) return a.sign < b.sign ? -1 : 1;
+        if (a.sign == 0) return 0;
+        int c = cmpMag(a, b);
+        return (a.sign > 0) ? c : -c;
+    }
+    static BigInt addMag(const BigInt &a, const BigInt &b)
+    {
+        BigInt out;
+        out.sign = 1;
+        const size_t n = std::max(a.mag.size(), b.mag.size());
+        out.mag.resize(n + 1, 0);
+        unsigned long long carry = 0;
+        for (size_t i = 0; i < n; i++)
+        {
+            unsigned long long cur = carry;
+            if (i < a.mag.size()) cur += a.mag[i];
+            if (i < b.mag.size()) cur += b.mag[i];
+            out.mag[i] = (uint32_t)(cur & 0xFFFFFFFFu);
+            carry = cur >> 32;
+        }
+        out.mag[n] = (uint32_t)carry;
+        out.norm();
+        return out;
+    }
+    // |a| - |b|，要求 |a| >= |b|
+    static BigInt subMag(const BigInt &a, const BigInt &b)
+    {
+        BigInt out;
+        out.sign = 1;
+        out.mag.resize(a.mag.size(), 0);
+        long long borrow = 0;
+        for (size_t i = 0; i < a.mag.size(); i++)
+        {
+            long long cur = (long long)a.mag[i] - borrow - (i < b.mag.size() ? (long long)b.mag[i] : 0);
+            if (cur < 0) { cur += 4294967296LL; borrow = 1; }
+            else borrow = 0;
+            out.mag[i] = (uint32_t)cur;
+        }
+        out.norm();
+        return out;
+    }
+    static BigInt add(const BigInt &a, const BigInt &b)
+    {
+        if (a.sign == 0) return b;
+        if (b.sign == 0) return a;
+        if (a.sign == b.sign)
+        {
+            BigInt r = addMag(a, b);
+            r.sign = a.sign;
+            return r;
+        }
+        int c = cmpMag(a, b);
+        if (c == 0) return BigInt();
+        BigInt r = (c > 0) ? subMag(a, b) : subMag(b, a);
+        r.sign = (c > 0) ? a.sign : b.sign;
+        return r;
+    }
+    static BigInt neg(const BigInt &a)
+    {
+        BigInt r = a;
+        r.sign = -r.sign;
+        return r;
+    }
+    static BigInt sub(const BigInt &a, const BigInt &b) { return add(a, neg(b)); }
+    static BigInt mul(const BigInt &a, const BigInt &b)
+    {
+        BigInt out;
+        if (a.sign == 0 || b.sign == 0) return out;
+        out.sign = a.sign * b.sign;
+        out.mag.assign(a.mag.size() + b.mag.size() + 1, 0);
+        for (size_t i = 0; i < a.mag.size(); i++)
+        {
+            unsigned long long carry = 0;
+            for (size_t j = 0; j < b.mag.size(); j++)
+            {
+                unsigned long long cur = (unsigned long long)a.mag[i] * b.mag[j] + out.mag[i + j] + carry;
+                out.mag[i + j] = (uint32_t)(cur & 0xFFFFFFFFu);
+                carry = cur >> 32;
+            }
+            size_t k = i + b.mag.size();
+            while (carry)
+            {
+                unsigned long long cur = (unsigned long long)out.mag[k] + carry;
+                out.mag[k] = (uint32_t)(cur & 0xFFFFFFFFu);
+                carry = cur >> 32;
+                k++;
+            }
+        }
+        out.norm();
+        return out;
+    }
+    static BigInt shlBits(const BigInt &a, long long n)
+    {
+        if (a.sign == 0 || n == 0) return a;
+        BigInt out;
+        out.sign = a.sign;
+        long long limbShift = n / 32, bitShift = n % 32;
+        out.mag.assign(a.mag.size() + (size_t)limbShift + 1, 0);
+        for (size_t i = 0; i < a.mag.size(); i++)
+        {
+            unsigned long long v = (unsigned long long)a.mag[i] << bitShift;
+            out.mag[i + limbShift] |= (uint32_t)(v & 0xFFFFFFFFu);
+            out.mag[i + limbShift + 1] |= (uint32_t)(v >> 32);
+        }
+        out.norm();
+        return out;
+    }
+    // 算术右移（向负无穷），与 Python 的 >> 一致
+    static BigInt shrBits(const BigInt &a, long long n)
+    {
+        if (a.sign == 0 || n == 0) return a;
+        if (a.sign > 0)
+        {
+            BigInt out;
+            out.sign = 1;
+            long long limbShift = n / 32, bitShift = n % 32;
+            if ((size_t)limbShift >= a.mag.size()) return BigInt();
+            out.mag.assign(a.mag.size() - (size_t)limbShift, 0);
+            for (size_t i = 0; i + (size_t)limbShift < a.mag.size(); i++)
+            {
+                unsigned long long v = a.mag[i + (size_t)limbShift] >> bitShift;
+                if (bitShift && i + (size_t)limbShift + 1 < a.mag.size())
+                    v |= ((unsigned long long)a.mag[i + (size_t)limbShift + 1]) << (32 - bitShift);
+                out.mag[i] = (uint32_t)(v & 0xFFFFFFFFu);
+            }
+            out.norm();
+            return out;
+        }
+        // 负数：floor(a / 2^n) = -ceil(|a| / 2^n)
+        BigInt m = BigInt::neg(a);
+        BigInt q = shrBits(m, n);
+        bool exact = true;
+        {   // 检查低 n 位是不是全 0
+            long long limbShift = n / 32, bitShift = n % 32;
+            for (long long i = 0; i < limbShift && (size_t)i < m.mag.size(); i++)
+                if (m.mag[(size_t)i]) { exact = false; break; }
+            if (exact && bitShift && (size_t)limbShift < m.mag.size())
+                if (m.mag[(size_t)limbShift] & ((1u << bitShift) - 1)) exact = false;
+        }
+        if (!exact) q = add(q, fromLL(1));
+        return neg(q);
+    }
+    // 截断除法（向零），返回商，余数给 rem；b 不能是 0
+    static BigInt divMod(const BigInt &a, const BigInt &b, BigInt &rem)
+    {
+        BigInt q;
+        rem = BigInt();
+        if (b.sign == 0) return q;
+        if (cmpMag(a, b) < 0) { rem = a; return q; }
+        q.sign = a.sign * b.sign;
+        q.mag.assign(a.mag.size(), 0);
+        BigInt bb = b;
+        bb.sign = 1;
+        BigInt cur;      // 当前余数
+        cur.sign = 0;
+        for (int i = a.bits() - 1; i >= 0; i--)
+        {
+            cur = shlBits(cur, 1);
+            if (a.mag[(size_t)(i / 32)] & (1u << (i % 32)))
+            {
+                if (cur.sign == 0) { cur.sign = 1; cur.mag.assign(1, 1); }
+                else cur.mag[0] |= 1u;
+            }
+            if (cmpMag(cur, bb) >= 0)
+            {
+                cur = subMag(cur, bb);
+                q.mag[(size_t)(i / 32)] |= (1u << (i % 32));
+            }
+        }
+        q.norm();
+        rem = cur;
+        rem.sign = cur.sign ? a.sign : 0;
+        return q;
+    }
+    static BigInt powLL(const BigInt &a, long long e)
+    {
+        BigInt r = fromLL(1), base = a;
+        while (e > 0)
+        {
+            if (e & 1) r = mul(r, base);
+            e >>= 1;
+            if (e) base = mul(base, base);
+        }
+        return r;
+    }
+    // 位运算按「无限位二补码」算，和 Python 一致
+    static void toTwos(const BigInt &a, std::vector<uint32_t> &out, size_t limbs)
+    {
+        out.assign(limbs, 0);
+        for (size_t i = 0; i < a.mag.size() && i < limbs; i++) out[i] = a.mag[i];
+        if (a.sign >= 0) return;
+        for (size_t i = 0; i < limbs; i++) out[i] = ~out[i];
+        unsigned long long carry = 1;
+        for (size_t i = 0; i < limbs && carry; i++)
+        {
+            unsigned long long cur = (unsigned long long)out[i] + carry;
+            out[i] = (uint32_t)(cur & 0xFFFFFFFFu);
+            carry = cur >> 32;
+        }
+    }
+    static BigInt fromTwos(const std::vector<uint32_t> &v)
+    {
+        BigInt r;
+        if (v.empty()) return r;
+        bool negv = (v.back() & 0x80000000u) != 0;
+        if (!negv)
+        {
+            r.mag = v;
+            r.sign = 1;
+            r.norm();
+            return r;
+        }
+        std::vector<uint32_t> t = v;
+        for (auto &x : t) x = ~x;
+        unsigned long long carry = 1;
+        for (size_t i = 0; i < t.size() && carry; i++)
+        {
+            unsigned long long cur = (unsigned long long)t[i] + carry;
+            t[i] = (uint32_t)(cur & 0xFFFFFFFFu);
+            carry = cur >> 32;
+        }
+        r.mag = t;
+        r.sign = -1;
+        r.norm();
+        return r;
+    }
+    static BigInt bitOp(const BigInt &a, const BigInt &b, char op)
+    {
+        size_t limbs = std::max(a.mag.size(), b.mag.size()) + 1;
+        std::vector<uint32_t> x, y;
+        toTwos(a, x, limbs);
+        toTwos(b, y, limbs);
+        for (size_t i = 0; i < limbs; i++)
+        {
+            if (op == '&') x[i] &= y[i];
+            else if (op == '|') x[i] |= y[i];
+            else x[i] ^= y[i];
+        }
+        return fromTwos(x);
+    }
+    static BigInt bitNot(const BigInt &a)
+    {
+        // ~a = -a - 1
+        return sub(neg(a), fromLL(1));
+    }
+};
 struct GenState;   // 生成器状态（惰性 yield），定义在 frames 之后
 using ArrayT = std::vector<Variant>;
 
@@ -345,9 +729,9 @@ struct Variant {
     // 想要独立副本用 arrCopy / clone()。要拿真正的 vector/map 用 arrOf / dictOf。
     std::variant<std::monostate, long long, double, std::string,
                  std::shared_ptr<ArrayT>, std::shared_ptr<DictT>, PtrT, ObjT,
-                 std::shared_ptr<GenState>> data;
+                 std::shared_ptr<GenState>, std::shared_ptr<BigInt>> data;
 
-    enum TypeTag { TAG_NULL, TAG_INT, TAG_FLOAT, TAG_CHR, TAG_STR, TAG_ARRAY, TAG_DICT, TAG_FUNC, TAG_PTR, TAG_OBJ, TAG_GEN } tag;
+    enum TypeTag { TAG_NULL, TAG_INT, TAG_FLOAT, TAG_CHR, TAG_STR, TAG_ARRAY, TAG_DICT, TAG_FUNC, TAG_PTR, TAG_OBJ, TAG_GEN, TAG_BIG } tag;
 
     Variant() : data(std::monostate{}), tag(TAG_NULL) {}
     Variant(long long v) : data(v), tag(TAG_INT) {}
@@ -359,6 +743,16 @@ struct Variant {
     Variant(PtrT v) : data(std::move(v)), tag(TAG_PTR) {}
     Variant(ObjT v) : data(std::move(v)), tag(TAG_OBJ) {}
     Variant(std::shared_ptr<GenState> v) : data(std::move(v)), tag(TAG_GEN) {}   // 生成器（惰性 yield）
+    Variant(BigInt v) : data(std::make_shared<BigInt>(std::move(v))), tag(TAG_BIG) {}
+
+    // 数值回填：能塞回 long long 就塞回去（TAG_INT），否则留 TAG_BIG。
+    // 用户看到的永远是一个 int，只是内部表示按大小切换。
+    static Variant fromBig(BigInt b)
+    {
+        long long v;
+        if (b.toLL(v)) return Variant(v);
+        return Variant(b);
+    }
 
     // 这个 int 其实是布尔：true/false 字面量、比较/逻辑运算、返回真假的那些内置函数。
     // 值仍然是 1/0（bool 就是 int 的别名，参与算术、比较都不变），只是打印成 true/false。
@@ -743,6 +1137,7 @@ std::string variantTypeName(const Variant &v)
     switch (v.tag)
     {
         case Variant::TAG_INT: return "int";
+        case Variant::TAG_BIG: return "int";   // 大整数在语言里还是 int
         case Variant::TAG_FLOAT: return "float";
         case Variant::TAG_STR: return "str";
         case Variant::TAG_CHR: return "chr";
@@ -1296,13 +1691,13 @@ static int methodScore(const MethodDef &md, std::vector<Variant> &args)
         switch (t)
         {
         case TOK_INT:
-            if (a.tag == Variant::TAG_INT) score += 4;
+            if (a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG) score += 4;
             else if (a.tag == Variant::TAG_FLOAT) score += 1;
             else return -1;
             break;
         case TOK_FLOAT:
             if (a.tag == Variant::TAG_FLOAT) score += 3;
-            else if (a.tag == Variant::TAG_INT) score += 2;
+            else if (a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG) score += 2;
             else return -1;
             break;
         case TOK_STR:
@@ -1975,11 +2370,61 @@ std::string wToUtf8(const std::wstring &s)
 }
 
 // ---------- 类型转换（统一入口，避免 std::get 抛异常）----------
+// 取出任意精度的值：int/大整数原样，其余按老规矩先转成本来的数
+BigInt toBig(const Variant &v)
+{
+    if (v.tag == Variant::TAG_BIG) return *std::get<std::shared_ptr<BigInt>>(v.data);
+    if (v.tag == Variant::TAG_INT) return BigInt::fromLL(std::get<long long>(v.data));
+    if (v.tag == Variant::TAG_FLOAT)
+    {
+        double d = std::get<double>(v.data);
+        if (!(d == d) || d == 0.0) return BigInt();
+        bool neg = (d < 0);
+        if (neg) d = -d;
+        if (d < 1.0) return BigInt();
+        int e = 0;
+        double m = std::frexp(d, &e);                       // d = m * 2^e, m ∈ [0.5, 1)
+        unsigned long long mant = (unsigned long long)std::ldexp(m, 53);
+        BigInt r = BigInt::fromLL((long long)mant);
+        int sh = e - 53;
+        if (sh > 0) r = BigInt::shlBits(r, sh);
+        if (neg) r.sign = -r.sign;
+        return r;
+    }
+    if (v.tag == Variant::TAG_CHR) return BigInt::fromLL(utf8Decode(std::get<std::string>(v.data)));
+    if (v.tag == Variant::TAG_STR)
+    {
+        const std::string &s = std::get<std::string>(v.data);
+        long long lv = 0;
+        bool okNum = !s.empty();
+        for (size_t i = 0; okNum && i < s.size(); i++)
+            if (!isdigit((unsigned char)s[i]) && !(i == 0 && (s[i] == '-' || s[i] == '+'))) okNum = false;
+        if (okNum)
+        {
+            try { lv = std::stoll(s); return BigInt::fromLL(lv); } catch (...) { return BigInt::parse(s); }
+        }
+        try { return BigInt::fromLL((long long)std::stod(s)); } catch (...) { return BigInt(); }
+    }
+    return BigInt();
+}
+
+// 大整数转 long long：超范围按低 64 位截断（和 C 的强制转换一个脾气，不崩）
+long long bigToLL(const BigInt &b)
+{
+    long long v = 0;
+    if (b.toLL(v)) return v;
+    unsigned long long u = b.mag.empty() ? 0 : b.mag[0];
+    if (b.mag.size() > 1) u |= ((unsigned long long)b.mag[1]) << 32;
+    if (b.sign < 0) return (long long)(0ULL - u);
+    return (long long)u;
+}
+
 long long toInt(const Variant &v)
 {
     switch (v.tag)
     {
         case Variant::TAG_INT: return std::get<long long>(v.data);
+        case Variant::TAG_BIG: return bigToLL(*std::get<std::shared_ptr<BigInt>>(v.data));
         case Variant::TAG_FLOAT: return (long long)std::get<double>(v.data);   // 截断，和 C++ 一致
         case Variant::TAG_CHR: return utf8Decode(std::get<std::string>(v.data));
         case Variant::TAG_STR:
@@ -2002,6 +2447,13 @@ double toDouble(const Variant &v)
     switch (v.tag)
     {
         case Variant::TAG_INT: return (double)std::get<long long>(v.data);
+        case Variant::TAG_BIG:
+        {
+            const BigInt &b = *std::get<std::shared_ptr<BigInt>>(v.data);
+            double d = 0.0;
+            for (int i = (int)b.mag.size() - 1; i >= 0; i--) d = d * 4294967296.0 + (double)b.mag[i];
+            return (b.sign < 0) ? -d : d;
+        }
         case Variant::TAG_FLOAT: return std::get<double>(v.data);
         case Variant::TAG_CHR: return (double)utf8Decode(std::get<std::string>(v.data));
         case Variant::TAG_STR:
@@ -2039,6 +2491,8 @@ std::string toStr(const Variant &v)
             if (v.isBool)
                 return std::get<long long>(v.data) ? "true" : "false";
             return std::to_string(std::get<long long>(v.data));
+        case Variant::TAG_BIG:
+            return std::get<std::shared_ptr<BigInt>>(v.data)->str();
         case Variant::TAG_FLOAT:
         {
             char buf[64];
@@ -2151,6 +2605,7 @@ bool isTruthy(const Variant &v)
     switch (v.tag)
     {
         case Variant::TAG_INT: return std::get<long long>(v.data) != 0;
+        case Variant::TAG_BIG: return std::get<std::shared_ptr<BigInt>>(v.data)->sign != 0;
         case Variant::TAG_FLOAT: return std::get<double>(v.data) != 0.0;
         case Variant::TAG_CHR: return !std::get<std::string>(v.data).empty() &&
                                       utf8Decode(std::get<std::string>(v.data)) != 0;
@@ -2494,13 +2949,22 @@ public:
                 if (d0 != '_') digits.push_back(d0);
             }
             long long v = 0;
+            bool huge = false;
             for (char d : digits)
             {
                 int dv = hex ? (isdigit((unsigned char)d) ? d - '0' : (tolower((unsigned char)d) - 'a' + 10)) : (d - '0');
-                v = v * (hex ? 16 : 2) + dv;
+                long long nv = 0;
+                if (__builtin_mul_overflow(v, (long long)(hex ? 16 : 2), &nv) ||
+                    __builtin_add_overflow(nv, (long long)dv, &nv)) { huge = true; break; }
+                v = nv;
             }
             Token t(TOK_NUMBER, (double)v, src.substr(start, pos - start));
             t.isFloatLit = false;
+            if (huge)
+            {
+                t.hasInt = false;       // 交给 parseAtom 按任意精度解析
+                return t;
+            }
             t.intVal = v;
             t.hasInt = true;
             return t;
@@ -2537,12 +3001,15 @@ public:
         if (!isFloat)
         {
             // 整数按 64 位精确解析：9223372036854775807 走 double 会变成 2^63
+            // 超过 long long 的字面量不报错：标记成「大整数」，留给 parseAtom 按任意精度解析
             errno = 0;
             long long iv = std::strtoll(clean.c_str(), nullptr, 10);
             if (errno == ERANGE)
             {
-                perr("integer literal %s is out of 64-bit range\n", clean.c_str());
-                iv = (iv < 0) ? LLONG_MIN : LLONG_MAX;
+                t.hasInt = false;
+                t.isFloatLit = false;
+                t.numberVal = std::stod(clean);
+                return t;
             }
             t.intVal = iv;
             t.hasInt = true;
@@ -2861,8 +3328,8 @@ static bool argFitsParam(const Variant &a, TokenType t, const std::string &ptd)
 {
     if (!ptd.empty())
     {
-        if (ptd == "int" || ptd == "bool") return a.tag == Variant::TAG_INT;
-        if (ptd == "float") return a.tag == Variant::TAG_FLOAT || a.tag == Variant::TAG_INT;
+        if (ptd == "int" || ptd == "bool") return a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG;
+        if (ptd == "float") return a.tag == Variant::TAG_FLOAT || a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG;
         if (ptd == "str" || ptd == "string") return a.tag == Variant::TAG_STR;
         if (ptd == "chr") return a.tag == Variant::TAG_CHR;
         if (ptd == "array") return a.tag == Variant::TAG_ARRAY;
@@ -2872,8 +3339,8 @@ static bool argFitsParam(const Variant &a, TokenType t, const std::string &ptd)
     }
     switch (t)
     {
-        case TOK_INT: return a.tag == Variant::TAG_INT;
-        case TOK_FLOAT: return a.tag == Variant::TAG_FLOAT || a.tag == Variant::TAG_INT;
+        case TOK_INT: return a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG;
+        case TOK_FLOAT: return a.tag == Variant::TAG_FLOAT || a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG;
         case TOK_STR: return a.tag == Variant::TAG_STR;
         case TOK_CHR: return a.tag == Variant::TAG_CHR;
         case TOK_ARRAY: return a.tag == Variant::TAG_ARRAY;
@@ -3003,11 +3470,29 @@ static bool trySubscriptCall(const std::string &sym, const Variant &base,
 }
 
 // 二元算术（表达式和复合赋值共用同一套语义，保证 a += b 和 a = a + b 完全一致）
-// 整数溢出：结果按 C++ 规则回绕，同时报一条错（脚本继续跑，不静默变成负数）
-static long long wrapOverflow(long long r, const char *op)
+// 整数不封顶：long long 算不下就升级成 BigInt 重算（不再回绕、不再报 overflow）
+static Variant bigArith(const Variant &a, const Variant &b, char op)
 {
-    if (g_exec) perr("integer overflow in %s (wrapped to %lld)\n", op, r);
-    return r;
+    BigInt x = toBig(a), y = toBig(b), r;
+    if (op == '+') r = BigInt::add(x, y);
+    else if (op == '-') r = BigInt::sub(x, y);
+    else if (op == '*') r = BigInt::mul(x, y);
+    if (r.bits() > BigInt::MAX_BITS)
+    {
+        if (g_exec) perr("integer too large (%d bits, limit %d)\n", r.bits(), BigInt::MAX_BITS);
+        return Variant(0LL);
+    }
+    return Variant::fromBig(r);
+}
+
+static bool isBigTag(const Variant &v) { return v.tag == Variant::TAG_BIG; }
+
+// 声明成 int 的槽收值：大整数原样留着（toInt 会把它截成低位，那就不叫任意精度了），
+// float / str 之类仍然照老规矩截断。
+static Variant asIntSlot(const Variant &v)
+{
+    if (v.tag == Variant::TAG_BIG) return v;
+    return Variant(toInt(v));
 }
 
 Variant opAdd(Variant a, Variant b)
@@ -3026,8 +3511,9 @@ Variant opAdd(Variant a, Variant b)
         a.tag == Variant::TAG_ARRAY || b.tag == Variant::TAG_ARRAY)
         return Variant(toStr(a) + toStr(b));
     if (anyFloat(a, b)) return Variant(toDouble(a) + toDouble(b));
+    if (isBigTag(a) || isBigTag(b)) return bigArith(a, b, '+');
     long long x = toInt(a), y = toInt(b), r;
-    if (__builtin_add_overflow(x, y, &r)) return Variant(wrapOverflow(r, "+"));
+    if (__builtin_add_overflow(x, y, &r)) return bigArith(a, b, '+');
     return Variant(r);
 }
 
@@ -3035,8 +3521,9 @@ Variant opSub(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "-", ov)) return ov; }
     if (anyFloat(a, b)) return Variant(toDouble(a) - toDouble(b));
+    if (isBigTag(a) || isBigTag(b)) return bigArith(a, b, '-');
     long long x = toInt(a), y = toInt(b), r;
-    if (__builtin_sub_overflow(x, y, &r)) return Variant(wrapOverflow(r, "-"));
+    if (__builtin_sub_overflow(x, y, &r)) return bigArith(a, b, '-');
     return Variant(r);
 }
 
@@ -3046,11 +3533,11 @@ Variant opMul(Variant a, Variant b)
     // 字符串 * 整数 = 重复： "ab" * 3 / 3 * "ab"
     bool aStr = (a.tag == Variant::TAG_STR || a.tag == Variant::TAG_CHR);
     bool bStr = (b.tag == Variant::TAG_STR || b.tag == Variant::TAG_CHR);
-    bool aNum = (a.tag == Variant::TAG_INT || a.tag == Variant::TAG_FLOAT);
-    bool bNum = (b.tag == Variant::TAG_INT || b.tag == Variant::TAG_FLOAT);
+    bool aNum = (a.tag == Variant::TAG_INT || a.tag == Variant::TAG_FLOAT || a.tag == Variant::TAG_BIG);
+    bool bNum = (b.tag == Variant::TAG_INT || b.tag == Variant::TAG_FLOAT || b.tag == Variant::TAG_BIG);
     if (aStr && bNum)
     {
-        long long n = toInt(b);
+        long long n = (b.tag == Variant::TAG_BIG) ? ((std::get<std::shared_ptr<BigInt>>(b.data)->sign > 0) ? LLONG_MAX : 0) : toInt(b);
         if (n < 0) n = 0;
         std::string out, unit = toStr(a);
         if (unit.size() * (size_t)n > 64u * 1024u * 1024u) { if (g_exec) perr("string too long\n"); return Variant(std::string("")); }
@@ -3059,7 +3546,7 @@ Variant opMul(Variant a, Variant b)
     }
     if (bStr && aNum)
     {
-        long long n = toInt(a);
+        long long n = (a.tag == Variant::TAG_BIG) ? ((std::get<std::shared_ptr<BigInt>>(a.data)->sign > 0) ? LLONG_MAX : 0) : toInt(a);
         if (n < 0) n = 0;
         std::string out, unit = toStr(b);
         if (unit.size() * (size_t)n > 64u * 1024u * 1024u) { if (g_exec) perr("string too long\n"); return Variant(std::string("")); }
@@ -3067,27 +3554,31 @@ Variant opMul(Variant a, Variant b)
         return Variant(out);
     }
     if (anyFloat(a, b)) return Variant(toDouble(a) * toDouble(b));
+    if (isBigTag(a) || isBigTag(b)) return bigArith(a, b, '*');
     long long x = toInt(a), y = toInt(b), r;
-    if (__builtin_mul_overflow(x, y, &r)) return Variant(wrapOverflow(r, "*"));
+    if (__builtin_mul_overflow(x, y, &r)) return bigArith(a, b, '*');
     return Variant(r);
 }
 
-// ** 幂：两个整数且指数非负 -> 整数结果，其余走 double
+// ** 幂：整数底数 + 非负整数指数 -> 整数结果（任意精度），其余走 double
 Variant opPow(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "**", ov)) return ov; }
-    if (!anyFloat(a, b) && toInt(b) >= 0 && toInt(b) <= 64)
+    bool intBase = (a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG || a.tag == Variant::TAG_CHR);
+    bool intExp = (b.tag == Variant::TAG_INT || b.tag == Variant::TAG_CHR);
+    if (intBase && intExp)
     {
-        long long base = toInt(a), e = toInt(b), r = 1;
-        for (long long i = 0; i < e; i++)
+        long long e = toInt(b);
+        if (e < 0) return Variant(std::pow(toDouble(a), toDouble(b)));
+        if (e > 4000000) { if (g_exec) perr("exponent too large\n"); return Variant(0LL); }
+        BigInt base = toBig(a);
+        // 估算结果位宽，太夸张就先挡掉，别把内存吃满
+        if (base.bits() * e > BigInt::MAX_BITS)
         {
-            if (__builtin_mul_overflow(r, base, &r))
-            {
-                wrapOverflow(r, "**");
-                break;
-            }
+            if (g_exec) perr("integer too large (%lld bits, limit %d)\n", (long long)base.bits() * e, BigInt::MAX_BITS);
+            return Variant(0LL);
         }
-        return Variant(r);
+        return Variant::fromBig(BigInt::powLL(base, e));
     }
     return Variant(std::pow(toDouble(a), toDouble(b)));
 }
@@ -3103,6 +3594,11 @@ Variant opNullCoalesce(Variant a, Variant b)
 Variant opDiv(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "/", ov)) return ov; }
+    if (b.tag == Variant::TAG_BIG && std::get<std::shared_ptr<BigInt>>(b.data)->sign == 0)
+    {
+        if (g_exec) perr("divide by zero\n");
+        return Variant(0LL);
+    }
     double d = toDouble(b);
     if (d == 0.0)
     {
@@ -3111,12 +3607,23 @@ Variant opDiv(Variant a, Variant b)
         return Variant(0LL);
     }
     if (anyFloat(a, b)) return Variant(toDouble(a) / d);
+    if (isBigTag(a) || isBigTag(b))
+    {
+        BigInt rem;
+        BigInt q = BigInt::divMod(toBig(a), toBig(b), rem);
+        return Variant::fromBig(q);
+    }
     return Variant(toInt(a) / toInt(b));   // 整除，向零截断
 }
 
 Variant opMod(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "%", ov)) return ov; }
+    if (b.tag == Variant::TAG_BIG && std::get<std::shared_ptr<BigInt>>(b.data)->sign == 0)
+    {
+        if (g_exec) perr("modulo by zero\n");
+        return Variant(0LL);
+    }
     double d = toDouble(b);
     if (d == 0.0)
     {
@@ -3125,6 +3632,12 @@ Variant opMod(Variant a, Variant b)
         return Variant(0LL);
     }
     if (anyFloat(a, b)) return Variant(std::fmod(toDouble(a), d));
+    if (isBigTag(a) || isBigTag(b))
+    {
+        BigInt rem;
+        BigInt::divMod(toBig(a), toBig(b), rem);
+        return Variant::fromBig(rem);
+    }
     return Variant(toInt(a) % toInt(b));
 }
 
@@ -3313,7 +3826,7 @@ bool elemWriteKey(Variant *slot, const Variant &key, Variant val);
 // 按声明的类型把值转一下（没写类型就原样保留）
 Variant typedByDecl(TokenType t, Variant v)
 {
-    if (t == TOK_INT)   return Variant(toInt(v));
+    if (t == TOK_INT)   return asIntSlot(v);
     if (t == TOK_FLOAT) return Variant(toDouble(v));
     if (t == TOK_STR)   return Variant(toStr(v));
     if (t == TOK_CHR)   return makeChr(v);
@@ -3548,7 +4061,14 @@ bool isBlankChar(char c)
 bool isNumericKind(const Variant &v)
 {
     return v.tag == Variant::TAG_INT || v.tag == Variant::TAG_FLOAT ||
+           v.tag == Variant::TAG_BIG ||
            v.tag == Variant::TAG_CHR || v.tag == Variant::TAG_NULL;
+}
+
+// 有一边是任意精度整数：走 BigInt 比较
+static bool anyBig(const Variant &a, const Variant &b)
+{
+    return a.tag == Variant::TAG_BIG || b.tag == Variant::TAG_BIG;
 }
 
 bool eqVariant(Variant a, Variant b)
@@ -3565,6 +4085,7 @@ bool eqVariant(Variant a, Variant b)
     {
         if (a.tag == Variant::TAG_FLOAT || b.tag == Variant::TAG_FLOAT)
             return toDouble(a) == toDouble(b);
+        if (anyBig(a, b)) return BigInt::cmp(toBig(a), toBig(b)) == 0;
         return toInt(a) == toInt(b);
     }
     return toStr(a) == toStr(b);
@@ -3579,6 +4100,7 @@ bool variantLess(const Variant &a, const Variant &b)
     {
         if (a.tag == Variant::TAG_FLOAT || b.tag == Variant::TAG_FLOAT)
             return toDouble(a) < toDouble(b);
+        if (anyBig(a, b)) return BigInt::cmp(toBig(a), toBig(b)) < 0;
         return toInt(a) < toInt(b);
     }
     return toStr(a) < toStr(b);
@@ -3756,7 +4278,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     {
         Variant a = args.empty() ? Variant(0LL) : args[0];
         if (fn == "str")   return Variant(toStr(a));
-        if (fn == "int")   return Variant(toInt(a));
+        if (fn == "int")   return asIntSlot(a);
         if (fn == "float") return Variant(toDouble(a));
         return makeChr(a);
     }
@@ -3934,6 +4456,12 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     {
         if (args.empty()) return Variant(0LL);
         if (args[0].tag == Variant::TAG_FLOAT) return Variant(std::fabs(toDouble(args[0])));
+        if (args[0].tag == Variant::TAG_BIG)
+        {
+            BigInt b = *std::get<std::shared_ptr<BigInt>>(args[0].data);
+            if (b.sign < 0) b.sign = 1;
+            return Variant::fromBig(b);
+        }
         return Variant((long long)(toInt(args[0]) < 0 ? -toInt(args[0]) : toInt(args[0])));
     }
     if (fn == "min" || fn == "max")
@@ -4216,6 +4744,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         switch (args[0].tag)
         {
         case Variant::TAG_INT: return Variant(std::string("int"));
+        case Variant::TAG_BIG: return Variant(std::string("int"));
         case Variant::TAG_FLOAT: return Variant(std::string("float"));
         case Variant::TAG_CHR: return Variant(std::string("chr"));
         case Variant::TAG_STR: return Variant(std::string("str"));
@@ -5159,7 +5688,7 @@ void Parser::parseTry()
             {
                 switch (et)
                 {
-                    case TOK_INT:   match = (errVal.tag == Variant::TAG_INT); break;
+                    case TOK_INT:   match = (errVal.tag == Variant::TAG_INT || errVal.tag == Variant::TAG_BIG); break;
                     case TOK_FLOAT: match = (errVal.tag == Variant::TAG_FLOAT); break;
                     case TOK_STR:   match = (errVal.tag == Variant::TAG_STR); break;
                     case TOK_CHR:   match = (errVal.tag == Variant::TAG_CHR); break;
@@ -5637,13 +6166,13 @@ static int argScore(const FuncDef &fd, std::vector<Variant> &args)
         switch (t)
         {
         case TOK_INT:
-            if (a.tag == Variant::TAG_INT) score += 4;
+            if (a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG) score += 4;
             else if (a.tag == Variant::TAG_FLOAT) score += 1;
             else return -1;
             break;
         case TOK_FLOAT:
             if (a.tag == Variant::TAG_FLOAT) score += 3;
-            else if (a.tag == Variant::TAG_INT) score += 2;
+            else if (a.tag == Variant::TAG_INT || a.tag == Variant::TAG_BIG) score += 2;
             else return -1;
             break;
         case TOK_STR:
@@ -5983,6 +6512,8 @@ Variant Parser::parseAtom()
             if (tryUnaryOp(v, "-", ov)) return ov;
         }
         if (v.tag == Variant::TAG_FLOAT) return Variant(-toDouble(v));
+        if (v.tag == Variant::TAG_BIG) return Variant::fromBig(BigInt::neg(*std::get<std::shared_ptr<BigInt>>(v.data)));
+        if (v.tag == Variant::TAG_INT && std::get<long long>(v.data) == LLONG_MIN) return Variant::fromBig(BigInt::neg(toBig(v)));
         return Variant(-toInt(v));
     }
     if (current.type == TOK_TILDE)
@@ -5994,6 +6525,7 @@ Variant Parser::parseAtom()
             Variant ov;
             if (tryUnaryOp(v, "~", ov)) return ov;
         }
+        if (v.tag == Variant::TAG_BIG) return Variant::fromBig(BigInt::bitNot(*std::get<std::shared_ptr<BigInt>>(v.data)));
         return Variant(~toInt(v));
     }
     // &x / &arr[i] / &d["k"]：取地址
@@ -6150,7 +6682,7 @@ Variant Parser::parseAtom()
             Variant v = parseExpr();
             if (current.type != TOK_RPAREN) printf("missing )\n");
             else advance();
-            if (t == TOK_INT) return Variant(toInt(v));
+            if (t == TOK_INT) return asIntSlot(v);
             if (t == TOK_FLOAT) return Variant(toDouble(v));
             if (t == TOK_STR) return Variant(toStr(v));
             return makeChr(v);   // chr(x)：数字按码点、字符串取首字符
@@ -6194,6 +6726,14 @@ Variant Parser::parseAtom()
             double v = current.numberVal;
             advance();
             return Variant(v);
+        }
+        if (!current.hasInt)
+        {
+            // 超过 64 位的整数字面量：按任意精度从原文解析（0x / 0b 前缀也认）
+            std::string lit;
+            for (char c : current.strVal) if (c != '_') lit += c;
+            advance();
+            return Variant(BigInt::parse(lit));
         }
         long long v = current.hasInt ? current.intVal : (long long)current.numberVal;
         advance();
@@ -8205,14 +8745,36 @@ Variant Parser::parseShift()
             Variant ov(0LL);
             if (tryOpOverload(val, rhs, (op == TOK_SHL) ? "<<" : ">>", ov)) { val = ov; continue; }
         }
-        long long a = toInt(val);
         long long n = toInt(rhs);
-        if (n < 0 || n > 63)
+        if (n < 0)
         {
-            if (g_exec) perr("shift count %lld out of range\n", n);
-            n = (n < 0) ? 0 : 63;
+            if (g_exec) perr("shift count %lld is negative\n", n);
+            n = 0;
         }
-        val = Variant((op == TOK_SHL) ? (a << n) : (a >> n));
+        if (n > BigInt::MAX_BITS)
+        {
+            if (g_exec) perr("shift count too large\n");
+            n = 0;
+        }
+        if (op == TOK_SHL)
+        {
+            if (val.tag == Variant::TAG_INT && n <= 31)
+            {
+                long long a = std::get<long long>(val.data);
+                long long lim = (1LL << (63 - n)) - 1;
+                if (a >= -lim - 1 && a <= lim) { val = Variant(a * (1LL << n)); continue; }
+            }
+            val = Variant::fromBig(BigInt::shlBits(toBig(val), n));
+        }
+        else
+        {
+            if (val.tag == Variant::TAG_INT)
+            {
+                val = Variant(std::get<long long>(val.data) >> std::min<long long>(n, 63));
+                continue;
+            }
+            val = Variant::fromBig(BigInt::shrBits(toBig(val), n));
+        }
     }
     return val;
 }
@@ -8420,6 +8982,20 @@ Variant Parser::parseCompare()
                 default: break;
             }
         }
+        else if (val.tag == Variant::TAG_BIG || rhs.tag == Variant::TAG_BIG)
+        {
+            int c = BigInt::cmp(toBig(val), toBig(rhs));
+            switch (op)
+            {
+                case TOK_GT:   res = c > 0; break;
+                case TOK_LT:   res = c < 0; break;
+                case TOK_GE:   res = c >= 0; break;
+                case TOK_LE:   res = c <= 0; break;
+                case TOK_EQEQ: res = (c == 0); break;
+                case TOK_NEQ:  res = (c != 0); break;
+                default: break;
+            }
+        }
         else
         {
             long long a = toInt(val);
@@ -8454,7 +9030,10 @@ Variant Parser::parseBitAnd()
             Variant ov(0LL);
             if (tryOpOverload(val, rhs, "&", ov)) { val = ov; continue; }
         }
-        val = Variant(toInt(val) & toInt(rhs));
+        if (val.tag == Variant::TAG_BIG || rhs.tag == Variant::TAG_BIG)
+            val = Variant::fromBig(BigInt::bitOp(toBig(val), toBig(rhs), '&'));
+        else
+            val = Variant(toInt(val) & toInt(rhs));
     }
     return val;
 }
@@ -8470,7 +9049,10 @@ Variant Parser::parseBitXor()
             Variant ov(0LL);
             if (tryOpOverload(val, rhs, "^", ov)) { val = ov; continue; }
         }
-        val = Variant(toInt(val) ^ toInt(rhs));
+        if (val.tag == Variant::TAG_BIG || rhs.tag == Variant::TAG_BIG)
+            val = Variant::fromBig(BigInt::bitOp(toBig(val), toBig(rhs), '^'));
+        else
+            val = Variant(toInt(val) ^ toInt(rhs));
     }
     return val;
 }
@@ -8486,7 +9068,10 @@ Variant Parser::parseBitOr()
             Variant ov(0LL);
             if (tryOpOverload(val, rhs, "|", ov)) { val = ov; continue; }
         }
-        val = Variant(toInt(val) | toInt(rhs));
+        if (val.tag == Variant::TAG_BIG || rhs.tag == Variant::TAG_BIG)
+            val = Variant::fromBig(BigInt::bitOp(toBig(val), toBig(rhs), '|'));
+        else
+            val = Variant(toInt(val) | toInt(rhs));
     }
     return val;
 }
@@ -10607,7 +11192,7 @@ bool Parser::tryCallFunc(Variant &out)
     g_exec = savedExec;
 
     // -> 类型：按声明的类型把返回值转一下
-    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
     else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
     else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
     else if (def.retType == TOK_CHR)   ret = makeChr(ret);
@@ -10761,7 +11346,7 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
         g_voidCall = false;
         return yieldResult(ret, __ys.buf);
     }
-    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
     else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
     else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
     else if (def.retType == TOK_CHR)   ret = makeChr(ret);
@@ -12543,7 +13128,7 @@ Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool 
         g_voidCall = false;
         return ret;
     }
-    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
     else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
     else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
     else if (def.retType == TOK_CHR)   ret = makeChr(ret);
@@ -12725,7 +13310,7 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
         g_voidCall = true;
         return yieldResult(self, __ys.buf);
     }
-    if (md.retType == TOK_INT)        ret = (md.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    if (md.retType == TOK_INT)        ret = (md.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
     else if (md.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
     else if (md.retType == TOK_STR)   ret = Variant(toStr(ret));
     else if (md.retType == TOK_CHR)   ret = makeChr(ret);
@@ -12908,7 +13493,7 @@ Variant callStaticMethod(const std::string &cls, const std::string &m,
         g_voidCall = false;
         return yieldResult(ret, __ys.buf);
     }
-    if (md.retType == TOK_INT)        ret = (md.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    if (md.retType == TOK_INT)        ret = (md.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
     else if (md.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
     else if (md.retType == TOK_STR)   ret = Variant(toStr(ret));
     else if (md.retType == TOK_CHR)   ret = makeChr(ret);
@@ -14713,7 +15298,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.18.2";
+static const char *ESC_VERSION = "0.19.0";
 
 static void printUsage()
 {
