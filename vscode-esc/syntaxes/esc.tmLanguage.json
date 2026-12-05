@@ -7,6 +7,7 @@
     { "include": "#strings" },
     { "include": "#chars" },
     { "include": "#numbers" },
+    { "include": "#operatorDefs" },
     { "include": "#keywords" },
     { "include": "#types" },
     { "include": "#builtins" },
@@ -30,7 +31,15 @@
           "end": "\"",
           "beginCaptures": { "1": { "name": "storage.type.string-prefix.esc" } },
           "patterns": [
-            { "name": "constant.character.escape.esc", "match": "\\\\." }
+            { "name": "constant.character.escape.esc", "match": "\\\\." },
+            {
+              "name": "meta.interpolation.esc",
+              "begin": "\\$\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc" } },
+              "patterns": [ { "include": "source.esc" } ]
+            }
           ]
         }
       ]
@@ -63,6 +72,33 @@
         }
       ]
     },
+    "operatorDefs": {
+      "patterns": [
+        {
+          "comment": "顶层运算符重载：operator+(int a, int b) -> int",
+          "name": "meta.operator-definition.esc",
+          "match": "\\b(operator)\\s*([^\\sA-Za-z0-9_(]+)",
+          "captures": {
+            "1": { "name": "storage.type.function.esc" },
+            "2": { "name": "entity.name.function.operator.esc" }
+          }
+        },
+        {
+          "comment": "类内下标/调用重载：func [](int i) / func (int i)；也覆盖 func +(Mask o)",
+          "name": "meta.method-operator.esc",
+          "match": "\\b(func)\\s*(\\(\\)|\\[\\]|\\(|(?=[^\\sA-Za-z0-9_(]))",
+          "captures": {
+            "1": { "name": "storage.type.function.esc" },
+            "2": { "name": "entity.name.function.operator.esc" }
+          }
+        },
+        {
+          "comment": "构造函数：init func(str n)",
+          "name": "entity.name.function.constructor.esc",
+          "match": "\\binit\\b(?=\\s*func\\b)"
+        }
+      ]
+    },
     "keywords": {
       "patterns": [
         {
@@ -86,8 +122,12 @@
           ]
         },
         {
-          "name": "keyword.control.esc",
-          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|try|catch|finally|throw|is|defer|abstract|interface|get|set|static)\\b"
+          "name": "keyword.control.flow.esc",
+          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|try|catch|finally|throw|is|defer|yield|match)\\b"
+        },
+        {
+          "name": "keyword.control.member.esc",
+          "match": "\\b(abstract|interface|get|set|static|private|protected|public|super|this)\\b"
         },
         {
           "name": "storage.type.function.esc",
@@ -95,11 +135,7 @@
         },
         {
           "name": "keyword.other.esc",
-          "match": "\\b(import|as|global|const|struct|class|enum|new|delete|sizeof|super|private|protected|public|namespace)\\b"
-        },
-        {
-          "name": "variable.language.this.esc",
-          "match": "\\bthis\\b"
+          "match": "\\b(import|as|global|const|struct|class|enum|new|delete|sizeof|namespace|init)\\b"
         },
         {
           "name": "keyword.other.type.esc",
@@ -123,7 +159,7 @@
       "patterns": [
         {
           "name": "storage.type.esc",
-          "match": "\\b(int|float|str|chr|array|dict|ptr|void|var|let|bool)\\b"
+          "match": "\\b(int|float|str|chr|array|dict|ptr|void|var|let|bool|func)\\b"
         }
       ]
     },
@@ -147,7 +183,7 @@
       "patterns": [
         {
           "name": "keyword.operator.esc",
-          "match": "\\.\\.=?|\\?\\.|\\+\\+|--|\\+=|-=|\\*=|/=|%=|==|!=|=~|!~|>=|<=|&&|\\|\\||\\*\\*|\\.\\.\\.|[+\\-*/%<>=!&|~^?]"
+          "match": "\\.\\.=?|\\?\\.|\\?\\?|\\+\\+|--|\\+=|-=|\\*=|/=|%=|==|!=|=~|!~|>=|<=|&&|\\|\\||\\*\\*|<<|>>|\\.\\.\\.|[+\\-*/%<>=!&|~^?]"
         },
         {
           "name": "punctuation.esc",
