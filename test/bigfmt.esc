@@ -1,0 +1,12 @@
+# format 的 %d / %x 遇到超出 long long 的 int 不能回绕：以前 2^64 → 0、30 位数 → 乱码
+int a = 3656865646
+int b = 18446744073709551616
+int c = 123456789012345678901234567890
+print("普通大数:", format("%d / %d", a, 47686574))
+print("2^64:", format("%d", b))
+print("30 位:", format("%d", c))
+print("负数:", format("%d", -c))
+print("十六进制:", format("%x / %X", b, b))
+print("八进制:", format("%o", 8))
+print("宽度补零:", format("[%05d]", 42))
+print("小整数没变:", format("%d %x", 255, 255))

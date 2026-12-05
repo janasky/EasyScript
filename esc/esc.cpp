@@ -2453,6 +2453,31 @@ long long bigToLL(const BigInt &b)
     return (long long)u;
 }
 
+// 大整数转 2~36 进制字符串（format 的 %x / %o 用；%d 直接走 BigInt::str）
+// 不能先过 long long：2^64 之类会回绕成 0，用户看到的就是"大数写进去变 0"
+static std::string bigToBase(const BigInt &b, int base, bool upper)
+{
+    if (b.sign == 0) return "0";
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    std::vector<uint32_t> t = b.mag;
+    std::string rev;
+    while (!t.empty())
+    {
+        unsigned long long rem = 0;
+        for (int i = (int)t.size() - 1; i >= 0; i--)
+        {
+            unsigned long long cur = (rem << 32) | t[i];
+            t[i] = (uint32_t)(cur / (unsigned)base);
+            rem = cur % (unsigned)base;
+        }
+        while (!t.empty() && t.back() == 0) t.pop_back();
+        rev += digits[rem % 36];
+    }
+    if (b.sign < 0) rev += '-';
+    std::string out(rev.rbegin(), rev.rend());
+    return out;
+}
+
 long long toInt(const Variant &v)
 {
     switch (v.tag)
@@ -4270,13 +4295,26 @@ Variant fmtArgs(std::vector<Variant> &args)
 
         std::string piece;
         char buf[512];
+        // 超出 long long 的 int 是 BigInt，不能过 toInt（那条路会回绕：2^64 直接变 0）
+        const BigInt *big = (a.tag == Variant::TAG_BIG)
+            ? std::get<std::shared_ptr<BigInt>>(a.data).get() : nullptr;
         switch (conv)
         {
-        case 'd': case 'i': snprintf(buf, sizeof(buf), "%lld", (long long)toInt(a)); piece = buf; break;
-        case 'u': snprintf(buf, sizeof(buf), "%llu", (unsigned long long)(long long)toInt(a)); piece = buf; break;
-        case 'x': snprintf(buf, sizeof(buf), "%llx", (long long)toInt(a)); piece = buf; break;
-        case 'X': snprintf(buf, sizeof(buf), "%llX", (long long)toInt(a)); piece = buf; break;
-        case 'o': snprintf(buf, sizeof(buf), "%llo", (long long)toInt(a)); piece = buf; break;
+        case 'd': case 'i':
+            if (big) { piece = big->str(); break; }
+            snprintf(buf, sizeof(buf), "%lld", (long long)toInt(a)); piece = buf; break;
+        case 'u':
+            if (big) { piece = big->str(); break; }
+            snprintf(buf, sizeof(buf), "%llu", (unsigned long long)(long long)toInt(a)); piece = buf; break;
+        case 'x':
+            if (big) { piece = bigToBase(*big, 16, false); break; }
+            snprintf(buf, sizeof(buf), "%llx", (long long)toInt(a)); piece = buf; break;
+        case 'X':
+            if (big) { piece = bigToBase(*big, 16, true); break; }
+            snprintf(buf, sizeof(buf), "%llX", (long long)toInt(a)); piece = buf; break;
+        case 'o':
+            if (big) { piece = bigToBase(*big, 8, false); break; }
+            snprintf(buf, sizeof(buf), "%llo", (long long)toInt(a)); piece = buf; break;
         case 'f':
         {
             std::string pf = "%." + (hasPrec ? precStr : std::string("6")) + "f";
@@ -15668,7 +15706,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.2";
+static const char *ESC_VERSION = "0.22.3";
 
 static void printUsage()
 {

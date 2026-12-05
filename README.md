@@ -1761,7 +1761,7 @@ print(u, v)                      # 4 5
 | `len(x)` | 长度（字符串按字符数） |
 | `type(x)` / `typeof(x)` | 类型名，如 `"int"` `"array"` `"null"`；对象给类名（`"Dog"`），配合 `x is Dog` 判断 |
 | `int(x) float(x) str(x) chr(x) ord(s)` | 转换 |
-| `format(格式, ...)` | `{}` `{0}` 占位，也支持 C 风格 `%d %i %s %f %x %X %o %c %%` 和宽度/精度 |
+| `format(格式, ...)` | `{}` `{0}` 占位，也支持 C 风格 `%d %i %s %f %x %X %o %c %%` 和宽度/精度；`%d` 系列对大整数按原值输出（不过 long long，`2**64` 不会变 0） |
 | `exit(码)` | 结束进程，码给系统 |
 | `sleep(秒)` | 睡眠（可带小数） |
 | `now()` `nowMs()` `timeParts([ts])` `makeTime(...)` | 时间，见下面的「时间」一节 |
