@@ -130,7 +130,10 @@ if (-not $DryRun) {
 # ---------------- 6. tag ----------------
 Step "tag $tag"
 $hasTag = $false
-try { git rev-parse -q --verify "refs/tags/$tag" | Out-Null; $hasTag = $true } catch { }
+# 注意：git 失败不会抛异常，只能看退出码；以前用 try/catch 判断，导致 $hasTag 永远为真，
+# tag 从来没被创建，push 时报“网络问题”，排查半天。
+git rev-parse -q --verify "refs/tags/$tag" *> $null
+$hasTag = ($LASTEXITCODE -eq 0)
 if ($hasTag) { Say "已存在，跳过" }
 elseif ($DryRun) { Say "（DryRun：会创建注释 tag）" }
 else {
