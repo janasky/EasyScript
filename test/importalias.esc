@@ -1,0 +1,6 @@
+# import ... as <类型名>：别名可以用 str / array 这些类型关键字
+import "../lib/str.esc" as str
+import "../lib/array.esc" as array
+print(str.upper("abc"))
+print(str.lower("XYZ"))
+print(array.range(3))

@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.16.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.17.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -403,7 +403,8 @@ for v in fib(8) { print(v) }     # 0 1 1 2 3 5 8 13
 
 实现在 Win32 fiber 上：生成器跑在自己的 fiber 里，`yield` 切回调用方，C++ 栈由 fiber 保留，
 所以是真正的「停在半路再来」。生成器里可以再 `for in` 另一个生成器（嵌套生成器）；
-方法里的 `yield` 仍是老的收集式（方法调用返回数组），生成器只对 `func` 生效。
+方法里的 `yield` 同样是惰性生成器（`c.count()` 只造对象，`next()` 才跑），
+每次 `next()` 返回后 `this` 改过的字段会写回调用方的对象 —— 那个对象在生成器存活期间不能销毁。
 
 一个生成器只能从头走到尾一次，想重头再来就再调一次函数。
 
@@ -445,9 +446,18 @@ var f = pick()
 print(f(21))                                  # 42
 var arr = {1, 2}
 print(arr.map(pick()))                        # [2, 4]
+
+# -> func(...) -> T：带签名的返回类型，返回值必须是函数值、参数个数要对得上
+func pick2() -> func(int) -> int {
+    return double
+}
+print(pick2()(21))                            # 42
 ```
 
-`-> void` 之外的类型都会把返回值转一下（`-> str` 转字符串、`-> bool` 转布尔）；`-> func` 原样交回函数值，签名不参与检查。
+`-> void` 之外的类型都会把返回值转一下（`-> str` 转字符串、`-> bool` 转布尔）；`-> func` 原样交回函数值。
+写了签名（`-> func(int, str) -> bool`）就会检查：返回值不是函数值报 `should return a non-func`，
+参数个数对不上报 `declared as -> func with 2 param(s) but returned a func taking 1`；
+签名里的类型只做声明、不做运行期强转（值还是 `Variant`），最后一个参数写 `...` 表示可接收不定个。
 
 `global` 声明的变量是**跨文件共享**的：同一份脚本 import 的所有模块、以及主文件，看到的是同一份存储。
 
@@ -470,7 +480,10 @@ print(gcount, get())               # 100 100
 
 `import` 的路径先按**当前工作目录**找，找不到再依次试：脚本所在目录、该目录下的 `lib/`、
 exe 同级的 `lib/`、`$ESC_LIB`。同一个绝对路径只执行一次。`as` 可以给模块起名字空间：
-`import "lib/json.esc" as j` → `j.encode(...)`。
+`import "lib/json.esc" as j` → `j.encode(...)`。只写文件名（`import "math.esc" as m`）也会去 `lib/` 里找。
+
+别名可以用类型关键字（`import "str.esc" as str` → `str.upper(...)`）：词法层已经把 `str.`
+这种形状当成员访问处理，所以 `as str`、`as array`、`as dict` 都行，不会和 `str s = "x"` 这种声明打架。
 
 `global a, b` 可以一次声明多个；没写 `=` 时就沿用外面已有的同名值（找不到初值则是 `null`）。
 
@@ -1728,7 +1741,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 `test\generic_ok.esc` / `test\generic_mismatch_error.esc` 覆盖泛型实参一致性（同类型通过、`T` 收到 int 又收到 str 报错）；
 `test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；
 `test\generic.esc` 覆盖泛型单态化（`T s = xs[0]` 能声明变量、`array<T>`、类名绑定 `pick<T>`、`type` 分辨 int/float）；
-`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）。
+`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）；`test\retfuncsig.esc` 覆盖带签名的 `-> func(int) -> int`（顶层 / 方法 / 返回类方法），两个负例分别覆盖参数个数对不上和返回非函数值；`test\importalias.esc` 覆盖 `import ... as str` 这类用类型关键字当别名；`test\genmethod.esc` 覆盖方法里的惰性 `yield`（`this` 字段在 `next()` 后写回、`for in` 边取边跑）。
 
 新增用例：正常用例写 `test\xxx.esc`，故意报错的负例写 `test\xxx_error.esc`。
 重建全部基线：`run_all.ps1 -WriteBaseline`。`test\_mods\` 里是 `import` 用的辅助模块，不参与跑测。
@@ -1801,7 +1814,8 @@ code --install-extension vscode-esc\esc-0.6.1.vsix
   给这个调用点换一份把 `T` 写成具体类型的函数体（所以函数体里能用 `T` 声明变量）；`int` 和 `float`
   混着来时退化成动态版，不做跨调用的类型擦除强转。
 - `yield` 是**惰性生成器**（Win32 fiber 实现）：调用只造对象，`next()` 才跑到下一个 `yield`，
-  `for in` 边取边跑，`print` 时才整体展开成数组。方法里的 `yield` 仍是收集式。
+  `for in` 边取边跑，`print` 时才整体展开成数组。方法里的 `yield` 同样是惰性生成器，
+  每次 `next()` 之后 `this` 的字段会写回调用方的对象（那个对象在生成器活着时不能销毁）。
 - 生成器不能重头再跑（`next()` 到 `done()` 就结束），要重来就再调一次函数；生成器的 fiber 栈
   1 MB，深递归的生成器会比普通函数更早撞栈。
 - 正则按字符匹配（中文算一个字符），`\w`/`\d` 也认中文与全角数字，ECMAScript 语法。

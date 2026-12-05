@@ -1,0 +1,38 @@
+# 方法里的 yield 也是惰性生成器：调用只造对象，next() 才跑
+class Counter {
+    int n = 0
+    func count() {
+        print("enter")
+        yield 1
+        n = n + 10
+        yield 2
+        n = n + 100
+    }
+}
+var c = Counter()
+var g = c.count()
+print("made")
+print(g.next())
+print("n=" + str(c.n))
+print(g.next())
+print("n=" + str(c.n))
+print(g.done())
+
+# for in 边取边跑
+class R2 {
+    int a = 0
+    int b = 0
+    func each() {
+        int i = a
+        while i < b {
+            yield i
+            i++
+        }
+    }
+}
+var r = R2()
+r.a = 1
+r.b = 4
+var s = ""
+for v in r.each() { s = s + str(v) + " " }
+print(s)

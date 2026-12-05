@@ -1,0 +1,4 @@
+# 负例：声明 func(int, int)，返回的函数只收一个参数
+func one(int x) -> int { return x }
+func pick() -> func(int, int) -> int { return one }
+print(pick()(1))

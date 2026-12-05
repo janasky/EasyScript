@@ -1,0 +1,24 @@
+# -> func(int) -> int：带签名的函数返回类型
+func double(int x) -> int { return x * 2 }
+func pick() -> func(int) -> int { return double }
+print(pick()(21))
+
+# 参数类型只做声明，值仍是 Variant
+func shout(str s) -> str { return s.upper() }
+func pick2() -> func(str) -> str { return shout }
+print(pick2()("hi"))
+
+# 类方法也能写签名
+class Box {
+    func get() -> func(int) -> int {
+        return func(int x) -> int { return x + 1 }
+    }
+    func tap() -> func() { return func() -> int { return 7 } }
+}
+print(Box().get()(41))
+print(Box().tap()())
+
+# 签名里可以写类型名和省略号
+func sum2(int a, int b) -> int { return a + b }
+func pick3() -> func(int, int) -> int { return sum2 }
+print(pick3()(3, 4))

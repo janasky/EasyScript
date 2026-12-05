@@ -564,6 +564,9 @@ struct FuncDef {
     std::vector<std::string> paramNames;                     // 形参名（命名实参重排用）
     TokenType retType = TOK_IDENT;                           // -> 后面写的类型；IDENT = 没写
     std::string retTypeName;                                 // -> 写的是类名时（-> Point）
+    std::vector<std::string> retFuncParams;                  // -> func(int, str) -> bool：签名的参数类型
+    std::string retFuncRet;                                  // -> func(...) -> bool：签名的返回类型
+    bool hasRetFuncSig = false;                              // 写了带签名的 -> func(...) 才检查
     std::vector<Token> body;                                 // 函数体 token，调用时重放
     std::shared_ptr<DictT> modScope;                         // import 的模块函数：模块顶层变量（只读兜底）
     std::string modKey;                                      // 定义它的模块 key（空 = 主脚本）：类可见性检查用
@@ -577,6 +580,39 @@ struct FuncDef {
     bool hasYield = false;                                   // 函数体里有 yield：调用时只造生成器，不执行
 };
 std::vector<FuncDef> funcs;
+
+// -> func(int, str) -> bool 的返回值检查：必须是函数值，参数个数要能对得上。
+// 参数类型只做展示（值是 Variant），不强制转换。
+static bool checkRetFuncSig(const Variant &ret, const std::vector<std::string> &sig, const std::string &nm)
+{
+    if (ret.tag != Variant::TAG_FUNC)
+    {
+        perr("%s declared as -> func(...) but returned a non-func value\n", nm.c_str());
+        return false;
+    }
+    const std::string &fn = std::get<std::string>(ret.data);
+    const FuncDef *fd = nullptr;
+    for (auto &f : funcs)
+        if (f.name == fn) { fd = &f; break; }
+    if (!fd) return true;    // 绑定方法 / 闭包名字对不上：只确认是函数值就够了
+    bool wantEllipsis = !sig.empty() && sig.back() == "...";
+    size_t have = fd->params.size() - (fd->varargs ? 1 : 0);
+    if (wantEllipsis)
+    {
+        if (!fd->varargs && have < sig.size() - 1)
+        {
+            perr("%s declared as -> func(%d+ param(s)) but returned a func taking %d\n", nm.c_str(), (int)(sig.size() - 1), (int)have);
+            return false;
+        }
+        return true;
+    }
+    if (fd->varargs || have != sig.size())
+    {
+        perr("%s declared as -> func with %d param(s) but returned a func taking %d\n", nm.c_str(), (int)sig.size(), (int)have);
+        return false;
+    }
+    return true;
+}
 
 // 正在解析的模块 key（空 = 顶层脚本）；模块里的函数按 "key#名字" 注册，避免跨模块同名覆盖
 std::string g_curModKey;
@@ -625,6 +661,10 @@ struct MethodDef {
     std::vector<std::vector<Token>> defaultToks;
     TokenType retType = TOK_IDENT;                           // -> 后面写的类型；IDENT = 没写
     std::string retTypeName;                                 // -> 写的是类名时（-> Point）
+    std::vector<std::string> retFuncParams;                  // -> func(int) -> bool：签名的参数类型
+    std::string retFuncRet;                                  // -> func(...) -> bool：签名的返回类型
+    bool hasRetFuncSig = false;                              // 写了带签名的 -> func(...) 才检查
+    bool hasYield = false;                                   // 方法体里有 yield：调用时只造生成器
     std::vector<Token> body;                                 // 方法体 token，调用时重放
     std::vector<std::vector<Token>> defers;                  // defer 块
     std::vector<StaticVar> statics;                          // static 局部变量
@@ -1284,6 +1324,8 @@ struct GenState
     bool retVoid = false;
     std::shared_ptr<DictT> modScopeVal;
     std::string modKey;
+    std::string curClass;              // 方法生成器：跑的时候 g_curClass 要切回这个类（private / super 用）
+    Variant *selfSlot = nullptr;       // 方法生成器：每次 next 之后把 this 写回调用方那个对象槽
 
     // 生成器自己的执行上下文
     std::vector<std::vector<Var>> frames;
@@ -1956,6 +1998,12 @@ bool isTypeKwToken(TokenType t)
 {
     return t == TOK_INT || t == TOK_FLOAT || t == TOK_CHR || t == TOK_STR ||
            t == TOK_ARRAY || t == TOK_DICT || t == TOK_VOID || t == TOK_PTR;
+}
+
+// 可以作为「类型写法」出现的 token：类型关键字 + 类名（IDENT）
+static bool isTypeLikeTok(TokenType t)
+{
+    return isTypeKwToken(t) || t == TOK_FUNC || t == TOK_IDENT || t == TOK_LET || t == TOK_VAR;
 }
 
 // 处理字符串/字符里的转义：\n \t \r \0 \\ \' \" \a \b
@@ -4265,6 +4313,7 @@ public:
     void parseImport();
     void parseNamespace();
     void skipTypeArgs();   // 跳过 <T> / <K, V>（泛型标注，纯文档）
+    void parseRetFuncSig(std::vector<std::string> &params, std::string &retName);   // -> func(int) -> bool
     std::vector<std::string> collectTypeParams();   // func f<T, U>：把 T/U 收集起来
     std::string parseTypeDesc();                    // 把当前类型写法读成字符串：T / array<T> / int
     Variant parseLambda();
@@ -4374,6 +4423,11 @@ Variant Parser::parseLambda()
             if (current.type == TOK_INT && current.strVal == "bool") fd.retTypeName = "bool";   // -> bool：返回 true/false
             advance();
             skipTypeArgs();
+            if (fd.retType == TOK_FUNC && current.type == TOK_LPAREN)   // -> func(int) -> bool
+            {
+                fd.hasRetFuncSig = true;
+                parseRetFuncSig(fd.retFuncParams, fd.retFuncRet);
+            }
         }
         else perr("need a type after -> in lambda\n");
     }
@@ -4864,6 +4918,43 @@ bool isAbsPath(const std::string &p)
     return !p.empty() && (p[0] == '/' || p[0] == '\\');
 }
 
+// -> func(int, str) -> bool：读参数类型列表和可选返回类型。进来时 current 停在 '(' 上。
+// 签名只用来做返回值检查（arity + 是不是函数值），不做运行期类型强转。
+void Parser::parseRetFuncSig(std::vector<std::string> &params, std::string &retName)
+{
+    if (current.type != TOK_LPAREN) return;
+    advance();   // '('
+    if (current.type != TOK_RPAREN)
+    {
+        while (current.type != TOK_EOF)
+        {
+            if (current.type == TOK_ELLIPSIS) { params.push_back("..."); advance(); }
+            else if (isTypeLikeTok(current.type))
+            {
+                params.push_back(current.strVal);
+                advance();
+                skipTypeArgs();   // func(array<int>) 这种
+            }
+            else { perr("bad type in -> func(...)\n"); return; }
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
+        }
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else { perr("-> func(...) missing )\n"); return; }
+    if (current.type == TOK_ARROW)
+    {
+        advance();
+        if (isTypeLikeTok(current.type))
+        {
+            retName = current.strVal;
+            advance();
+            skipTypeArgs();
+        }
+        else perr("need a type after '->' in -> func(...)\n");
+    }
+}
+
 // 跳过 <T> / <K, V>：泛型标注只是文档，值都是 Variant，不做类型约束
 void Parser::skipTypeArgs()
 {
@@ -5022,7 +5113,9 @@ void Parser::parseImport()
     if (current.type == TOK_IDENT && current.strVal == "as")
     {
         advance();
-        if (current.type != TOK_IDENT)
+        // 别名允许用类型关键字（as str / as array）：词法层已经把 "str." 当成员访问处理，
+        // 所以 import "str.esc" as str 之后 str.upper(...) 能直接用
+        if (current.type != TOK_IDENT && !isTypeKwToken(current.type))
         {
             perr("need a namespace name after 'as'\n");
             return;
@@ -6519,6 +6612,12 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
             md.retType = current.type;
             if (current.type == TOK_INT && current.strVal == "bool") md.retTypeName = "bool";   // -> bool：返回 true/false
             advance();
+            skipTypeArgs();
+            if (md.retType == TOK_FUNC && current.type == TOK_LPAREN)   // -> func(int) -> bool
+            {
+                md.hasRetFuncSig = true;
+                parseRetFuncSig(md.retFuncParams, md.retFuncRet);
+            }
         }
         else if (current.type == TOK_IDENT)     // -> Counter / -> geo.Vec：返回一个类/结构体
         {
@@ -6571,6 +6670,9 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
     g_curDefers = nullptr;
     g_curStatics = nullptr;
     for (auto &sv : sd.methods[mi].statics) sv.key = sd.name + "::" + md.name + "::" + sv.name;
+    sd.methods[mi].hasYield = false;
+    for (auto &t : sd.methods[mi].body)
+        if (t.type == TOK_IDENT && t.strVal == "yield") { sd.methods[mi].hasYield = true; break; }   // 生成器
     g_curClass = savedClass;
     g_exec = savedExec;
 }
@@ -8757,6 +8859,7 @@ static bool genNext(std::shared_ptr<GenState> gsp)
     bool mRetVoid = g_curRetVoid;
     int mDepth = g_funcDepth;
     bool mVoidCall = g_voidCall, mMethodCall = g_methodCall;
+    std::string mClass = g_curClass;
     GenState *mGen = g_curGen;
     std::string mErrStack = g_lastErrStack;
     int mErrLine = g_lastErrLine;
@@ -8775,6 +8878,7 @@ static bool genNext(std::shared_ptr<GenState> gsp)
     g_funcDepth = g->funcDepth;
     g_voidCall = g->voidCall;
     g_methodCall = g->methodCall;
+    g_curClass = g->curClass;
     g_curGen = g;
 
     void *prevFiber = g_curFiberHandle;
@@ -8796,6 +8900,15 @@ static bool genNext(std::shared_ptr<GenState> gsp)
     g->funcDepth = g_funcDepth;
     g->voidCall = g_voidCall;
     g->methodCall = g_methodCall;
+    g->curClass = g_curClass;
+
+    // 方法生成器：yield 之间改过的字段要立刻同步回调用方的对象
+    // （和普通方法调用末尾的 *selfSlot = self 是一回事；对象在生成器存活期间不能销毁）
+    if (g->selfSlot && !g->frames.empty() && !g->frames.back().empty())
+    {
+        Variant tv = varValue(g->frames.back()[0]);
+        if (tv.tag == Variant::TAG_OBJ) *g->selfSlot = tv;
+    }
 
     // 调用方上下文：还回去
     frames = std::move(mFrames);
@@ -8811,6 +8924,7 @@ static bool genNext(std::shared_ptr<GenState> gsp)
     g_funcDepth = mDepth;
     g_voidCall = mVoidCall;
     g_methodCall = mMethodCall;
+    g_curClass = mClass;
     g_curGen = mGen;
     g_lastErrStack = mErrStack;
     g_lastErrLine = mErrLine;
@@ -9645,6 +9759,11 @@ void Parser::parseFunc()
             if (current.type == TOK_INT && current.strVal == "bool") fd.retTypeName = "bool";   // -> bool：返回 true/false
             advance();
             skipTypeArgs();
+            if (fd.retType == TOK_FUNC && current.type == TOK_LPAREN)   // -> func(int) -> bool
+            {
+                fd.hasRetFuncSig = true;
+                parseRetFuncSig(fd.retFuncParams, fd.retFuncRet);
+            }
         }
         else if (current.type == TOK_IDENT)     // -> Point / -> geo.Vec：返回一个类/结构体
         {
@@ -9950,6 +10069,7 @@ bool Parser::tryCallFunc(Variant &out)
     else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
     else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
     else if (def.retType == TOK_CHR)   ret = makeChr(ret);
+    if (def.hasRetFuncSig) checkRetFuncSig(ret, def.retFuncParams, nm);   // -> func(int) -> bool
 
     g_voidCall = ((def.retType == TOK_IDENT && def.retTypeName.empty()) || def.retType == TOK_VOID);   // 没写返回类型 / 写的 void = 空函数
     out = yieldResult(ret, __ys.buf);
@@ -11905,6 +12025,24 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
         }
         fr.push_back(makeVar(md.params[k].second, typedByDecl(md.params[k].first, av)));
     }
+
+    // 含 yield 的方法：和顶层函数一样，调用时只造生成器，方法体等 next() 才跑（惰性）
+    if (g_exec && md.hasYield)
+    {
+        auto gs = std::make_shared<GenState>();
+        gs->fname = owner + "." + m;
+        gs->callLine = g_errLine;
+        gs->body = md.body;
+        gs->defers = md.defers;
+        gs->retVoid = (md.retType == TOK_VOID);
+        gs->frame = fr;                 // this 在第一个
+        gs->curClass = owner;
+        gs->selfSlot = selfSlot;        // 每次 next 之后把 this 写回这个槽
+        gs->modKey = findStructRaw(owner) ? findStructRaw(owner)->modKey : "";
+        g_methodCall = true;
+        return Variant(gs);
+    }
+
     frames.push_back(fr);
     frameLevel.push_back(false);
 
@@ -11982,6 +12120,7 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
     else if (md.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
     else if (md.retType == TOK_STR)   ret = Variant(toStr(ret));
     else if (md.retType == TOK_CHR)   ret = makeChr(ret);
+    if (md.hasRetFuncSig) checkRetFuncSig(ret, md.retFuncParams, md.name);   // -> func(int) -> bool
 
     // 没写返回类型：动态返回 body 里 return 的值（语句级不回显）
     g_voidCall = (md.retType == TOK_IDENT && md.retTypeName.empty());
@@ -12164,6 +12303,7 @@ Variant callStaticMethod(const std::string &cls, const std::string &m,
     else if (md.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
     else if (md.retType == TOK_STR)   ret = Variant(toStr(ret));
     else if (md.retType == TOK_CHR)   ret = makeChr(ret);
+    if (md.hasRetFuncSig) checkRetFuncSig(ret, md.retFuncParams, md.name);   // -> func(int) -> bool
     g_voidCall = ((md.retType == TOK_IDENT && md.retTypeName.empty()) || md.retType == TOK_VOID);
     return yieldResult(ret, __ys.buf);
 }
@@ -13964,7 +14104,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.16.0";
+static const char *ESC_VERSION = "0.17.0";
 
 static void printUsage()
 {

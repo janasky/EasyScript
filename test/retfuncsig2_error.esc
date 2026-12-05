@@ -1,0 +1,3 @@
+# 负例：声明 -> func(...)，返回的却是数字
+func bad() -> func(int) -> int { return 1 }
+print(bad()(1))
