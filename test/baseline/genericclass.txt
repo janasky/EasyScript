@@ -1,0 +1,20 @@
+2
+[1, 2]
+5
+hi
+true
+false
+7
+s
+[1, 2]
+1
+a
+9
+4
+true
+true
+4
+made
+9
+z
+6

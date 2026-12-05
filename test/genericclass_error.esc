@@ -1,0 +1,2 @@
+func first<T>(array<T> xs) -> T { return xs[0] }
+print(first<int, str>({1}))

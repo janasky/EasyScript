@@ -1,0 +1,69 @@
+// 泛型类 / 泛型方法 / 显式类型实参
+struct Stack<T> {
+    array<T> items
+    func push(T x) { this.items.push(x) }
+    func top() -> T { return this.items[this.items.len() - 1] }
+}
+Stack<int> si = Stack<int>()
+si.push(1)
+si.push(2)
+print(si.top())
+print(si.items)
+
+class Box<T> {
+    T v
+    init func(T x) { this.v = x }
+    func get() -> T { return this.v }
+    func same(T x) -> bool { return x == this.v }
+}
+Box<int> bi = Box<int>(5)
+Box<str> bs = Box<str>("hi")
+print(bi.get())
+print(bs.get())
+print(bs.same("hi"))
+print(bs.same("no"))
+
+// 泛型方法：每个调用点各推一份
+class Util {
+    func id<T>(T x) -> T { return x }
+    func pair<T>(T a, T b) -> array { return {a, b} }
+}
+Util u = Util()
+print(u.id(7))
+print(u.id("s"))
+print(u.pair(1, 2))
+
+// 泛型函数 + 显式类型实参
+func first<T>(array<T> xs) -> T { return xs[0] }
+print(first<int>({1, 2, 3}))
+print(first<str>({"a"}))
+print(first({9, 8}))
+
+// 泛型嵌套与 is
+struct Nest<T> { T inner }
+Nest<Box<int>> nb = Nest<Box<int>>(Box<int>(4))
+print(nb.inner.get())
+print(nb is Nest<Box<int>>)
+print(nb.inner is Box<int>)
+
+// 泛型出现在函数签名里
+func take(Box<int> b) -> Box<int> { return b }
+func mk() -> Box<str> { return Box<str>("made") }
+print(take(nb.inner).v)
+print(mk().v)
+// 方法体里构造自己的泛型类型（类还没注册进 structs 的录制期也要能过）
+class Maker<T> {
+    T seed
+    init func(T x) { this.seed = x }
+    static func make(T x) -> Maker<T> {
+        Maker<T> m = Maker<T>(x)
+        return m
+    }
+    func boxed() -> Box<T> {
+        Box<T> b = Box<T>(this.seed)
+        return b
+    }
+}
+print(Maker<int>.make(9).seed)
+print(Maker<str>.make("z").seed)
+print(Maker<int>(6).boxed().v)
