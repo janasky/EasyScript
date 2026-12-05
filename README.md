@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.17.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.18.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -689,6 +689,65 @@ print(pick({Dog()}).nm)            # wang
 `T` 同时收到 `int` 和 `float` 时算类型不一致到无法定死，这次调用不特化（退化成动态版）；
 推不出 `T`（比如 `func f<T>()` 又没有参数提到它）会明确报 `cannot infer T`，不会带着一堆
 `undefined var` 往下跑。类型对不上时也一样，只报一条清楚的一致性错误。
+
+**显式类型实参**：不想让解释器推，或者确实推不出来时，在调用点把类型写出来：
+
+```esc
+func first<T>(array<T> xs) -> T { return xs[0] }
+print(first<int>({1, 2, 3}))      # 1
+print(first<str>({"a", "b"}))     # a
+print(first<int>({"a"}))          # error: first: generic T was num (from the declared type argument), but got str for xs[0]
+print(first<int, str>({1}))       # error: first takes 1 type argument(s), but 2 given
+```
+
+括号里可以嵌套：`f<array<str>>(x)`、`f<dict<str, int>>(x)`；写死的类型和实参对不上会在调用点就报错，
+不会带着错的 `T` 往下跑。
+
+**泛型类 / 结构体**：类名后写 `<T>`，用到时按实参造一份具体类 —— `Box<int>` 和 `Box<str>`
+是两份独立的类，字段类型、方法体、`is` 判断各管各的：
+
+```esc
+class Box<T> {
+    T v
+    init func(T x) { this.v = x }
+    func get() -> T { return this.v }
+    func same(T x) -> bool { return x == this.v }
+}
+Box<int> a = Box<int>(5)
+Box<str> b = Box<str>("hi")
+print(a.get(), b.get())          # 5 hi
+print(b.same("hi"), b.same("no"))  # true false
+print(b is Box<str>, b is Box<int>)  # true false
+
+struct Stack<T> {
+    array<T> items
+    func push(T x) { this.items.push(x) }
+    func top() -> T { return this.items[this.items.len() - 1] }
+}
+Stack<int> st = Stack<int>()
+st.push(3)
+st.push(9)
+print(st.top(), st.items)         # 9 [3, 9]
+```
+
+`<T>` 能出现在任何类型位置上：字段类型、参数类型、`->` 返回类型（`-> Box<int>`）、
+`is Box<str>`、嵌套（`Nest<Box<int>>`）。泛型类里没写初值的 `array<T>` 字段给的是空数组。
+
+**泛型方法**：类里的方法可以有自己的一套 `<T>`，每次调用按实参各推一份，和顶层泛型函数一样：
+
+```esc
+class Util {
+    func id<T>(T x) -> T { return x }
+    func pair<T>(T a, T b) -> array { return {a, b} }
+}
+Util u = Util()
+print(u.id(7), u.id("k"), u.pair(1, 2))   # 7 k [1, 2]
+```
+
+方法里的 `T` 也能当类型名用于局部变量（`T y = x`）。
+
+类自己的方法体里可以构造自己的泛型类型（`Maker<T> m = Maker<T>(x)`、`Box<T> b = ...`），
+类的模板此时还在定义中、没登记进类型表，靠语句形状认出来，不会误报语法错。
 
 ### 命名空间
 
@@ -1741,6 +1800,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 `test\generic_ok.esc` / `test\generic_mismatch_error.esc` 覆盖泛型实参一致性（同类型通过、`T` 收到 int 又收到 str 报错）；
 `test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；
 `test\generic.esc` 覆盖泛型单态化（`T s = xs[0]` 能声明变量、`array<T>`、类名绑定 `pick<T>`、`type` 分辨 int/float）；
+`test\genericclass.esc` 覆盖泛型类/结构体（`Box<int>` / `Stack<T>` / `Pair<str, int>`）、泛型方法、显式类型实参、嵌套与 `is`、静态字段与泛型静态调用、方法体里构造自身泛型类型；`test\genericclass_error.esc` 报类型实参个数不对，`test\genericclass2_error.esc` 报显式实参与值冲突。
 `test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）；`test\retfuncsig.esc` 覆盖带签名的 `-> func(int) -> int`（顶层 / 方法 / 返回类方法），两个负例分别覆盖参数个数对不上和返回非函数值；`test\importalias.esc` 覆盖 `import ... as str` 这类用类型关键字当别名；`test\genmethod.esc` 覆盖方法里的惰性 `yield`（`this` 字段在 `next()` 后写回、`for in` 边取边跑）。
 
 新增用例：正常用例写 `test\xxx.esc`，故意报错的负例写 `test\xxx_error.esc`。

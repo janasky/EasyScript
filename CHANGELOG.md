@@ -2,6 +2,31 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.18.0 — 2026-12-05
+
+泛型补齐：泛型类 / 结构体、泛型方法、显式类型实参，`<T>` 现在能出现在任何类型位置上。
+
+### 语言
+
+- **泛型类 / 结构体**：类名后写 `<T>`，用到时按实参造一份具体类。`Box<int>` 和 `Box<str>` 是两份
+  独立的类，字段类型、方法体、`is` 判断各管各的；同一个实参组合只造一次，之后复用。
+  没写初值的 `array<T>` 字段给的是空数组（以前给 0，`.push` 会报 `needs an array, but got 0`）。
+- **泛型方法**：类里的方法可以有自己的 `<T>`（`func id<T>(T x) -> T`），每个调用点按实参各推一份，
+  和顶层泛型函数一致；类名得在类型表里才特化。
+- **显式类型实参**：`first<int>({1, 2, 3})`、`f<dict<str, int>>(d)`。个数不对报
+  `first takes 1 type argument(s), but 2 given`；显式写的类型和实参冲突报
+  `first: generic T was num (from the declared type argument), but got str for xs[0]`。
+  `<` 处的试探扫描失败会完整回滚，所以 `a < b` 这种比较不受影响；`array<array<int>>` 的 `>>`
+  正确切成两个 `>`。
+- **`<T>` 出现在各处类型位置**：字段类型、参数类型、`->` 返回类型（`-> Box<int>`）、`is Box<str>`、
+  嵌套（`Nest<Box<int>>`）、泛型类上的静态字段与静态调用（`Box<int>.count`、`Box<int>.make(9)`）。
+- **方法体里构造自己的泛型类型**：`Maker<T> m = Maker<T>(x)` 在类自己的方法里能用。类的模板那时还在
+  定义中、没登记进类型表，解析器按「类型名 变量名 =」的形状认出来，不再多报一条 `unexpected token`。
+
+### 测试
+
+- 新增 `test\genericclass.esc`（17 + 4 行输出，覆盖上面全部能力）、`test\genericclass_error.esc`、
+  `test\genericclass2_error.esc` 两个负例。全量回归 127 个用例（34 负例）全过。
 ## 0.17.0 — 2026-12-05
 
 语言层最后三个尾巴、编辑器高亮重写、在线文档站，外加一条命令发版的 `release.ps1`。
