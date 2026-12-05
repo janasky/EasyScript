@@ -30,6 +30,22 @@ function Step($msg) {
     Write-Host "[$script:stepNo] $msg" -ForegroundColor Cyan
 }
 
+# GitHub 的 HTTPS 在国内经常抖动：TCP 能连但吞吐极低、偶发 reset。
+# 强制 HTTP/1.1 + 不因低速判失败 + 失败重试，比裸 git push 稳得多。
+function Push-WithRetry([string]$ref, [int]$times = 5) {
+    $a = @('-c', 'http.version=HTTP/1.1', '-c', 'http.lowSpeedLimit=0', '-c', 'http.lowSpeedTime=99999', 'push', 'origin', $ref)
+    for ($i = 1; $i -le $times; $i++) {
+        $out = git @a 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            $out | Select-Object -Last 2 | ForEach-Object { Say $_ }
+            return
+        }
+        Say ("  第 $i/$times 次失败：" + ($out | Select-Object -Last 1))
+        if ($i -lt $times) { Say '  5 秒后重试'; Start-Sleep -Seconds 5 }
+    }
+    throw "git push origin $ref 连续失败（网络问题），稍后重跑脚本即可（本地提交和 tag 都在）"
+}
+
 # ---------------- 1. 版本号 ----------------
 $cppPath = Join-Path $root 'esc\esc.cpp'
 $m = [regex]::Match([System.IO.File]::ReadAllText($cppPath), 'ESC_VERSION\s*=\s*"([^"]+)"')
@@ -129,10 +145,8 @@ else {
     Step '推送到 GitHub'
     if ($DryRun) { Say "（DryRun：git push origin HEAD; git push origin $tag）" }
     else {
-        git push origin HEAD | Select-Object -Last 3 | ForEach-Object { Say $_ }
-        if ($LASTEXITCODE -ne 0) { throw 'git push 失败' }
-        git push origin $tag | Select-Object -Last 3 | ForEach-Object { Say $_ }
-        if ($LASTEXITCODE -ne 0) { throw 'git push tag 失败' }
+        Push-WithRetry 'HEAD'
+        Push-WithRetry $tag
     }
 }
 
