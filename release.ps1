@@ -98,7 +98,8 @@ if ($Build) {
 
 # ---------------- 4. 工作区必须干净 ----------------
 Step '检查工作区'
-$dirty = git status --porcelain
+# 只看已被 git 跟踪的文件：别人临时丢进来的未跟踪文件不该挡发布
+$dirty = git status --porcelain --untracked-files=no
 if ($dirty) {
     Say '有未提交的改动：'
     $dirty | Select-Object -First 10 | ForEach-Object { Say "  $_" }
