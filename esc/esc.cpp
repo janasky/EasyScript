@@ -1383,7 +1383,8 @@ void collectFields(const std::string &cls, std::vector<std::string> &names, std:
                    std::vector<bool> &hasDef, std::vector<Variant> &defs)
 {
     std::vector<const StructDef *> chain = baseChainOf(cls);
-    std::reverse(chain.begin(), chain.end());          // 父类先来（BFS 的逆序）
+    // 子类先来：自己的字段排在前面，父类字段接在后面。
+    // 构造实参按这个顺序往字段里填，所以 B(2) 给的是 B 自己的字段，不会先把父类的覆盖掉。
     for (size_t ci = 0; ci < chain.size(); ci++)
     {
         const StructDef *sd = chain[ci];
@@ -1415,11 +1416,8 @@ void collectFields(const std::string &cls, std::vector<std::string> &names, std:
             const std::string &fn = sd->fields[k].first;
             bool replaced = false;
             for (size_t j = 0; j < names.size(); j++)
-                if (names[j] == fn)   // 子类重名字段：覆盖
+                if (names[j] == fn)   // 子类先到：父类这份同名字段不再覆盖
                 {
-                    types[j] = sd->fields[k].second;
-                    hasDef[j] = k < sd->fieldHasDefault.size() ? sd->fieldHasDefault[k] : false;
-                    defs[j] = k < sd->fieldDefaults.size() ? sd->fieldDefaults[k] : Variant(0LL);
                     replaced = true;
                     break;
                 }
@@ -14563,7 +14561,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.18.0";
+static const char *ESC_VERSION = "0.18.1";
 
 static void printUsage()
 {

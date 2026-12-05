@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.18.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.18.1`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -893,7 +893,9 @@ class Robot : Animal, Shape, Named { ... }
 要点：
 
 - `class` 和 `struct` 是同一套东西，区别只有两点：class 能写 `: 父类`，struct 不能。
-- 可以多继承（`class C : A, B`），`interface` 也能 `: B, C`；字段按「祖先在前、子类覆盖」摊平，同名方法取最先找到的那个。
+- 可以多继承（`class C : A, B`），`interface` 也能 `: B, C`；字段按「子类在前、祖先在后」摊平，同名方法取最先找到的那个。
+  所以 `B b = B(2)`（`B : A` 且 A 有 `int x = 1`）里 2 给 B 自己的字段，A 的 x 保持默认值；
+  子类声明了和父类同名的字段时，子类那份生效（位置和默认值都按子类算）。
 - 菱形继承按 BFS 去重，同一个祖先只算一次，不会重复初始化。
 - `super` 指向第一个父类（`bases[0]`），多继承时只是语法糖。
 - 字段默认值、`init`、`this`、方法、链式返回 `this`（`func bump() -> Counter`）都支持。

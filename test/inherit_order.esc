@@ -1,0 +1,49 @@
+// 继承时构造实参先填子类自己的字段
+class A {
+    int x = 1
+    int y = 2
+}
+class B : A {
+    int v
+    str tag = "t"
+}
+B b = B(2)
+print(b.v, b.x, b.y, b.tag)
+
+class C : A {
+    int a
+    int b2
+}
+C c = C(7, 8)
+print(c.a, c.b2, c.x, c.y)
+
+// 多继承：自己在前，然后 A，然后 D
+class D {
+    int d = 9
+}
+class E : A, D {
+    int e
+}
+E e = E(5)
+print(e.e, e.x, e.y, e.d)
+
+// 子类重名字段：子类那份生效
+class F {
+    int k = 1
+}
+class G : F {
+    int k = 5
+    int z
+}
+G g = G(9)
+print(g.k, g.z)
+
+// 有 init 时按 init 收参数，不受字段顺序影响
+class H : A {
+    int w
+    init func(int p) {
+        this.w = p + 100
+    }
+}
+H h = H(1)
+print(h.w, h.x, h.y)
