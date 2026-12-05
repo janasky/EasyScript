@@ -6145,7 +6145,6 @@ Variant Parser::parseAtom()
     }
     else
     {
-        if (getenv("ESC_DBG")) fprintf(stderr, "[dbg] unexpected token type=%d str='%s' exec=%d\n", (int)current.type, current.strVal.c_str(), (int)g_exec);
         perr("unexpected token\n");
         recoverToEOL();
     }
