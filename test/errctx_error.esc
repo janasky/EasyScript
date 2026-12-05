@@ -1,0 +1,5 @@
+// 报错要带源码行和 caret；函数体是回放执行的，行号也要对得上
+func inner(int k) -> int {
+    return k + notDefinedHere
+}
+print(inner(1))

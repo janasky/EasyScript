@@ -90,6 +90,12 @@ enum TokenType {
     TOK_EOF, TOK_ERROR
 };
 
+// 逗号后面紧跟收尾符 = 尾随逗号（f(1, 2,) / {1, 2,} / func f(int a,)），直接收尾
+inline bool isListCloseTok(TokenType t)
+{
+    return t == TOK_RPAREN || t == TOK_RBRACK || t == TOK_RBRACE;
+}
+
 // ---------- 用户自定义运算符 ----------
 // 能出现在自定义运算符里的字符（不含 . , ; : \ " ' 括号这类结构性符号）
 inline bool isUserOpChar(char c)
@@ -122,8 +128,27 @@ inline bool userOpHasPrefix(const std::string &acc)
 
 int g_tokLine = 1;   // 最近一次取字符时的行号，Token 构造时取它
 int g_tokCol = 1;    // 最近一次取字符时的列号（从 1 开始）
+int g_tokSrcId = 0;  // 最近一次取字符时用的是哪份源码，Token 构造时取它
+int g_errSrcId = 0;  // 报错位置所在的那份源码
+
+// 报错要能显示源码行，连回放（函数体/循环体）也要对得上：
+// 每份被词法分析过的源码留一份，Token 记住自己在哪一份里。
+std::vector<std::string> g_srcPool;
+int registerSrc(const std::string &s)
+{
+    if (s.empty()) return -1;
+    if (s.size() > 4096)      // 整份脚本：内容相同就复用，别每次重存
+    {
+        for (size_t i = 0; i < g_srcPool.size(); i++)
+            if (g_srcPool[i].size() == s.size() && g_srcPool[i] == s) return (int)i;
+    }
+    g_srcPool.push_back(s);
+    return (int)g_srcPool.size() - 1;
+}
 int g_errLine = 1;   // 报错时打印的行号
 int g_errCol = 1;    // 报错时打印的列号
+int g_lastIdentLine = 0;   // 最近吃掉的那个标识符的位置：报「未定义变量」时插入符指它
+int g_lastIdentCol = 0;
 
 struct Token {
     TokenType type;
@@ -134,10 +159,11 @@ struct Token {
     bool isFloatLit = false;   // 数字字面量带小数点时为 true
     int line = 1;              // 出错时用来指位置
     int col = 1;               // 列号
+    int srcId = 0;             // 这个 token 来自哪份源码（回放时也要能追溯回去）
 
-    Token() : type(TOK_EOF), numberVal(0.0), strVal(""), line(g_tokLine), col(g_tokCol) {}
+    Token() : type(TOK_EOF), numberVal(0.0), strVal(""), line(g_tokLine), col(g_tokCol), srcId(g_tokSrcId) {}
     Token(TokenType t, double v = 0.0, std::string s = "")
-        : type(t), numberVal(v), strVal(std::move(s)), line(g_tokLine), col(g_tokCol) {}
+        : type(t), numberVal(v), strVal(std::move(s)), line(g_tokLine), col(g_tokCol), srcId(g_tokSrcId) {}
 };
 
 // 运行期错误：只有 try 块里才会真的抛出来（平时还是打印 + 继续）
@@ -198,6 +224,13 @@ std::string stackText()
     return s;
 }
 
+// 出错时把出问题的源码行和插入符一起打出来：由当前 Parser 绑定对应的 Lexer。
+// 回放模式（token 数组）没有 src，自动跳过，只留原来的行号提示。
+class Lexer;
+Lexer *g_curLex = nullptr;
+void printErrLineCtx(const char *msg);
+bool fixupErrToIdent(const char *msg);
+
 // 报错统一入口：自动带上行号
 void perr(const char *fmt, ...)
 {
@@ -221,8 +254,11 @@ void perr(const char *fmt, ...)
         ex.line = g_errLine;
         throw ex;                             // try 块里：变成异常
     }
+    // 「undefined var 名字」：报错列常常已经滑到后一个 token 上，先把它对齐到名字本身
+    fixupErrToIdent(buf);
     printf("line %d:%d: error: ", g_errLine, g_errCol);
     printf("%s", buf);
+    printErrLineCtx(buf);
     // 出错时把函数调用链打出来（太深会自动省略中间层）
     std::string st = stackText();
     if (!st.empty()) printf("%s", st.c_str());
@@ -1812,7 +1848,14 @@ Variant *getVar(const std::string &name)
     Variant *p = findVarRef(name);
     if (p) return p;
     if (g_exec)   // 只解析不执行的分支里，未定义变量不报错
+    {
+        // 插入符指到那个名字上：token 已经被吃掉，用最近一个标识符的位置
+        int sl = g_errLine, sc = g_errCol;
+        if (g_lastIdentLine > 0) { g_errLine = g_lastIdentLine; g_errCol = g_lastIdentCol; }
         perr("undefined var %s\n", name.c_str());
+        g_errLine = sl;
+        g_errCol = sc;
+    }
     return nullptr;
 }
 
@@ -2259,6 +2302,7 @@ std::string processEscapes(const std::string &raw)
 class Lexer {
 public:
     std::string src;
+    int mySrcId = -1;    // 在 g_srcPool 里的编号，Token 靠它回溯源码行
     int pos = 0;
     int line = 1;
     int col = 1;
@@ -2283,7 +2327,7 @@ public:
     std::vector<Token> replayTokens;
     const std::vector<Token> *replaySrc = nullptr;
 
-    Lexer(std::string s) : src(s) {}
+    Lexer(std::string s) : src(s) { mySrcId = registerSrc(src); }
 
     // 位置保存/回滚：回放模式下必须回到 replayIdx 上，光改 pos 没用
     int getPos() const { return replayMode ? (int)replayIdx : pos; }
@@ -2361,6 +2405,7 @@ public:
     char advance()
     {
         char c = src[pos++];
+        g_tokSrcId = mySrcId;      // 后面的 Token 构造要用它记来源
         if (c == '\n')
         {
             line++;
@@ -4439,12 +4484,92 @@ Variant applyStrMethod(const std::string &m, Variant *slot, std::vector<Variant>
 Variant applyDictMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 bool isFuncName(const std::string &nm);
 
+// 报错位置对应的源码：优先按 Token 记的来源编号，取不到再退到当前 Parser 绑定的 Lexer
+const std::string *errSrcText()
+{
+    if (g_errSrcId >= 0 && g_errSrcId < (int)g_srcPool.size() && !g_srcPool[g_errSrcId].empty())
+        return &g_srcPool[g_errSrcId];
+    if (g_curLex && !g_curLex->src.empty()) return &g_curLex->src;
+    return nullptr;
+}
+
+// 「undefined var 名字」：把行列修正到当前行里那个名字上（找不到就原样返回 false）
+bool fixupErrToIdent(const char *msg)
+{
+    const std::string *ps = errSrcText();
+    if (!ps || !msg || g_errLine <= 0) return false;
+    std::string m(msg);
+    const std::string pf = "undefined var ";
+    if (m.compare(0, pf.size(), pf) != 0) return false;
+    std::string nmv = m.substr(pf.size());
+    while (!nmv.empty() && (nmv.back() == '\n' || nmv.back() == ' ' || nmv.back() == '\r')) nmv.pop_back();
+    if (nmv.empty()) return false;
+    const std::string &s = *ps;
+    int ln = 1;
+    size_t b = 0;
+    while (b < s.size() && ln < g_errLine)
+    {
+        if (s[b] == '\n') ln++;
+        b++;
+    }
+    if (ln != g_errLine) return false;
+    size_t e = s.find('\n', b);
+    if (e == std::string::npos) e = s.size();
+    std::string text = s.substr(b, e - b);
+    size_t at = text.find(nmv);
+    if (at == std::string::npos) return false;
+    g_errCol = (int)at + 1;
+    return true;
+}
+
+// 出错行的源码 + 插入符：列号是字节列，这里换成显示宽度（中文等全角按 2 列、tab 按 4 对齐）
+void printErrLineCtx(const char *msg)
+{
+    const std::string *ps = errSrcText();
+    if (!ps || g_errLine <= 0) return;
+    (void)msg;
+    const std::string &s = *ps;
+    int ln = 1;
+    size_t b = 0;
+    while (b < s.size() && ln < g_errLine)
+    {
+        if (s[b] == '\n') ln++;
+        b++;
+    }
+    if (ln != g_errLine) return;
+    size_t e = s.find('\n', b);
+    if (e == std::string::npos) e = s.size();
+    std::string text = s.substr(b, e - b);
+    if (!text.empty() && text.back() == '\r') text.pop_back();
+    if (text.size() > 240)
+    {
+        text = text.substr(0, 240);
+    }
+    printf("    %s\n", text.c_str());
+
+    int limit = (g_errCol > 0 ? g_errCol - 1 : 0);
+    (void)msg;
+    int width = 0;
+    for (int i = 0; i < (int)text.size() && i < limit; i++)
+    {
+        unsigned char c = (unsigned char)text[i];
+        if (c == '\t') { width += 4 - (width % 4); continue; }
+        if (c < 0x80) { width += 1; continue; }
+        if ((c & 0xC0) != 0x80) width += 2;   // UTF-8 首字节：全角字符按两列
+    }
+    printf("    ");
+    for (int i = 0; i < width; i++) putchar(' ');
+    printf("^\n");
+}
+
 class Parser {
 public:
     Lexer &lex;
     Token current;
 
-    Parser(Lexer &l) : lex(l) { advance(); }
+    Parser(Lexer &l) : lex(l) { prevLex = g_curLex; g_curLex = &lex; advance(); }
+    ~Parser() { g_curLex = prevLex; }
+    Lexer *prevLex = nullptr;
 
     // 注意：录制在「换掉当前 token」时做，这样录到的正好是真正被消费掉的 token，
     // 不会把最后一个前视 token（语句后紧跟的下一句开头）录进去
@@ -4453,6 +4578,8 @@ public:
         g_errLine = current.line;
         g_errCol = current.col;
         Token old = current;
+        if (old.type == TOK_IDENT) { g_lastIdentLine = old.line; g_lastIdentCol = old.col; }
+        g_errSrcId = old.srcId;
         current = lex.nextToken();
         if (lex.recording && old.type != TOK_EOF && old.type != TOK_ERROR)
             for (auto f : lex.recFrames) f->push_back(old);
@@ -4585,7 +4712,7 @@ Variant Parser::parseLambda()
             fd.params.push_back({t, current.strVal});
             fd.byRef.push_back(false);
             advance();
-            if (current.type == TOK_COMMA) { advance(); continue; }
+            if (current.type == TOK_COMMA) { advance(); if (isListCloseTok(current.type)) break; continue; }
             break;
         }
         if (current.type == TOK_RPAREN) advance();
@@ -4705,7 +4832,7 @@ Variant Parser::parseArrowFunc()
             fd.params.push_back({TOK_IDENT, current.strVal});
             fd.byRef.push_back(false);
             advance();
-            if (current.type == TOK_COMMA) { advance(); continue; }
+            if (current.type == TOK_COMMA) { advance(); if (isListCloseTok(current.type)) break; continue; }
             break;
         }
         if (current.type == TOK_RPAREN) advance();
@@ -4843,6 +4970,16 @@ void Parser::parseTry()
     bool outer = g_exec;
     advance();   // 吃掉 try
 
+    // 关键字和后面的 { 之间允许换行：try\n{ ... } 与 try { ... } 等价
+    auto skipBlockGap = [&]() {
+        for (int g = 0; g < 64; g++)
+        {
+            if (current.type == TOK_NEWLINE || current.type == TOK_DEDENT || current.type == TOK_SEMI) advance();
+            else break;
+        }
+    };
+    skipBlockGap();
+
     if (current.type != TOK_LBRACE)
     {
         perr("need '{' after try\n");
@@ -4939,6 +5076,9 @@ void Parser::parseTry()
     if (g_callStack.size() > stackDepthBefore) g_callStack.resize(stackDepthBefore);
     g_exec = savedExecIn;
 
+    // 块结束后允许换行再写 catch / finally：} catch e { 与 }\n catch e { 等价
+    skipBlockGap();
+
     // ---------- catch（可以写多个，按异常类型从上往下匹配）----------
     bool hasCatch = (current.type == TOK_CATCH);
     if (!hasCatch)
@@ -5001,6 +5141,7 @@ void Parser::parseTry()
             ev = current.strVal;
             advance();
         }
+        skipBlockGap();
         if (current.type != TOK_LBRACE)
         {
             perr("need '{' after catch\n");
@@ -5041,12 +5182,14 @@ void Parser::parseTry()
         parseBraceBody(outer && take, true);
 
         if (ok) g_exec = outer;
+        skipBlockGap();
     }
 
     // ---------- finally ----------
     if (current.type == TOK_FINALLY)
     {
         advance();
+        skipBlockGap();
         if (current.type != TOK_LBRACE)
         {
             perr("need '{' after finally\n");
@@ -6110,7 +6253,7 @@ Variant Parser::parseAtom()
                 advance();
                 d[key] = parseExpr();
                 skipNewlines();
-                if (current.type == TOK_COMMA) { advance(); continue; }
+                if (current.type == TOK_COMMA) { advance(); skipNewlines(); if (isListCloseTok(current.type)) break; continue; }
                 break;
             }
             skipNewlines();
@@ -6127,7 +6270,7 @@ Variant Parser::parseAtom()
             if (current.type == TOK_RBRACE) break;
             arr.push_back(parseExpr());
             skipNewlines();
-            if (current.type == TOK_COMMA) { advance(); continue; }
+            if (current.type == TOK_COMMA) { advance(); skipNewlines(); if (isListCloseTok(current.type)) break; continue; }
             break;
         }
         skipNewlines();
@@ -6266,6 +6409,7 @@ bool Parser::tryStaticCall(Variant &out)
         while (current.type == TOK_COMMA)
         {
             advance();
+            if (isListCloseTok(current.type)) break;
             argSlots.push_back(peekArgSlot());
             args.push_back(parseExpr());
         }
@@ -7185,6 +7329,7 @@ Variant Parser::parsePrimary()
     if (current.type == TOK_IDENT)
     {
         std::string name = current.strVal;
+        int nameLine = current.line, nameCol = current.col;   // 报错时插入符要指到名字本身
         advance();
         Variant *slot = findVarRef(name);
         Var *entry = findVarEntry(name);
@@ -7446,7 +7591,12 @@ Variant Parser::parsePrimary()
                 return r;
             }
 
-            if (g_exec) perr("undefined var %s\n", name.c_str());
+            if (g_exec)
+            {
+                g_errLine = nameLine;
+                g_errCol = nameCol;
+                perr("undefined var %s\n", name.c_str());
+            }
             return Variant(0LL);
         }
 
@@ -7665,7 +7815,7 @@ Variant Parser::parsePostfix(Variant v, Variant *root)
             if (current.type != TOK_RPAREN)
             {
                 oa.push_back(parseExpr());
-                while (current.type == TOK_COMMA) { advance(); oa.push_back(parseExpr()); }
+                while (current.type == TOK_COMMA) { advance(); if (isListCloseTok(current.type)) break; oa.push_back(parseExpr()); }
             }
             if (current.type != TOK_RPAREN)
             {
@@ -7919,6 +8069,7 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
         while (current.type == TOK_COMMA)
         {
             advance();
+            if (isListCloseTok(current.type)) break;
             argSlots.push_back(peekArgSlot());
             args.push_back(parseExpr());
         }
@@ -9918,7 +10069,7 @@ void Parser::prescanFuncs()
                 fd.byRef.push_back(false);
                 fd.hasDefault.push_back(false);
                 fd.defaults.push_back(Variant(0LL));
-                if (current.type == TOK_COMMA) { advance(); continue; }
+                if (current.type == TOK_COMMA) { advance(); if (isListCloseTok(current.type)) break; continue; }
                 break;
             }
             if (bad) continue;
@@ -10297,6 +10448,7 @@ bool Parser::tryCallFunc(Variant &out)
         while (current.type == TOK_COMMA)
         {
             advance();
+            if (isListCloseTok(current.type)) break;
             takeOneArg();
         }
     }
@@ -14561,7 +14713,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.18.1";
+static const char *ESC_VERSION = "0.18.2";
 
 static void printUsage()
 {

@@ -1,0 +1,42 @@
+// catch / finally 可以写在下一行；形参、实参、字面量都允许尾随逗号
+func add(int a, int b,) -> int { return a + b }
+
+func risky(int k) -> int {
+    if k == 0 { throw Error("boom") }
+    return 100 / k
+}
+
+func safe(int k) -> str {
+    try
+    {
+        return "ok " + risky(k)
+    }
+    catch e
+    {
+        return "caught " + e.message
+    }
+}
+
+func safe2(int k) -> str {
+    try
+    {
+        return "ok " + risky(k)
+    }
+    catch e {
+        return "caught2 " + e.message
+    }
+    finally
+    {
+        print("finally done")
+    }
+}
+
+print(add(1, 2,))
+print(safe(2))
+print(safe(0))
+print(safe2(0))
+print({1, 2, 3,})
+print({"a": 1, "b": 2,})
+array xs = {1, 2, 3,}
+print(xs.map(func(int v,) -> int { return v * 2 }))
+print(xs.map(func(int v, int i,) -> int { return v + i }))

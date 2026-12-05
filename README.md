@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.18.1`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.18.2`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -1442,7 +1442,16 @@ import utils.esc               # 不加引号也行（路径里可以有 . / .. 
 import ../lib/math.esc as m
 ```
 
-报错统一带行列号：`line 7:20: error: undefined var nosuchvar`（`catch` 拿到的字符串也是这个格式）。
+报错统一带行列号：`line 7:20: error: undefined var nosuchvar`（`catch` 拿到的字符串也是这个格式），
+并且会**把出错那一行源码打出来、下面用 `^` 指到具体位置**；函数体、循环体、`import` 进来的模块
+里出错也一样能定位（列号按显示宽度算，中文这类全角字符占两列）：
+
+```
+line 3:16: error: undefined var notThere
+        return x + notThere
+                   ^
+    in mod_bad.esc#bad() (called at line 2)
+```
 
 只给文件名时依次搜索：当前工作目录 → 脚本目录及往上三级 → exe 目录及其上一级 → `$ESC_LIB`，
 每一层都先试原样，再试 `<目录>/lib/`，没写扩展名还会自动补 `.esc`。所以：
@@ -1500,6 +1509,45 @@ enum Level { LOW = 1, MID, HIGH = 10 }   # 1 2 10，后面的接着往上加
 print(Color.GREEN)      # 1
 print(MID)              # 2，成员名也能裸用
 foreach k, v in Color { print(k, v) }    # 枚举本身就是个字典
+```
+
+### 换行与尾随逗号
+
+花括号和关键字之间换行不影响语义——`try` / `catch` / `finally` 都是如此，两种写法完全等价：
+
+```esc
+try
+{
+    risky()
+}
+catch e
+{
+    print("err: " + e.message)
+}
+finally
+{
+    print("done")
+}
+```
+
+形参列表、实参列表、数组/字典字面量、lambda 形参都允许**尾随逗号**（方便一行一个、随时增删）：
+
+```esc
+func add(int a, int b,) -> int { return a + b }
+
+print(add(1, 2,))                  # 3
+array xs = {1, 2, 3,}
+dict d = {"a": 1, "b": 2,}
+print(xs.map(func(int v,) -> int { return v * 2 }))   # [2, 4, 6]
+```
+
+多行写的时候尤其顺手，`git diff` 也只动一行：
+
+```esc
+print(add(
+    1,
+    2,
+))
 ```
 
 ### throw

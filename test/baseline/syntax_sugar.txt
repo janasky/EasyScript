@@ -1,0 +1,9 @@
+3
+ok 50
+caught boom
+finally done
+caught2 boom
+[1, 2, 3]
+{a: 1, b: 2}
+[2, 4, 6]
+[1, 3, 5]
