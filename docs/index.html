@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EasyScript · 一门用 C++ 写的脚本语言</title>
+<meta name="description" content="EasyScript（esc）：单文件 C++17 实现的脚本语言。类与继承、运算符重载、泛型、惰性生成器、30 个内置库，一个 esc.exe 解压即用。">
+<style>
+  :root {
+    --bg: #0b0f14;
+    --bg-soft: #111823;
+    --line: #1e2a38;
+    --fg: #dbe4ee;
+    --fg-dim: #8fa3b8;
+    --accent: #35d0ba;
+    --accent-2: #4f9dff;
+    --code-bg: #0d141d;
+    --max: 1080px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* ---------- 顶部导航 ---------- */
+  header.nav {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    backdrop-filter: blur(14px);
+    background: rgba(11, 15, 20, 0.82);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav-inner {
+    max-width: var(--max);
+    margin: 0 auto;
+    padding: 0 22px;
+    height: 60px;
+    display: flex;
+    align-items: center;
+    gap: 26px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--fg); }
+  .brand .dot {
+    width: 10px; height: 10px; border-radius: 3px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: inline-block;
+  }
+  .brand .ver {
+    font-size: 11px; font-weight: 500; color: var(--accent);
+    border: 1px solid rgba(53, 208, 186, .35);
+    border-radius: 999px; padding: 1px 8px; margin-left: 2px;
+  }
+  .nav-links { display: flex; gap: 20px; margin-left: auto; font-size: 14px; }
+  .nav-links a { color: var(--fg-dim); }
+  .nav-links a:hover { color: var(--fg); text-decoration: none; }
+
+  /* ---------- 通用 ---------- */
+  main { max-width: var(--max); margin: 0 auto; padding: 0 22px; }
+  section { padding: 64px 0 8px; }
+  h2 {
+    font-size: 13px; letter-spacing: .16em; text-transform: uppercase;
+    color: var(--accent); font-weight: 600; margin: 0 0 6px;
+  }
+  h3 { font-size: 22px; margin: 0 0 26px; font-weight: 650; letter-spacing: -.01em; }
+  p.lead { color: var(--fg-dim); margin: 0 0 26px; max-width: 760px; }
+
+  /* ---------- Hero ---------- */
+  .hero { padding: 92px 0 40px; position: relative; }
+  .hero::before {
+    content: "";
+    position: absolute; inset: -60px 0 auto 0; height: 420px;
+    background: radial-gradient(60% 100% at 20% 0%, rgba(53,208,186,.16), transparent 70%),
+                radial-gradient(50% 100% at 80% 10%, rgba(79,157,255,.13), transparent 70%);
+    pointer-events: none;
+  }
+  .hero-kicker {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12px; color: var(--fg-dim);
+    border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 12px; margin-bottom: 22px; background: var(--bg-soft);
+  }
+  .hero-kicker em { color: var(--accent); font-style: normal; }
+  h1 {
+    font-size: clamp(38px, 6vw, 62px);
+    line-height: 1.08;
+    margin: 0 0 18px;
+    font-weight: 750;
+    letter-spacing: -.03em;
+  }
+  h1 .grad {
+    background: linear-gradient(100deg, var(--accent), var(--accent-2));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero p { font-size: 17px; color: var(--fg-dim); max-width: 680px; margin: 0 0 30px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 11px 20px; border-radius: 10px; font-size: 14px; font-weight: 600;
+    border: 1px solid transparent; transition: transform .12s ease, background .12s ease;
+  }
+  .btn:hover { text-decoration: none; transform: translateY(-1px); }
+  .btn-primary { background: linear-gradient(135deg, var(--accent), #22b8a3); color: #04211d; }
+  .btn-ghost { border-color: var(--line); color: var(--fg); background: var(--bg-soft); }
+  .btn-ghost:hover { border-color: #2c3d50; }
+
+  /* ---------- 代码块 ---------- */
+  .code-wrap {
+    margin: 26px 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--code-bg);
+  }
+  .code-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 14px; border-bottom: 1px solid var(--line);
+    background: #0a1017;
+  }
+  .code-head .name { font-size: 12px; color: var(--fg-dim); font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .code-head .lang { font-size: 11px; color: #52657a; letter-spacing: .08em; }
+  pre {
+    margin: 0; padding: 18px 20px; overflow-x: auto;
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 13.5px; line-height: 1.68; color: #c8d6e5;
+    tab-size: 4;
+  }
+  code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  p code, li code, td code {
+    background: #16202c; border: 1px solid var(--line);
+    border-radius: 5px; padding: 1px 6px; font-size: .9em; color: #a8d8d0;
+  }
+  .t-kw { color: #ff7ab6; }
+  .t-type { color: #4f9dff; }
+  .t-str { color: #9ae66e; }
+  .t-num { color: #f0b072; }
+  .t-com { color: #52657a; font-style: italic; }
+  .t-fn { color: #6fd2ff; }
+  .t-op { color: #d7a2ff; }
+
+  /* ---------- 卡片网格 ---------- */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(258px, 1fr));
+    gap: 14px;
+  }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 18px 18px 16px;
+    background: linear-gradient(180deg, #101823, #0d141d);
+  }
+  .card h4 { margin: 0 0 6px; font-size: 15px; font-weight: 650; color: #e6eef7; }
+  .card p { margin: 0; font-size: 13.5px; color: var(--fg-dim); line-height: 1.6; }
+  .card .tag {
+    display: inline-block; font-size: 11px; color: var(--accent);
+    background: rgba(53,208,186,.09); border: 1px solid rgba(53,208,186,.22);
+    border-radius: 999px; padding: 1px 8px; margin-bottom: 10px;
+  }
+
+  /* ---------- 表格 ---------- */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #0d141d; color: var(--fg-dim); font-weight: 600; font-size: 12.5px; letter-spacing: .04em; }
+  tr:last-child td { border-bottom: none; }
+  td.cmd { font-family: ui-monospace, Consolas, monospace; color: #a8d8d0; white-space: nowrap; }
+
+  /* ---------- 库列表 ---------- */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    display: inline-flex; align-items: center;
+    font-family: ui-monospace, Consolas, monospace; font-size: 13px;
+    border: 1px solid var(--line); background: #0f1721; color: #b9cadb;
+    border-radius: 8px; padding: 5px 10px;
+  }
+  .chip b { color: var(--accent); font-weight: 600; }
+
+  /* ---------- 统计 ---------- */
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin: 8px 0 0; }
+  .stat { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--bg-soft); }
+  .stat .num { display: block; font-size: 28px; font-weight: 700; color: var(--accent); letter-spacing: -.02em; }
+  .stat .lbl { display: block; font-size: 12.5px; color: var(--fg-dim); margin-top: 2px; }
+
+  /* ---------- 下载区 ---------- */
+  .dl {
+    border: 1px solid var(--line); border-radius: 16px; padding: 30px;
+    background:
+      radial-gradient(70% 120% at 12% 0%, rgba(53,208,186,.10), transparent 65%),
+      linear-gradient(180deg, #101823, #0c131b);
+  }
+  .dl h3 { margin-bottom: 10px; }
+  .dl p { color: var(--fg-dim); margin: 0 0 22px; font-size: 14.5px; }
+  .dl .meta { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 20px; font-size: 12.5px; color: #6b7f95; }
+
+  footer {
+    max-width: var(--max); margin: 72px auto 0; padding: 26px 22px 44px;
+    border-top: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between;
+    font-size: 13px; color: #5d7187;
+  }
+  @media (max-width: 640px) {
+    .nav-links { gap: 14px; font-size: 13px; }
+    .nav-links a.hide-sm { display: none; }
+    section { padding: 44px 0 6px; }
+    .hero { padding: 60px 0 26px; }
+    .dl { padding: 22px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="nav-inner">
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.17.0</span></a>
+    <nav class="nav-links">
+      <a href="#quickstart">快速开始</a>
+      <a href="#features">特性</a>
+      <a href="#syntax">语法</a>
+      <a href="#libs" class="hide-sm">内置库</a>
+      <a href="#tooling">工具链</a>
+      <a href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="hero-kicker"><span>单文件 C++17 实现</span><span>·</span><span>Windows x64</span><span>·</span><em>一个 exe 解压即用</em></div>
+    <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
+    <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.17.0-win64.zip">下载 esc-0.17.0-win64.zip</a>
+      <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
+      <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
+    </div>
+  </section>
+
+  <section id="quickstart">
+    <h2>Quick start</h2>
+    <h3>解压，写一个文件，跑起来</h3>
+    <p class="lead">没有依赖、没有运行时安装。解压后 <code>esc.exe</code> 就是全部。</p>
+
+    <div class="code-wrap">
+      <div class="code-head"><span class="name">hello.esc</span><span class="lang">EasyScript</span></div>
+      <pre><code>class Vec {
+    int x = 0
+    int y = 0
+    init func(int a, int b) { x = a; y = b }
+    func len() -> float { return sqrt(x * x + y * y) }
+    func +(Vec o) -> Vec { return Vec(x + o.x, y + o.y) }   # 运算符重载
+    func toStr() -> str { return "(" + str(x) + ", " + str(y) + ")" }
+}
+
+func fib(n) -> int { if n &lt; 2 { return n } return fib(n-1) + fib(n-2) }
+
+var a = Vec(3, 4)
+var b = Vec(1, 1)
+print((a + b).toStr())                                        # (4, 5)
+print(a.len())                                                # 5
+print({1, 2, 3, 4}.map(func(int v) -> int { return fib(v) })) # [1, 1, 2, 3]
+print(format("fib(20) = %d", fib(20)))                        # fib(20) = 6765</code></pre>
+    </div>
+
+    <div class="code-wrap">
+      <div class="code-head"><span class="name">终端</span><span class="lang">PowerShell</span></div>
+      <pre><code>PS&gt; esc hello.esc
+(4, 5)
+5
+[1, 1, 2, 3]
+fib(20) = 6765</code></pre>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2>Language</h2>
+    <h3>该有的都有，且都能实测</h3>
+    <div class="grid">
+      <div class="card"><span class="tag">OOP</span><h4>类、继承、接口</h4><p><span>多继承按字段摊平、方法先左后右查找；<code>abstract</code> / <code>interface</code> 有真正的实现检查。</span></p></div>
+      <div class="card"><span class="tag">重载</span><h4>运算符重载</h4><p><span><code>operator+</code>、<code>operator[]</code>、<code>operator()</code>、<code>??</code>、位运算全都能接管；<code>+=</code> 自动复用 <code>+</code>。</span></p></div>
+      <div class="card"><span class="tag">泛型</span><h4>运行期单态化</h4><p><span>同一个 <code>T</code> 在一次调用里必须收到同类值，推得出具体类型就按调用点换一份特化函数体。</span></p></div>
+      <div class="card"><span class="tag">生成器</span><h4>惰性 yield</h4><p><span>跑在 Win32 fiber 上，<code>next()</code> 才往前跑；<code>for in</code> 边取边跑，方法里也一样。</span></p></div>
+      <div class="card"><span class="tag">指针</span><h4>可写槽 ptr</h4><p><span><code>func [](int i) -> ptr</code> 返回真能写的槽，<code>g[1][0] = 9</code> 这种链式写回能用。</span></p></div>
+      <div class="card"><span class="tag">模块</span><h4>import + 命名空间</h4><p><span><code>import "json.esc" as j</code>；自动去 <code>lib/</code> 找；<code>export</code> 控制什么可见，类也不例外。</span></p></div>
+      <div class="card"><span class="tag">函数</span><h4>一等函数与闭包</h4><p><span>lambda、函数当值、当回调、<code>-&gt; func(int) -&gt; int</code> 带签名返回类型，返回错会报清楚。</span></p></div>
+      <div class="card"><span class="tag">字符串</span><h4>插值与格式化</h4><p><span><code>${expr}</code> 插值、<code>format("%d", n)</code>、<code>f"hi {name}"</code>；正则按字符匹配，中文算一个。</span></p></div>
+      <div class="card"><span class="tag">容器</span><h4>数组 / 字典 / 集合</h4><p><span>引用语义、<code>.clone()</code> 浅拷贝；<code>{1, 2, 3}</code> 是数组字面量，字典是 <code>{"a": 1}</code>。</span></p></div>
+      <div class="card"><span class="tag">错误</span><h4>攒着报，带调用栈</h4><p><span>默认把一行的错收齐再汇总，<code>--stop-on-error</code> 首错即停；栈最多 12 层，深了折叠。</span></p></div>
+      <div class="card"><span class="tag">类型</span><h4>声明是文档，值是 Variant</h4><p><span><code>int a</code>、<code>array&lt;int&gt;</code>、<code>-&gt; bool</code> 会做转换与检查，但底层始终是同一个 Variant。</span></p></div>
+      <div class="card"><span class="tag">诊断</span><h4>字段严格检查</h4><p><span>读一个类里没声明、也没赋过值的字段会直接报 <code>X.y is not a field</code>，不再静默给 null。</span></p></div>
+    </div>
+  </section>
+
+  <section id="syntax">
+    <h2>Syntax</h2>
+    <h3>一眼看完核心语法</h3>
+    <div class="code-wrap">
+      <div class="code-head"><span class="name">syntax.esc</span><span class="lang">EasyScript</span></div>
+      <pre><code># 变量与类型
+int n = 42
+str s = "hi"
+var any = {1, 2, 3}          # 数组字面量
+dict d = {"a": 1, "b": 2}
+
+# 控制流
+if n &gt; 10 { print("big") } elif n &gt; 5 { print("mid") } else { print("small") }
+for i = 0, i &lt; 3, i++ { print(i) }
+foreach v in {4, 5, 6} { print(v) }
+while n &gt; 40 { n -= 1 }
+
+# 函数、默认参数、可变参数
+func greet(str name, str tail = "!") -&gt; str { return "hi " + name + tail }
+func sum(...xs) -&gt; int {
+    int t = 0
+    foreach x in xs { t += x }
+    return t
+}
+
+# match 当表达式
+str kind = match n { 0: "zero"; 1: "one"; default: "many" }
+
+# 异常
+try { throw Error("boom") } catch e { print(e.message) } finally { print("done") }
+
+# 生成器
+func count(int n) {
+    int i = 0
+    while i &lt; n { yield i; i++ }
+}
+for v in count(3) { print(v) }    # 0 1 2</code></pre>
+    </div>
+
+    <div class="table-wrap" style="margin-top:20px">
+      <table>
+        <thead><tr><th>返回类型</th><th>行为</th></tr></thead>
+        <tbody>
+          <tr><td class="cmd">-&gt; int / float / str / chr</td><td>返回值按声明转一下</td></tr>
+          <tr><td class="cmd">-&gt; bool</td><td>转成真布尔，打印 <code>true</code> / <code>false</code></td></tr>
+          <tr><td class="cmd">-&gt; func</td><td>原样交回函数值</td></tr>
+          <tr><td class="cmd">-&gt; func(int) -&gt; int</td><td>检查返回值是函数、参数个数对得上</td></tr>
+          <tr><td class="cmd">-&gt; Point / -&gt; geo.Vec</td><td>返回类/结构体实例，类型不符会报错</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="libs">
+    <h2>Standard library</h2>
+    <h3>29 个内置库，都是 .esc 写的</h3>
+    <p class="lead">库就是普通脚本，可以读、可以改、可以照着写自己的。<code>import "json.esc" as j</code> 即可，不用配路径。</p>
+    <div class="chips">
+      <span class="chip"><b>algo</b>.esc</span>
+      <span class="chip"><b>array</b>.esc</span>
+      <span class="chip"><b>bitset</b>.esc</span>
+      <span class="chip"><b>codec</b>.esc</span>
+      <span class="chip"><b>csv</b>.esc</span>
+      <span class="chip"><b>data</b>.esc</span>
+      <span class="chip"><b>deque</b>.esc</span>
+      <span class="chip"><b>dict</b>.esc</span>
+      <span class="chip"><b>fmt</b>.esc</span>
+      <span class="chip"><b>heap</b>.esc</span>
+      <span class="chip"><b>io</b>.esc</span>
+      <span class="chip"><b>json</b>.esc</span>
+      <span class="chip"><b>list</b>.esc</span>
+      <span class="chip"><b>log</b>.esc</span>
+      <span class="chip"><b>mat</b>.esc</span>
+      <span class="chip"><b>math</b>.esc</span>
+      <span class="chip"><b>num</b>.esc</span>
+      <span class="chip"><b>path</b>.esc</span>
+      <span class="chip"><b>queue</b>.esc</span>
+      <span class="chip"><b>rand</b>.esc</span>
+      <span class="chip"><b>regex</b>.esc</span>
+      <span class="chip"><b>set</b>.esc</span>
+      <span class="chip"><b>stack</b>.esc</span>
+      <span class="chip"><b>stats</b>.esc</span>
+      <span class="chip"><b>str</b>.esc</span>
+      <span class="chip"><b>sys</b>.esc</span>
+      <span class="chip"><b>test</b>.esc</span>
+      <span class="chip"><b>text</b>.esc</span>
+      <span class="chip"><b>time</b>.esc</span>
+    </div>
+  </section>
+
+  <section id="tooling">
+    <h2>Toolchain</h2>
+    <h3>不只有解释器</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>命令</th><th>作用</th></tr></thead>
+        <tbody>
+          <tr><td class="cmd">esc run.esc [args...]</td><td>运行脚本，脚本里读 <code>args</code> / <code>argc</code></td></tr>
+          <tr><td class="cmd">esc --build run.esc out.exe</td><td>把脚本和它 import 的库打包成独立 exe</td></tr>
+          <tr><td class="cmd">esc --check run.esc</td><td>只查语法，不执行</td></tr>
+          <tr><td class="cmd">esc --lint run.esc</td><td>按行查风格问题（TAB、行尾空白、bool 等）</td></tr>
+          <tr><td class="cmd">esc --fmt run.esc --write</td><td>格式化，原地改写</td></tr>
+          <tr><td class="cmd">esc --debug run.esc --break 12</td><td>断点调试，进去后按 <code>h</code> 看命令</td></tr>
+          <tr><td class="cmd">esc --trace run.esc</td><td>每条语句前打印行列位置</td></tr>
+          <tr><td class="cmd">esc --time run.esc</td><td>跑完打印耗时</td></tr>
+          <tr><td class="cmd">esc</td><td>不带参数进交互模式，一行一条语句</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="stats" style="margin-top:18px">
+      <div class="stat"><span class="num">124</span><span class="lbl">回归用例（含 32 个负例）</span></div>
+      <div class="stat"><span class="num">29</span><span class="lbl">内置库</span></div>
+      <div class="stat"><span class="num">0.6.4</span><span class="lbl">VS Code 扩展（高亮 + 补全 + 格式化）</span></div>
+      <div class="stat"><span class="num">1</span><span class="lbl">exe，无运行时依赖</span></div>
+    </div>
+  </section>
+
+  <section id="download">
+    <h2>Download</h2>
+    <div class="dl">
+      <h3>esc-0.17.0-win64.zip</h3>
+      <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.17.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.17.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
+      </div>
+      <div class="meta">
+        <span>Windows x64 · 静态链接 · 无需 MSVC 运行库</span>
+        <span>更新记录见 CHANGELOG.md</span>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <span>EasyScript · 用 C++17 手写的一门语言</span>
+  <span><a href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">GitHub</a> · <a href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">Releases</a></span>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+  var KW = new Set(("if elif else while do for foreach in return break continue switch case default " +
+    "fallthrough try catch finally throw is defer yield match func class struct enum interface abstract " +
+    "init import as global const new delete super private protected public static get set operator " +
+    "namespace this").split(" "));
+  var TYPE = new Set(("int float str chr array dict ptr void var let bool type typeof").split(" "));
+
+  function esc(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function highlight(src) {
+    var out = "", i = 0, n = src.length;
+    while (i < n) {
+      var c = src[i];
+      // 注释
+      if (c === "#") {
+        var j = src.indexOf("\n", i);
+        if (j < 0) j = n;
+        out += '<span class="t-com">' + esc(src.slice(i, j)) + "</span>";
+        i = j;
+        continue;
+      }
+      // 字符串
+      if (c === '"' || c === "'") {
+        var q = c, k = i + 1;
+        while (k < n) {
+          if (src[k] === "\\") { k += 2; continue; }
+          if (src[k] === q) { k++; break; }
+          if (src[k] === "\n") break;
+          k++;
+        }
+        out += '<span class="t-str">' + esc(src.slice(i, k)) + "</span>";
+        i = k;
+        continue;
+      }
+      // 数字
+      if (c >= "0" && c <= "9") {
+        var m = /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/.exec(src.slice(i));
+        out += '<span class="t-num">' + m[0] + "</span>";
+        i += m[0].length;
+        continue;
+      }
+      // 标识符
+      if (/[A-Za-z_]/.test(c)) {
+        var m2 = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i));
+        var w = m2[0];
+        var rest = src.slice(i + w.length);
+        var cls = KW.has(w) ? "t-kw" : (TYPE.has(w) ? "t-type" : (/^\s*\(/.test(rest) ? "t-fn" : null));
+        out += cls ? '<span class="' + cls + '">' + w + "</span>" : esc(w);
+        i += w.length;
+        continue;
+      }
+      // 运算符
+      if (/[+\-*/%<>=!&|~^?.]/.test(c)) {
+        var m3 = /^(\*\*|<<|>>|==|!=|>=|<=|&&|\|\||\?\?|\.\.|->|\+=|-=|\*=|\/=|%=|\+\+|--|\?\.)/.exec(src.slice(i));
+        var op = m3 ? m3[0] : c;
+        out += '<span class="t-op">' + esc(op) + "</span>";
+        i += op.length;
+        continue;
+      }
+      out += esc(c);
+      i++;
+    }
+    return out;
+  }
+
+  var blocks = document.querySelectorAll("pre > code");
+  for (var b = 0; b < blocks.length; b++) {
+    blocks[b].innerHTML = highlight(blocks[b].textContent);
+  }
+})();
+</script>
+
+</body>
+</html>

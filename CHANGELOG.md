@@ -2,6 +2,53 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.17.0 — 2026-12-05
+
+语言层最后三个尾巴、编辑器高亮重写、在线文档站，外加一条命令发版的 `release.ps1`。
+配套 VS Code 扩展 0.6.4。
+
+### 语言
+
+- **`import ... as <类型名>`**：`import "str.esc" as str` 以前直接报 `need a namespace name after 'as'`。
+  现在别名可以用 `str` / `array` / `dict` / `int` / `float` / `bool` / `ptr` / `void`
+  （词法层本来就把 `str.` 这种形状当成员访问），所以 `str.upper("abc")` 能用；
+  `str s = "x"` 这类声明不受影响。
+- **`-> func(int, str) -> bool`**：返回类型可以带签名。返回的必须是函数值、参数个数要对得上，
+  否则报 `pick declared as -> func with 2 param(s) but returned a func taking 1`
+  或 `bad declared as -> func(...) but returned a non-func value`。
+  签名里的类型只做声明（值仍是 `Variant`），最后一个参数写 `...` 表示可接收不定个。
+  顶层 `func`、lambda、类方法三处都支持。
+- **方法里的 `yield` 也是惰性生成器**：以前只有顶层 `func` 是 fiber 生成器，方法里退化成
+  「跑完再成数组」。现在 `c.count()` 只造对象、`next()` 才跑，`for in` 边取边跑；
+  每次 `next()` 之后 `this` 改过的字段会写回调用方的对象（那个对象在生成器活着时不能销毁）。
+
+### 工具链
+
+- **`release.ps1`**：一条命令走完「编译 → 全量回归 → 打 zip → 打 tag → push → 建 Release → 传资产」。
+  参数：`-Build`（先编译+回归）、`-Notes "正文"`（不用 CHANGELOG 段）、`-Force`（同名资产删掉重传）、
+  `-NoPush`（只打 zip 和 tag）、`-DryRun`（只打印计划）。编译先写 `esc_new.exe`，成功才替换
+  `esc.exe`，编译失败不会毁掉旧的可执行文件；版本号、owner/repo 都从 `esc.cpp` 和 git remote 读，
+  没有硬编码；token 从 `git credential fill` 现取，不落盘。
+- **push 抗抖动**：`github.com` 到这台机器的链路经常「TCP 能连、吞吐极低」，裸 `git push` 会
+  `Connection was reset` 或卡满 300 秒。现在 `release.ps1` 里固定用
+  `http.version=HTTP/1.1` + `lowSpeedLimit=0` + 失败重试 5 次（间隔 5 秒），实测一次就过。
+- **VS Code 扩展 0.6.4**：语法高亮基本重写。新增 `operator` 定义的符号高亮、
+  `func [](...)` / `func ()` / `func +(Mask o)` 重载方法、`init func` 构造函数、
+  `yield` / `match` 关键字、`ptr` / `func` 类型名、`??` `<<` `>>` 运算符、字符串 `${...}` 插值里的表达式。
+  补全测试 46 项仍全过。
+- **在线文档站**：`docs/` 单文件站点（无外部依赖、自带轻量高亮），GitHub Pages 发布。
+- 测试 **124 个用例（32 个负例）全过**；新增 `retfuncsig`（+2 负例）、`importalias`、`genmethod`。
+- **性能**：`bench/REPORT.md` 补了 0.16.0 复测与「本批改动前后对照」，同机同脚本各跑 3 次，
+  差别在 ±10% 噪声内 —— 有签名返回类型的标志位判断是 false 分支，位运算的 `hasUserOp`
+  在没定义运算符时是一次空 map 查询，热路径上没有可测代价。
+
+### 不做
+
+- 运算符签名里的类型不做运行期强转：`-> func(int) -> int` 只查「是不是函数、参数几个」，
+  装了 `str` 进去不会替你转成 `int`。
+- 方法生成器不复制对象：`this` 是调用方那个对象的引用，生成器还活着时把它 `delete` 掉属于未定义行为
+  （和「方法当值存起来再调」的限制一致）。
+
 ## 0.16.0 — 2026-12-05
 
 运算符重载补齐、下标/调用重载全套、返回类型扩展，配套 VS Code 扩展 0.6.3。
