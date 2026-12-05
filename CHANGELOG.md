@@ -2,6 +2,36 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.21.0 — 2026-12-05
+
+### 语言
+
+- **`now()` 精确到毫秒**：原来返回秒级时间戳（`time(nullptr)`），做计时只能到 1 秒，基本没法用。
+  现在返回 Unix **毫秒**（13 位），和 `nowMs()` 完全等价，两个名字都留着。
+- **`timeParts([ts])` 认毫秒**：大于 `1e11` 的数当毫秒，否则当秒，所以旧脚本里 `timeParts(1764935123)`
+  和 `timeParts(1764935123000)` 结果一致，不会因为这次改动炸掉。
+- **`makeTime(...)` 也改成返回毫秒**，和 `now()` 同单位，可以直接做差算天数、比大小。
+- `lib/time.esc` 不用改：`dateOf` / `stamp` / `nowStamp` / `weekdayName` 走 `timeParts`，
+  `parseStamp` 走 `makeTime`，都跟着变成毫秒；`duration(秒)` 仍然吃秒。
+
+```esc
+int t0 = now()
+sleep(0.05)
+print(now() - t0)                    # 50 左右，毫秒
+print((now() - makeTime(2026, 1, 1)) / 86400000)   # 从元旦到今天多少天
+```
+
+### 升级注意
+
+- `code/rt.esc` 这类自己写 `float timer()` 的脚本：`end - start` 现在是毫秒差，
+  打印成秒要 `/ 1000.0`。
+- 把 `now()` 的返回值当秒传给别的系统（比如 `time_t`）要先 `/ 1000`。
+
+### 测试
+
+- 新增 `test\timenow.esc`：`now`/`nowMs` 同单位、13 位、`sleep(0.03)` 实测落点、
+  `timeParts()` 默认值、秒级旧值兼容、`makeTime` 往返、`lib/time.esc` 全函数。
+
 ## 0.20.0 — 2026-12-05
 
 ### 语言

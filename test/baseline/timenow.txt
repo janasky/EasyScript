@@ -1,0 +1,13 @@
+now 和 nowMs 同单位: true
+13 位毫秒: true
+sleep(0.03) 落在 20~500ms: true
+计时单调不减: true
+timeParts() 默认取现在，年份合理: true
+秒级旧值仍识别: true
+makeTime 往返: true
+makeTime 是整秒的毫秒: true
+time 库 today 长度: true
+time 库 nowStamp 长度: true
+time 库 dateOf(now) 与 today 一致: true
+time 库 parseStamp 是毫秒: true
+time 库 durationMs: 12ms 1.50s

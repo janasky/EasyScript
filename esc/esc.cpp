@@ -4364,12 +4364,9 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         return Variant::makeBool(mkdir(toStr(args[0]).c_str(), 0755) == 0);
 #endif
     }
-    if (fn == "now")
+    if (fn == "now" || fn == "nowMs")
     {
-        return Variant((long long)time(nullptr));
-    }
-    if (fn == "nowMs")
-    {
+        // 毫秒时间戳（两者等价，nowMs 是旧名字）。原来 now() 只到秒，做计时不够用。
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                       std::chrono::system_clock::now().time_since_epoch())
                       .count();
@@ -4378,7 +4375,13 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     if (fn == "timeParts")
     {
         // timeParts([ts]) → {年, 月, 日, 时, 分, 秒, 星期}（本地时区，星期 0=周日）
-        long long ts = args.empty() ? (long long)time(nullptr) : (long long)toInt(args[0]);
+        // ts 可以是毫秒（新）也可以是秒（旧脚本），靠量级区分：1e11 秒已经是公元 5138 年
+        long long ts = args.empty()
+                           ? (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count()
+                           : (long long)toInt(args[0]);
+        if (ts > 100000000000LL || ts < -100000000000LL) ts /= 1000;
         time_t t = (time_t)ts;
         struct tm *lt = localtime(&t);
         ArrayT out;
@@ -4405,7 +4408,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     }
     if (fn == "makeTime")
     {
-        // makeTime(年, 月, 日 [, 时, 分, 秒]) → 本地时区的秒级时间戳
+        // makeTime(年, 月, 日 [, 时, 分, 秒]) → 本地时区的毫秒时间戳（和 now() 同一单位）
         if (args.size() < 3) return Variant(0LL);
         struct tm t;
         memset(&t, 0, sizeof(t));
@@ -4417,7 +4420,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         t.tm_sec = args.size() > 5 ? (int)toInt(args[5]) : 0;
         t.tm_isdst = -1;
         time_t ts = mktime(&t);
-        return Variant((long long)ts);
+        return Variant((long long)ts * 1000);
     }
     if (fn == "cwd")
     {
@@ -15591,7 +15594,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.20.0";
+static const char *ESC_VERSION = "0.21.0";
 
 static void printUsage()
 {

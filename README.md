@@ -1762,7 +1762,7 @@ print(u, v)                      # 4 5
 | `format(格式, ...)` | `{}` `{0}` 占位，也支持 C 风格 `%d %i %s %f %x %X %o %c %%` 和宽度/精度 |
 | `exit(码)` | 结束进程，码给系统 |
 | `sleep(秒)` | 睡眠（可带小数） |
-| `now()` `nowMs()` `timeParts([ts])` `makeTime(...)` | 时间 |
+| `now()` `nowMs()` `timeParts([ts])` `makeTime(...)` | 时间，见下面的「时间」一节 |
 | `getenv(名[, 默认])` `cwd()` | 环境变量 / 当前目录 |
 | `exists(路径)` `isDir(路径)` `isFile(路径)` `fileSize(路径)` | 文件信息 |
 | `readDir(目录)` `mkdir(路径)` `removeFile(路径)` `renameFile(旧, 新)` | 目录与文件操作 |
@@ -1783,6 +1783,33 @@ print(u, v)                      # 4 5
 正则匹配用 `=~` / `!~` 更顺手：`if s =~ "\\d+" { ... }`。
 
 用户自己定义的函数优先于同名的内置函数。
+
+### 时间
+
+**时间戳一律是毫秒**（Unix 毫秒，13 位），`now()` 和 `nowMs()` 就是同一个东西，前者是新名字：
+
+```esc
+int t0 = now()
+sleep(0.05)
+int t1 = now()
+print(t1 - t0)              # 50 左右，单位毫秒
+
+print(now())                # 1796459662495
+array p = timeParts(now())  # [年, 月, 日, 时, 分, 秒, 星期]，星期 0=周日
+print(p[0], p[1], p[2])     # 2026 12 5
+```
+
+`makeTime(年, 月, 日 [, 时, 分, 秒])` 也返回毫秒，和 `now()` 单位一致，能直接互相比大小、做差：
+
+```esc
+int a = makeTime(2026, 1, 1)
+int b = now()
+print((b - a) / 86400000)   # 从元旦到今天过了多少天
+```
+
+*旧脚本如果把秒级时间戳直接塞给 `timeParts`，仍然认*：大于 1e11 的数当毫秒，否则当秒，
+所以 `timeParts(1764935123)` 和 `timeParts(1764935123000)` 结果一样。
+`lib/time.esc` 里的 `dateOf` / `stamp` / `nowStamp` / `weekdayName` 都不用改，`duration(秒)` 仍然吃秒。
 
 ## 标准库
 

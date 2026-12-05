@@ -1,0 +1,29 @@
+# now() 精确到毫秒（和 nowMs 同单位），timeParts / makeTime 跟着改成毫秒，秒级旧输入仍兼容
+int a = now()
+int b = nowMs()
+print("now 和 nowMs 同单位:", a - b >= -5 and a - b <= 5)
+print("13 位毫秒:", a > 100000000000 and a < 10000000000000)
+
+int s = now()
+int slept = sleep(0.03)
+int e = now()
+print("sleep(0.03) 落在 20~500ms:", e - s >= 20 and e - s < 500)
+print("计时单调不减:", e >= s)
+
+array p = timeParts()
+print("timeParts() 默认取现在，年份合理:", p[0] >= 2026 and p[1] >= 1 and p[1] <= 12)
+
+array old = timeParts(1764935123)
+print("秒级旧值仍识别:", old[0] == 2025 and old[1] == 12 and old[2] == 5)
+
+int mk = makeTime(2026, 12, 5, 10, 30, 0)
+array q = timeParts(mk)
+print("makeTime 往返:", q[0] == 2026 and q[1] == 12 and q[2] == 5 and q[3] == 10 and q[4] == 30 and q[5] == 0)
+print("makeTime 是整秒的毫秒:", mk == (mk / 1000) * 1000)
+
+import lib/time.esc as tm
+print("time 库 today 长度:", tm.today().len() == 10)
+print("time 库 nowStamp 长度:", tm.nowStamp().len() == 19)
+print("time 库 dateOf(now) 与 today 一致:", tm.dateOf(now()) == tm.today())
+print("time 库 parseStamp 是毫秒:", tm.parseStamp("2026-12-05 10:30:00") == mk)
+print("time 库 durationMs:", tm.durationMs(12), tm.durationMs(1500))

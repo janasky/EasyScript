@@ -1,5 +1,6 @@
 # EasyScript 时间库（依赖内置 now / nowMs / timeParts / makeTime / sleep）
 # import "../lib/time.esc" as tm
+# 时间戳一律毫秒：now() 给毫秒，timeParts() 毫秒/秒都认，makeTime() 返回毫秒
 
 func pad2(int n) -> str {
     if n < 0 { return str(n) }
