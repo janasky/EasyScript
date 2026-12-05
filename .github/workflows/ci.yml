@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备 MinGW-w64
+        shell: pwsh
+        run: |
+          $cands = @('C:\msys64\mingw64\bin', 'C:\ProgramData\mingw64\bin', 'C:\mingw64\bin', 'D:\Program Files\mingw64\bin')
+          $bin = $cands | Where-Object { Test-Path (Join-Path $_ 'g++.exe') } | Select-Object -First 1
+          if (-not $bin) {
+            Write-Host '没找到预装的，用 choco 装'
+            choco install mingw --no-progress -y
+            $bin = 'C:\ProgramData\mingw64\bin'
+          }
+          if (-not (Test-Path (Join-Path $bin 'g++.exe'))) { throw "g++ 还是没装上" }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "编译器: $bin"
+
+      - name: 编译 esc
+        shell: pwsh
+        run: |
+          windres esc/esc.rc -O coff -o esc/esc.res.o
+          g++ esc/esc.cpp esc/esc.res.o -o esc/esc.exe -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wl,--stack,33554432
+          if ($LASTEXITCODE -ne 0) { throw "编译失败" }
+          ./esc/esc.exe -v
+
+      - name: 全量用例
+        shell: pwsh
+        run: |
+          ./run_all.ps1
+          if ($LASTEXITCODE -ne 0) { throw "有用例没过，看上面的输出" }
+
+      - name: 扩展单测
+        shell: pwsh
+        working-directory: vscode-esc
+        run: |
+          node test-completion.js
+          if ($LASTEXITCODE -ne 0) { throw "扩展单测没过" }
+
+      - name: 跑一个示例脚本（冒烟）
+        shell: pwsh
+        run: |
+          ./esc/esc.exe code/sort.esc 2>$null
+          if ($LASTEXITCODE -ne 0) { throw "示例脚本跑不起来" }

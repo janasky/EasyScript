@@ -1967,6 +1967,18 @@ esc\esc.exe --build test\lib.esc myapp.exe
 它会把脚本和 import 到的库内容一起嵌进生成的 cpp，再调 g++ 编译。产出的 exe 拷到任何目录都能跑，
 不需要旁边的 `lib\`。
 
+`import` 的两种写法都收（包括库再 import 的库，最多 6 层）：
+
+```esc
+import lib/time.esc as tm      # 裸写法
+import "lib/io.esc" as io      # 带引号写法
+```
+
+前置条件是两样：`esc.cpp` 和 `esc.exe` 在同一个目录（发布 zip 里已经带了）、MinGW 的 `g++` 在 PATH 里
+或装在常见位置。详细说明见 [`esc/BUILD.md`](esc/BUILD.md)。没有编译器就别用 `--build`，`esc 脚本.esc` 一样能跑。
+
+生成的 exe 静态链接（`-static -static-libgcc -static-libstdc++`），约 3.8 MB，带图标，换台没装 MinGW 的机器也能双击运行。
+
 ## 性能
 
 ```bat

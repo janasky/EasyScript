@@ -2,6 +2,44 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.22.2 — 2026-12-05
+
+### 工具链
+
+- **修 `esc --build` 打出来的 exe 找不到库**：以前只认 `import "lib/x.esc"` 这种带引号的写法，
+  用现在主流的裸写法 `import lib/time.esc as tm` 时一个库都收不进去，打出来的 exe 一跑就是
+  `cannot open lib/time.esc for import`、`built at null`。现在两种写法都收，还会递归收库再 import
+  的库：
+
+  ```
+  嵌入库: 2 个
+    - time.esc
+    - io.esc
+  ```
+
+- **`--build` 打出来的 exe 换机器不再缺 DLL**：编译参数补上
+  `-static -static-libgcc -static-libstdc++`。以前少了这三个，生成的 exe 依赖 `libstdc++-6.dll`，
+  拷到没装 MinGW 的机器上是 0xC0000135 静默退出。
+- **`--build` 打出来的 exe 带图标**：`esc.res.o` 在旁边就一起链进去。
+- **编译失败时说人话**：不再只丢一句"检查 g++ 是否可用"，改为列出两个前置条件
+  （esc.cpp 要和 esc.exe 同目录、MinGW 的 g++ 要在 PATH 里）。
+
+### 发布包
+
+- zip 里带上了 `esc.cpp` 和 `esc.res.o`。以前下载发布包的人根本用不了 `--build`——它要现场拿
+  g++ 编一遍，没有源码文件等于没有这个功能。附 `esc/BUILD.md` 说明前置条件和生成物。
+
+### 编辑器
+
+- **新增参数提示（SignatureHelp）**：打 `add(` 或 `add(1, ` 就弹完整签名（带默认值和返回类型），
+  当前参数高亮。`(` 和 `,` 触发，内层调用里的逗号不会算到外层，字符串里的括号也不干扰。
+  扩展版本 **0.8.0**。
+
+### 工程
+
+- 新增 GitHub Actions CI（`.github/workflows/ci.yml`）：每次 push 在 windows-latest 上装 MinGW、
+  编 `esc.cpp`、跑全量用例 + 扩展单测，坏了会红。
+
 ## 0.22.1 — 2026-12-05
 
 ### 语言

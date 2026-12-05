@@ -423,13 +423,69 @@ function sigsOfFile(file) {
   return sigs;
 }
 
+function paramLabel(p) {
+  let s = (p.type ? p.type + ' ' : '') + (p.byRef ? '&' : '') + p.name;
+  if (p.def) s += ' = ' + p.def;
+  return s;
+}
+
 function sigText(sig) {
-  const ps = sig.params.map(p => {
-    let s = (p.type ? p.type + ' ' : '') + (p.byRef ? '&' : '') + p.name;
-    if (p.def) s += ' = ' + p.def;
-    return s;
-  }).join(', ');
+  const ps = sig.params.map(paramLabel).join(', ');
   return 'func ' + sig.name + '(' + ps + ')' + (sig.ret ? ' -> ' + sig.ret : '');
+}
+
+// 光标所在的调用：找最外层没闭合的 '('，取出被调名字和参数序号
+// 只扫单行（esc 的调用基本都在一行里，跨行的情况退化成不弹，不会弹错）
+function enclosingCall(text) {
+  let depth = 0, i = text.length - 1, open = -1, inStr = null;
+  while (i >= 0) {
+    const c = text[i];
+    if (inStr) { if (c === inStr) inStr = null; }
+    else if (c === '"' || c === "'") inStr = c;
+    else if (c === ')') depth++;
+    else if (c === '(') {
+      if (depth === 0) { open = i; break; }
+      depth--;
+    }
+    i--;
+  }
+  if (open < 0) return null;
+
+  let j = open - 1;
+  while (j >= 0 && /\s/.test(text[j])) j--;
+  const end = j + 1;
+  while (j >= 0 && /[\w.]/.test(text[j])) j--;
+  const callee = text.slice(j + 1, end);
+  if (!/^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/.test(callee)) return null;
+
+  let d = 0, idx = 0, s2 = null;
+  for (let k = open + 1; k < text.length; k++) {
+    const c = text[k];
+    if (s2) { if (c === s2) s2 = null; continue; }
+    if (c === '"' || c === "'") s2 = c;
+    else if (c === '(' || c === '[' || c === '{') d++;
+    else if (c === ')' || c === ']' || c === '}') d--;
+    else if (c === ',' && d === 0) idx++;
+  }
+  return { callee, idx };
+}
+
+function sigCandidates(doc, callee) {
+  const name = callee.split('.').pop();
+  const out = [];
+  const local = parseFuncSigs(lineTexts(doc));
+  for (const s of (local.get(name) || [])) out.push({ sig: s, from: path.basename(doc.uri.fsPath) });
+  if (out.length) return out;
+
+  // 本文件没有：按 import 的模块找同名函数
+  for (let i = 0; i < doc.lineCount; i++) {
+    const imp = parseImportLine(doc.lineAt(i).text);
+    if (!imp) continue;
+    const file = resolveImportFile(doc, imp.raw);
+    if (!file) continue;
+    for (const s of (sigsOfFile(file).get(name) || [])) out.push({ sig: s, from: path.basename(file) });
+  }
+  return out;
 }
 
 function hoverForSig(sig, where) {
@@ -874,6 +930,42 @@ function activate(context) {
       }
     })
   );
+
+  // 参数提示：打 add( 或 add(1, 就弹签名，当前参数高亮
+  if (vscode.languages.registerSignatureHelpProvider) {
+    context.subscriptions.push(
+      vscode.languages.registerSignatureHelpProvider(sel, {
+        provideSignatureHelp(doc, pos) {
+          if (doc.languageId !== 'esc') return null;
+          const text = doc.lineAt(pos.line).text.slice(0, pos.character);
+          const call = enclosingCall(text);
+          if (!call) return null;
+          const cands = sigCandidates(doc, call.callee);
+          if (!cands.length) return null;
+          const signatures = cands.map(c => {
+            const label = sigText(c.sig);
+            let si;
+            if (vscode.SignatureInformation) {
+              si = new vscode.SignatureInformation(label, new vscode.MarkdownString(c.from + ':' + (c.sig.line + 1)));
+              si.parameters = c.sig.params.map(p => {
+                const t = paramLabel(p);
+                return vscode.ParameterInformation ? new vscode.ParameterInformation(t) : { label: t };
+              });
+            } else si = { label, parameters: c.sig.params.map(p => ({ label: paramLabel(p) })) };
+            return si;
+          });
+          let help;
+          if (vscode.SignatureHelp) {
+            help = new vscode.SignatureHelp();
+            help.signatures = signatures;
+            help.activeSignature = 0;
+            help.activeParameter = call.idx;
+          } else help = { signatures, activeSignature: 0, activeParameter: call.idx };
+          return help;
+        }
+      }, '(', ',')
+    );
+  }
 
   // 文档大纲
   context.subscriptions.push(

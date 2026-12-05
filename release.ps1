@@ -128,6 +128,10 @@ if (-not $DryRun) {
     if (Test-Path '.\CHANGELOG.md') { Copy-Item '.\CHANGELOG.md' $stage }
     if (Test-Path '.\lib') { Copy-Item '.\lib' $stage -Recurse }
     if (Test-Path '.\code') { Copy-Item '.\code' (Join-Path $stage 'examples') -Recurse }
+    # esc --build 要拿它现编 exe，没这个文件打包功能对下载用户就是废的
+    if (Test-Path '.\esc\esc.cpp') { Copy-Item '.\esc\esc.cpp' $stage }
+    if (Test-Path '.\esc\esc.res.o') { Copy-Item '.\esc\esc.res.o' $stage }
+    if (Test-Path '.\esc\BUILD.md') { Copy-Item '.\esc\BUILD.md' $stage }
     $zipArgs = @{ Path = (Join-Path $stage '*'); DestinationPath = $zipPath; Force = $true }
     Compress-Archive @zipArgs
     Remove-Item $stage -Recurse -Force
@@ -193,7 +197,7 @@ if (-not $bodyText) {
     }
 }
 if (-not $bodyText) { $bodyText = "EasyScript $ver" }
-$head = "对应解释器 ``esc.exe`` $ver。下载下方 Assets 里的 ``$zipName``（含 esc.exe + lib/ + 示例 + README + CHANGELOG）。`n`n"
+$head = "对应解释器 ``esc.exe`` $ver。下载下方 Assets 里的 ``$zipName``（含 esc.exe + esc.cpp + lib/ + 示例 + README + CHANGELOG）。`n`n"
 if ($bodyText -notmatch '下载下方 Assets') { $bodyText = $head + $bodyText }
 
 $rel = $null

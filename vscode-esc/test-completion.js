@@ -15,6 +15,9 @@ const stub = {
   CompletionItem: class { constructor(n, k) { this.label = n; this.kind = k; } },
   MarkdownString: class { constructor(s) { this.value = s; } appendMarkdown(v) { this.value += v; } appendCodeblock(v, l) { this.value += '```' + (l || '') + '\n' + v + '\n```'; } },
   Hover: class { constructor(c) { this.contents = c; } },
+  ParameterInformation: class { constructor(l) { this.label = l; } },
+  SignatureInformation: class { constructor(l, d) { this.label = l; this.documentation = d; this.parameters = []; } },
+  SignatureHelp: class { constructor() { this.signatures = []; this.activeSignature = 0; this.activeParameter = 0; } },
   Location: class { constructor(u, p) { this.uri = u; this.range = p; } },
   Diagnostic: class { constructor(r, m) { this.range = r; this.message = m; } },
   DocumentSymbol: class { constructor(n, d, k) { this.name = n; } },
@@ -24,6 +27,7 @@ const stub = {
     registerDocumentFormattingEditProvider: (sel, prov) => { captured.format = prov; return { dispose() { } }; },
     registerDefinitionProvider: () => ({ dispose() { } }),
     registerHoverProvider: (sel, prov) => { captured.hover = prov; return { dispose() { } }; },
+    registerSignatureHelpProvider: (sel, prov, ...ch) => { captured.sig = prov; captured.sigChars = ch; return { dispose() { } }; },
     registerDocumentSymbolProvider: () => ({ dispose() { } })
   },
   workspace: {
@@ -417,8 +421,43 @@ function hoverAt(lines, line, ch) {
   ok(/内建函数/.test(hb), '内建 hover');
 }
 
-// ---------------- 9. 打字实时诊断（真的起 esc --check 进程） ----------------
-console.log('[9] 实时诊断');
+// ---------------- 9. 参数提示（SignatureHelp） ----------------
+console.log('[9] 参数提示');
+{
+  ok(!!captured.sig, 'signature help provider 注册上了');
+  ok(Array.isArray(captured.sigChars) && captured.sigChars.indexOf(',') >= 0, '触发字符含 ,');
+
+  const lines = [
+    'func add(int a, int b = 2) -> int {',
+    '    return a + b',
+    '}',
+    'add(1, '
+  ];
+  const sigAt = (ls, line, ch) => captured.sig.provideSignatureHelp(makeDoc(ls), { line, character: ch });
+
+  const h1 = sigAt(lines, 3, 7);
+  ok(!!h1 && h1.signatures.length > 0, '打出 add(1, 弹出签名');
+  const label = h1 ? h1.signatures[0].label : '';
+  ok(/func add\(int a, int b = 2\) -> int/.test(label), '签名内容完整: ' + label);
+  ok(h1 && h1.activeParameter === 1, '高亮第 2 个参数: ' + (h1 ? h1.activeParameter : '?'));
+
+  const h0 = sigAt(lines, 3, 4);
+  ok(h0 && h0.activeParameter === 0, '刚打括号时高亮第 1 个参数');
+
+  const nest = ['func add(int a, int b) -> int {', '    return a', '}', 'add(add(1, 2), '];
+  const hn = sigAt(nest, 3, 15);
+  ok(hn && hn.activeParameter === 1, '内层逗号不算外层参数: ' + (hn ? hn.activeParameter : '?'));
+
+  const str = ['func f(int a, str b) {', '}', 'f("(", '];
+  const hs = sigAt(str, 2, 7);
+  ok(hs && hs.activeParameter === 1, '字符串里的括号/逗号不算: ' + (hs ? hs.activeParameter : '?'));
+
+  ok(!sigAt(['nope(1, '], 0, 8), '没有这个函数就不弹');
+  ok(!sigAt(['print("a")'], 0, 10), '括号已闭合不弹');
+}
+
+// ---------------- 10. 实时诊断（真的起 esc --check 进程） ----------------
+console.log('[10] 实时诊断');
 function finish() {
   console.log(`\n通过 ${pass}，失败 ${fail}`);
   process.exit(fail ? 1 : 0);

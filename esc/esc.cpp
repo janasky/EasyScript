@@ -15236,11 +15236,26 @@ static void collectLibImports(const std::string &filePath,
         }
         size_t q = pos + 6;
         while (q < src.size() && (src[q] == ' ' || src[q] == '\t')) q++;
-        if (q >= src.size() || src[q] != '"') { pos += 6; continue; }
-        size_t e = src.find('"', q + 1);
-        if (e == std::string::npos) break;
-        std::string rel = src.substr(q + 1, e - q - 1);
-        pos = e + 1;
+        std::string rel;
+        if (q < src.size() && src[q] == '"')
+        {
+            size_t e = src.find('"', q + 1);
+            if (e == std::string::npos) break;
+            rel = src.substr(q + 1, e - q - 1);
+            pos = e + 1;
+        }
+        else
+        {
+            // 裸写法也要收：import lib/time.esc as tm / import io.esc
+            // 以前只认 import "x.esc"，用裸写法的脚本打出来的 exe 里一个库都没有，
+            // 运行时满屏 cannot open lib/xxx.esc
+            size_t e = q;
+            while (e < src.size() && !isspace((unsigned char)src[e]) && src[e] != ';' && src[e] != ',' && src[e] != '#')
+                e++;
+            rel = src.substr(q, e - q);
+            pos = (e > q) ? e : q + 1;
+        }
+        if (rel.empty()) continue;
 
         if (rel.size() < 4 || rel.compare(rel.size() - 4, 4, ".esc") != 0) continue;
         std::vector<std::string> cands;
@@ -15290,6 +15305,7 @@ static int buildExe(int argc, char **argv)
     if (escCpp.empty())
     {
         printf("找不到 esc.cpp（要跟 esc.exe 放在同一个目录里）\n");
+        printf("  GitHub 发布包 zip 里已经带了 esc.cpp，把它放到 esc.exe 旁边即可\n");
         return 1;
     }
 #ifdef _WIN32
@@ -15376,8 +15392,19 @@ static int buildExe(int argc, char **argv)
     for (size_t i = 0; i < outCmd.size(); i++) if (outCmd[i] == '/') outCmd[i] = '\\';
     for (size_t i = 0; i < genCmd.size(); i++) if (genCmd[i] == '/') genCmd[i] = '\\';
 
+    // 图标资源：exe 旁边有 esc.res.o 就一起链进去，没有就算了
+    std::string resObj = exeDirPath() + "esc.res.o";
+    std::string resArg;
+    if (pathExists(resObj))
+    {
+        std::string r = resObj;
+        for (size_t i = 0; i < r.size(); i++) if (r[i] == '/') r[i] = '\\';
+        resArg = " \"" + r + "\"";
+    }
+
     // 注意 cmd 的怪癖：/c 后整条命令的首尾要再包一层引号，否则路径里的空格会把它拆开
-    std::string cmd = "\"\"" + gxxCmd + "\" -std=c++17 -O2 -Wl,--stack,33554432 -o \"" + outCmd + "\" \"" + genCmd + "\"\"";
+    // 三个 -static* 不能省，少了打出来的 exe 换台机器就缺 libstdc++-6.dll
+    std::string cmd = "\"\"" + gxxCmd + "\" -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wl,--stack,33554432 -o \"" + outCmd + "\" \"" + genCmd + "\"" + resArg + "\"";
     printf("编译中: %s\n", cmd.c_str());
     // system() 走的是 ANSI 代码页，中文路径要先转一次，否则 g++ 找不到文件
     int rc = std::system(ioPath(cmd).c_str());
@@ -15385,7 +15412,11 @@ static int buildExe(int argc, char **argv)
 
     if (rc != 0)
     {
-        printf("编译失败（返回码 %d），检查 g++ 是否可用\n", rc);
+        printf("编译失败（返回码 %d）\n", rc);
+        printf("  --build 是现编 exe，需要两样东西：\n");
+        printf("    1) esc.cpp 和 esc.exe 放同一个目录（发布 zip 里已经带了）\n");
+        printf("    2) MinGW-w64 的 g++ 在 PATH 里（或装在 D:/Program Files/mingw64）\n");
+        printf("  不想装编译器就别用 --build，直接 esc 脚本.esc 跑\n");
         return 1;
     }
     printf("已生成: %s\n", outExe.c_str());
@@ -15637,7 +15668,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.1";
+static const char *ESC_VERSION = "0.22.2";
 
 static void printUsage()
 {
