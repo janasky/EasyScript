@@ -2,6 +2,24 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.22.4 — 2026-12-05
+
+### 工具链
+
+- **错误消息可选中文：`esc --errorlang ZH-CN`**（默认 `EN-US`）。242 条错误文案全部有中文模板，
+  调用栈、`cannot open file`、`thrown`、`--check` 汇总行都跟着切；`line 1:2: error: ` 这个前缀
+  故意保留英文，编辑器的诊断解析靠它。
+
+  ```
+  $ cat demo.esc             # 就一行：func f( {
+  $ esc --check demo.esc                $ esc --check demo.esc --errorlang ZH-CN
+  line 1:8: error: need a param name    line 1:8: error: 这里要一个参数名
+  line 2:1: error: missing }            line 2:1: error: 少了 }
+  syntax FAIL: demo.esc (2 issue(s))    语法错误: demo.esc（2 处）
+  ```
+
+- **VS Code 扩展 0.9.0**：新增设置 `esc.errorLang`（`EN-US` / `ZH-CN` / `auto`，`auto` 跟随
+  编辑器显示语言），实时诊断自动带 `--errorlang`，Problems 面板和 ErrorLens 行尾提示同步切语言。
 ## 0.22.3 — 2026-12-05
 
 ### 语言

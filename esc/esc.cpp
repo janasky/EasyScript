@@ -195,6 +195,14 @@ bool g_suppressErr = false;   // try 出错后重扫块尾：静默吃语法，�
 bool g_trace = false;         // --trace：每条语句执行前打印位置
 int g_errorCount = 0;         // 本次运行累计报错条数，决定进程退出码
 
+// 错误消息语言：0 = EN-US（默认），1 = ZH-CN，由 --errorlang 设置
+int g_errorLang = 0;
+
+// 零散输出（调用栈、打不开文件之类）用这个：一次性二选一
+static const char *trMsg(const char *en, const char *zh)
+{
+    return (g_errorLang == 1) ? zh : en;
+}
 // ---------- 调用栈（报错时打印「在哪几个函数里」）----------
 struct CallFrameInfo {
     std::string func;
@@ -210,14 +218,18 @@ std::string stackText()
     int n = (int)g_callStack.size();
     const int keep = 12;            // 最多显示 12 层：最内 8 层 + 最外 4 层
     auto one = [&](int i) {
-        s += "    in " + g_callStack[i].func + "() (called at line " +
-             std::to_string(g_callStack[i].line) + ")\n";
+        if (g_errorLang == 1)
+            s += "    在 " + g_callStack[i].func + "() 里（第 " +
+                 std::to_string(g_callStack[i].line) + " 行调用）\n";
+        else
+            s += "    in " + g_callStack[i].func + "() (called at line " +
+                 std::to_string(g_callStack[i].line) + ")\n";
     };
     if (n > keep)
     {
         int inner = 8, outer = keep - inner;
         for (int i = n - 1; i >= n - inner; i--) one(i);
-        s += "    ... " + std::to_string(n - keep) + " more frames (older calls) ...\n";
+        s += trMsg("    ... ", "    ... 中间省略 " ) + std::to_string(n - keep) + trMsg(" more frames (older calls) ...\n", " 层更早的调用 ...\n");
         for (int i = outer - 1; i >= 0; i--) one(i);
         return s;
     }
@@ -232,14 +244,279 @@ Lexer *g_curLex = nullptr;
 void printErrLineCtx(const char *msg);
 bool fixupErrToIdent(const char *msg);
 
+// ---------- 错误消息本地化（--errorlang EN-US|ZH-CN）----------
+// 错误消息统一走 perr()，格式串是编译期字面量，所以拿格式串当 key 查表最省事：
+// 命中就换成中文模板，再用同一组参数 vsnprintf 一次。没命中的保持英文。
+// 前缀 "line 1:2: error: " 永远保持英文——扩展的 Problems / ErrorLens 靠它定位。
+
+struct ErrMsgPair { const char *en; const char *zh; };
+static const ErrMsgPair g_errMsgTable[] = {
+    {"-> func(...) missing )\n", "-> func(...) 少了 )\n"},
+    {".%s needs an array, but got %s\n", ".%s 需要数组，但拿到的是 %s\n"},
+    {".%s takes no arguments\n", ".%s 不接受参数\n"},
+    {"'elif' / 'else' without matching 'if'\n", "'elif' / 'else' 没有对应的 'if'\n"},
+    {"*%s: not a pointer\n", "*%s：不是指针\n"},
+    {"& needs a variable\n", "& 后面要跟一个变量\n"},
+    {"&%s: only container elements can be pointed to (&%s[0] / &%s[\"k\"])\n", "&%s：只有容器元素能取地址（&%s[0] / &%s[\"k\"]）\n"},
+    {"&%s: undefined var\n", "&%s：未定义的变量\n"},
+    {"%s cannot extend itself\n", "%s 不能继承自己\n"},
+    {"%s declared as -> func with %d param(s) but returned a func taking %d\n", "%s 声明为 -> func（%d 个参数），但返回的函数接收 %d 个\n"},
+    {"%s declared as -> func(...) but returned a non-func value\n", "%s 声明为 -> func(...)，但返回的不是函数\n"},
+    {"%s declared as -> func(%d+ param(s)) but returned a func taking %d\n", "%s 声明为 -> func（至少 %d 个参数），但返回的函数接收 %d 个\n"},
+    {"%s does not take named arguments\n", "%s 不支持命名实参\n"},
+    {"%s expects a %s value\n", "%s 要求 %s 类型的值\n"},
+    {"%s has no base class\n", "%s 没有父类\n"},
+    {"%s has no getter %s\n", "%s 没有 getter %s\n"},
+    {"%s has no method %s\n", "%s 没有方法 %s\n"},
+    {"%s has no param named %s\n", "%s 没有名为 %s 的参数\n"},
+    {"%s has no static method %s\n", "%s 没有静态方法 %s\n"},
+    {"%s has only %d fields, got %d\n", "%s 只有 %d 个字段，却给了 %d 个\n"},
+    {"%s is %s, not %s\n", "%s 是 %s，不是 %s\n"},
+    {"%s is abstract, cannot instantiate\n", "%s 是抽象类，不能实例化\n"},
+    {"%s is const\n", "%s 是常量，不能改\n"},
+    {"%s is not an array or string\n", "%s 不是数组也不是字符串\n"},
+    {"%s is not indexable\n", "%s 不能用下标访问\n"},
+    {"%s must implement abstract method(s): %s\n", "%s 必须实现抽象方法：%s\n"},
+    {"%s needs (path, text)\n", "%s 需要 (path, text)\n"},
+    {"%s needs (string)\n", "%s 需要 (string)\n"},
+    {"%s needs (text, pattern)\n", "%s 需要 (text, pattern)\n"},
+    {"%s outside loop\n", "%s 不在循环里\n"},
+    {"%s should return a %s\n", "%s 应该返回 %s\n"},
+    {"%s takes %d argument(s), but %d positional given\n", "%s 接收 %d 个参数，但给了 %d 个位置实参\n"},
+    {"%s takes %d type argument(s), but %d given\n", "%s 接收 %d 个类型实参，但给了 %d 个\n"},
+    {"%s: cannot infer %s (no argument mentions it), pass it explicitly\n", "%s：推断不出 %s（参数里没提到它），请显式指定\n"},
+    {"%s: cannot write index %s\n", "%s：写不进下标 %s\n"},
+    {"%s: chained write needs the read form of operator[] to return ptr\n", "%s：链式赋值要求 operator[] 的读取形式返回 ptr\n"},
+    {"%s: multi-arg subscript can only be the last level\n", "%s：多参数下标只能放在最后一层\n"},
+    {"%s: multi-arg subscript has no operator[] write form\n", "%s：多参数下标没有 operator[] 的写入形式\n"},
+    {"%s: no element for index %s\n", "%s：下标 %s 没有对应的元素\n"},
+    {"%s: operator[] has no write form, add func [](idx, value)\n", "%s：operator[] 没有写入形式，补一个 func [](idx, value)\n"},
+    {"%s: param %s given twice\n", "%s：参数 %s 给了两次\n"},
+    {"%s: path is empty\n", "%s：路径是空的\n"},
+    {"%s: path must be a string, got %s (check the argument order)\n", "%s：路径必须是字符串，拿到的是 %s（检查一下参数顺序）\n"},
+    {"%s.%s is not a field\n", "%s.%s 不是字段\n"},
+    {"%s.%s is private\n", "%s.%s 是私有的\n"},
+    {"%s.%s: cannot infer %s (no argument mentions it)\n", "%s.%s：推断不出 %s（参数里没提到它）\n"},
+    {"a generator cannot be restarted, call the func again\n", "生成器不能重启，再调用一次函数\n"},
+    {"alias %s points to itself\n", "别名 %s 指向自己\n"},
+    {"alias loop: %s -> %s\n", "别名成环：%s -> %s\n"},
+    {"argument %d of %s must be a variable (declared as type &name)\n", "%s 的第 %d 个参数必须是变量（形参写成 类型 &name）\n"},
+    {"argument %d of %s.%s must be a variable (declared as type &name)\n", "%s.%s 的第 %d 个参数必须是变量（形参写成 类型 &name）\n"},
+    {"arrow params missing )\n", "箭头函数参数少了 )\n"},
+    {"assert failed: %s\n", "assert 失败：%s\n"},
+    {"bad destructuring pattern\n", "解构写法不对\n"},
+    {"bad regex '%s': %s\n", "正则写错了 '%s'：%s\n"},
+    {"bad type in -> func(...)\n", "-> func(...) 里的类型不对\n"},
+    {"call too deep (%s)\n", "调用层数太深（%s）\n"},
+    {"cannot assign to a slice\n", "切片不能赋值\n"},
+    {"cannot convert array to chr\n", "数组转不成 chr\n"},
+    {"cannot create generator fiber\n", "创建生成器协程失败\n"},
+    {"cannot open %s for import\n", "打不开 %s，import 失败\n"},
+    {"cannot open dir %s\n", "打不开目录 %s\n"},
+    {"cannot open file %s\n", "打不开文件 %s\n"},
+    {"cannot read %s\n", "读不了 %s\n"},
+    {"cannot switch this thread to a fiber, generator unavailable\n", "无法把当前线程切到协程，生成器不可用\n"},
+    {"cannot write %s: '%c' is not allowed in Windows file names (use '-' or '_')\n", "写不了 %s：Windows 文件名里不能有 '%c'（换成 '-' 或 '_'）\n"},
+    {"cannot write %s\n", "写不了 %s\n"},
+    {"catch missing )\n", "catch 少了 )\n"},
+    {"char literal must contain exactly one character\n", "字符字面量只能有一个字符\n"},
+    {"dangling pointer %s\n", "指针 %s 已经悬空\n"},
+    {"declaration has %d names but %d values\n", "声明里有 %d 个名字，但给了 %d 个值\n"},
+    {"declaration needs %d values, got %d\n", "声明需要 %d 个值，却给了 %d 个\n"},
+    {"defer only works inside a func\n", "defer 只能写在函数里\n"},
+    {"deref needs a pointer\n", "解引用要一个指针\n"},
+    {"destructuring needs %d values, got %d\n", "解构需要 %d 个值，却给了 %d 个\n"},
+    {"destructuring needs an array, got %s\n", "解构要一个数组，拿到的是 %s\n"},
+    {"destructuring pattern missing ]\n", "解构写法少了 ]\n"},
+    {"dict key must be a string, name or number\n", "字典的键只能是字符串、名字或数字\n"},
+    {"divide by zero\n", "除以零\n"},
+    {"expected an indented block after ':'\n", "':' 后面应该是一个缩进块\n"},
+    {"exponent too large\n", "指数太大\n"},
+    {"find needs (string, sub)\n", "find 需要 (string, sub)\n"},
+    {"foreach needs an array, dict or a string\n", "foreach 需要数组、字典或字符串\n"},
+    {"func params missing )\n", "函数参数少了 )\n"},
+    {"gen has no method %s (only next() and done())\n", "生成器没有方法 %s（只有 next() 和 done()）\n"},
+    {"import needs (path)\n", "import 需要 (path)\n"},
+    {"import too deep (%s)\n", "import 层数太深（%s）\n"},
+    {"index %lld out of range (size %d)\n", "下标 %lld 越界（长度 %d）\n"},
+    {"input accept at most one prompt string\n", "input 最多接受一个提示字符串\n"},
+    {"input need ()\n", "input 需要 ()\n"},
+    {"integer too large (%d bits, limit %d)\n", "整数太大（%d 位，上限 %d）\n"},
+    {"integer too large (%lld bits, limit %d)\n", "整数太大（%lld 位，上限 %d）\n"},
+    {"join needs (array, sep)\n", "join 需要 (array, sep)\n"},
+    {"lambda params missing )\n", "lambda 参数少了 )\n"},
+    {"len needs (x)\n", "len 需要 (x)\n"},
+    {"method params missing )\n", "方法参数少了 )\n"},
+    {"missing ) in ?. call\n", "?. 调用少了 )\n"},
+    {"missing ) in .%s(...)\n", ".%s(...) 少了 )\n"},
+    {"missing ) in %s.%s(...)\n", "%s.%s(...) 少了 )\n"},
+    {"missing ) in %s(...)\n", "%s(...) 少了 )\n"},
+    {"missing ) in call %s(...)\n", "调用 %s(...) 时少了 )\n"},
+    {"missing ) in call\n", "调用少了 )\n"},
+    {"missing ) in function value call\n", "函数值调用少了 )\n"},
+    {"missing ) in super.%s(...)\n", "super.%s(...) 少了 )\n"},
+    {"missing ] after &\n", "& 后面少了 ]\n"},
+    {"missing ] after slice\n", "切片后面少了 ]\n"},
+    {"missing ]\n", "少了 ]\n"},
+    {"missing } in dict literal\n", "字典字面量少了 }\n"},
+    {"missing }\n", "少了 }\n"},
+    {"modulo by zero\n", "对零取模\n"},
+    {"multi-arg subscript needs operator[]\n", "多参数下标需要 operator[]\n"},
+    {"multi-assign has %d names but %d values\n", "多重赋值有 %d 个名字，但给了 %d 个值\n"},
+    {"multi-assign needs %d values, got %d\n", "多重赋值需要 %d 个值，却给了 %d 个\n"},
+    {"need ',' or ';' after for condition\n", "for 条件后面要 ',' 或 ';'\n"},
+    {"need ',' or ';' after for init\n", "for 初始化后面要 ',' 或 ';'\n"},
+    {"need ':' / '{' / 缩进块 after do\n", "do 后面要 ':' / '{' / 缩进块\n"},
+    {"need ':' after case\n", "case 后面要 ':'\n"},
+    {"need ':' after default\n", "default 后面要 ':'\n"},
+    {"need ':' after dict key\n", "字典的键后面要 ':'\n"},
+    {"need ':' after match pattern\n", "match 模式后面要 ':'\n"},
+    {"need ':' in ?: expression\n", "?: 表达式里少了 ':'\n"},
+    {"need ':' or '{' after elif condition\n", "elif 条件后面要 ':' 或 '{'\n"},
+    {"need ':' or '{' after else\n", "else 后面要 ':' 或 '{'\n"},
+    {"need ':' or '{' after for header\n", "for 头部后面要 ':' 或 '{'\n"},
+    {"need ':' or '{' after foreach ... in ...\n", "foreach ... in ... 后面要 ':' 或 '{'\n"},
+    {"need ':' or '{' after if condition\n", "if 条件后面要 ':' 或 '{'\n"},
+    {"need ':' or '{' after loop else\n", "循环的 else 后面要 ':' 或 '{'\n"},
+    {"need ':' or '{' after while condition\n", "while 条件后面要 ':' 或 '{'\n"},
+    {"need '(' after %s %s\n", "%s %s 后面要 '('\n"},
+    {"need '(' after func name\n", "函数名后面要 '('\n"},
+    {"need '(' after method name\n", "方法名后面要 '('\n"},
+    {"need '(' after operator %s\n", "operator %s 后面要 '('\n"},
+    {"need ')' after '(' in operator\n", "operator 里的 '(' 后面要 ')'\n"},
+    {"need ')' to make operator()\n", "要补上 ')' 才能组成 operator()\n"},
+    {"need ']' after '[' in operator\n", "operator 里的 '[' 后面要 ']'\n"},
+    {"need ']' to make operator[]\n", "要补上 ']' 才能组成 operator[]\n"},
+    {"need '{' after %s %s\n", "%s %s 后面要 '{'\n"},
+    {"need '{' after catch\n", "catch 后面要 '{'\n"},
+    {"need '{' after defer\n", "defer 后面要 '{'\n"},
+    {"need '{' after enum %s\n", "enum %s 后面要 '{'\n"},
+    {"need '{' after finally\n", "finally 后面要 '{'\n"},
+    {"need '{' after match expression\n", "match 表达式后面要 '{'\n"},
+    {"need '{' after namespace name\n", "namespace 名字后面要 '{'\n"},
+    {"need '{' after switch expression\n", "switch 表达式后面要 '{'\n"},
+    {"need '{' after try\n", "try 后面要 '{'\n"},
+    {"need '{' for func body\n", "函数体少了 '{'\n"},
+    {"need '{' for lambda body\n", "lambda 体少了 '{'\n"},
+    {"need '{' for method body\n", "方法体少了 '{'\n"},
+    {"need '{' for operator body\n", "operator 体少了 '{'\n"},
+    {"need '=' after for var\n", "for 的变量后面要 '='\n"},
+    {"need 'catch' or 'finally' after try block\n", "try 块后面要有 'catch' 或 'finally'\n"},
+    {"need 'in' after foreach var\n", "foreach 的变量后面要 'in'\n"},
+    {"need 'while cond' after do block\n", "do 块后面要有 'while 条件'\n"},
+    {"need ( after .%s\n", ".%s 后面要 (\n"},
+    {"need ( after super.%s\n", "super.%s 后面要 (\n"},
+    {"need = after %s %s\n", "%s %s 后面要 =\n"},
+    {"need = after const name\n", "const 名字后面要 =\n"},
+    {"need = after destructuring pattern\n", "解构写法后面要 =\n"},
+    {"need => in arrow func\n", "箭头函数里少了 =>\n"},
+    {"need a %s name\n", "这里要一个 %s 名字\n"},
+    {"need a base class name after ':'\n", "':' 后面要一个父类名\n"},
+    {"need a class name after 'is'\n", "'is' 后面要一个类名\n"},
+    {"need a field name after '.' in &\n", "& 里的 '.' 后面要一个字段名\n"},
+    {"need a field name after '.'\n", "'.' 后面要一个字段名\n"},
+    {"need a field name in %s %s\n", "%s %s 里要一个字段名\n"},
+    {"need a field or method name after '?.'\n", "'?.' 后面要一个字段或方法名\n"},
+    {"need a file path after import\n", "import 后面要一个文件路径\n"},
+    {"need a func name after func\n", "func 后面要一个函数名\n"},
+    {"need a member name in enum %s\n", "enum %s 里要一个成员名\n"},
+    {"need a method name after '.'\n", "'.' 后面要一个方法名\n"},
+    {"need a method name after func (token type %d)\n", "func 后面要一个方法名（记号类型 %d）\n"},
+    {"need a method name after super.\n", "super. 后面要一个方法名\n"},
+    {"need a name after const\n", "const 后面要一个名字\n"},
+    {"need a namespace name after 'as'\n", "'as' 后面要一个命名空间名\n"},
+    {"need a namespace name after namespace\n", "namespace 后面要一个命名空间名\n"},
+    {"need a param name before =>\n", "=> 前面要一个参数名\n"},
+    {"need a param name in arrow func\n", "箭头函数里要一个参数名\n"},
+    {"need a param name in lambda\n", "lambda 里要一个参数名\n"},
+    {"need a param name in method %s\n", "方法 %s 里要一个参数名\n"},
+    {"need a param name in operator %s\n", "operator %s 里要一个参数名\n"},
+    {"need a param name\n", "这里要一个参数名\n"},
+    {"need a type after -> in lambda\n", "lambda 里 -> 后面要一个类型\n"},
+    {"need a type after ->\n", "-> 后面要一个类型\n"},
+    {"need a type after '->' in -> func(...)\n", "-> func(...) 里 '->' 后面要一个类型\n"},
+    {"need a var name after ','\n", "',' 后面要一个变量名\n"},
+    {"need a var name after for\n", "for 后面要一个变量名\n"},
+    {"need a var name after foreach\n", "foreach 后面要一个变量名\n"},
+    {"need a variable after '%s'\n", "'%s' 后面要一个变量\n"},
+    {"need a variable after '++' / '--'\n", "'++' / '--' 后面要一个变量\n"},
+    {"need an enum name\n", "这里要一个 enum 名字\n"},
+    {"need an operator symbol after operator\n", "operator 后面要一个运算符符号\n"},
+    {"need var name after ','\n", "',' 后面要一个变量名\n"},
+    {"need var name after type keyword\n", "类型关键字后面要一个变量名\n"},
+    {"no operator %s matches these operands\n", "没有匹配这些操作数的 operator %s\n"},
+    {"no operator() matches this call\n", "没有匹配这次调用的 operator()\n"},
+    {"no such func %s\n", "没有这个函数 %s\n"},
+    {"null only supports == / !=\n", "null 只支持 == / !=\n"},
+    {"null pointer dereference\n", "空指针解引用\n"},
+    {"objects only support == / != / < / > / <= / >=\n", "对象只支持 == / != / < / > / <= / >=\n"},
+    {"operator params missing )\n", "operator 参数少了 )\n"},
+    {"panic: %s\n", "panic：%s\n"},
+    {"pointer only supports == / !=\n", "指针只支持 == / !=\n"},
+    {"positional argument cannot follow a named one (in .%s(...))\n", "位置实参不能跟在命名实参后面（在 .%s(...) 里）\n"},
+    {"positional argument cannot follow a named one (in %s(...))\n", "位置实参不能跟在命名实参后面（在 %s(...) 里）\n"},
+    {"positional argument cannot follow a named one (in static call)\n", "位置实参不能跟在命名实参后面（静态调用里）\n"},
+    {"positional argument cannot follow a named one in %s(...)\n", "位置实参不能跟在命名实参后面：%s(...)\n"},
+    {"print missing )\n", "print 少了 )\n"},
+    {"print need ()\n", "print 需要 ()\n"},
+    {"range step cannot be 0\n", "区间步长不能是 0\n"},
+    {"range step must not be 0\n", "区间步长不能是 0\n"},
+    {"range too large (%lld)\n", "区间太大（%lld）\n"},
+    {"readText needs (path)\n", "readText 需要 (path)\n"},
+    {"replace needs (string, from, to)\n", "replace 需要 (string, from, to)\n"},
+    {"return outside func\n", "return 写在了函数外面\n"},
+    {"shift count %lld is negative\n", "位移位数 %lld 是负数\n"},
+    {"shift count too large\n", "位移位数太大\n"},
+    {"split needs (string, sep)\n", "split 需要 (string, sep)\n"},
+    {"split sep cannot be empty\n", "split 的分隔符不能是空字符串\n"},
+    {"sqrt needs a non-negative number\n", "sqrt 要一个非负数\n"},
+    {"string too long\n", "字符串太长\n"},
+    {"substr needs (string, start [, count])\n", "substr 需要 (string, start [, count])\n"},
+    {"switch missing )\n", "switch 少了 )\n"},
+    {"this function is declared -> void; return without a value\n", "这个函数声明为 -> void，return 后面不能带值\n"},
+    {"trim needs (string)\n", "trim 需要 (string)\n"},
+    {"uncaught error in generator %s: %s\n", "生成器 %s 里未捕获的错误：%s\n"},
+    {"unclosed ' literal\n", "' 字面量没闭合\n"},
+    {"unclosed /* block comment\n", "/* 块注释没闭合\n"},
+    {"unclosed ${ in string\n", "字符串里的 ${ 没闭合\n"},
+    {"unclosed string\n", "字符串没闭合\n"},
+    {"undefined var %s\n", "未定义的变量 %s\n"},
+    {"unexpected token\n", "不该出现的记号\n"},
+    {"unknown base class %s\n", "不认识的父类 %s\n"},
+    {"unknown dict method .%s\n", "字典没有方法 .%s\n"},
+    {"unknown method .%s\n", "没有方法 .%s\n"},
+    {"unknown string method .%s\n", "字符串没有方法 .%s\n"},
+    {"value is not an array, dict or string\n", "值不是数组、字典或字符串\n"},
+    {"yield can only be used inside a function\n", "yield 只能写在函数里\n"},
+    {"%s: %s\n", "%s：%s\n"},
+    {"%s.%s: %s\n", "%s.%s：%s\n"},
+    {".%s %s\n", ".%s %s\n"},
+    {"expected: using 别名 replace 目标\n", "需要：using 别名 替换 目标\n"},
+    {nullptr, nullptr}
+};
+
+// 按格式串查中文模板；没有就返回 nullptr（保持英文）
+static const char *errMsgZh(const char *fmt)
+{
+    for (int i = 0; g_errMsgTable[i].en != nullptr; i++)
+        if (std::strcmp(g_errMsgTable[i].en, fmt) == 0) return g_errMsgTable[i].zh;
+    return nullptr;
+}
+
 // 报错统一入口：自动带上行号
 void perr(const char *fmt, ...)
 {
     if (g_suppressErr) return;   // 重扫块尾：只吃语法，不再重复报
     char buf[1024];
+    const char *fmtUse = fmt;
+    if (g_errorLang == 1)
+    {
+        const char *z = errMsgZh(fmt);
+        if (z) fmtUse = z;
+    }
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
+    vsnprintf(buf, sizeof(buf), fmtUse, ap);
     va_end(ap);
 
     if (g_throwErrors && g_tryDepth > 0)
@@ -7941,7 +8218,7 @@ Variant Parser::sliceValue(const Variant &c, Variant st, bool hasSt, Variant en,
         if (e < s) e = s;
         return Variant(utf8Substr(s0, s, e - s));
     }
-    err = "slice needs an array or a string";
+    err = trMsg("slice needs an array or a string", "切片只支持数组和字符串");
     return Variant(0LL);
 }
 
@@ -12560,7 +12837,7 @@ static void dbgRepl(int ln)
         {
             if (g_callStack.empty()) printf("  (在顶层)\n");
             for (int i = (int)g_callStack.size() - 1; i >= 0; i--)
-                printf("  in %s() (called at line %d)\n",
+                printf(trMsg("  in %s() (called at line %d)\n", "  在 %s() 里（第 %d 行调用）\n"),
                        g_callStack[i].func.c_str(), g_callStack[i].line);
             continue;
         }
@@ -12995,7 +13272,7 @@ void Parser::parseStmt()
             ex.line = g_errLine;
             throw ex;
         }
-        printf("line %d: error: thrown: %s\n", g_errLine, msg.c_str());
+        printf(trMsg("line %d: error: thrown: %s\n", "line %d: error: 抛出异常：%s\n"), g_errLine, msg.c_str());
         printf("%s", stackText().c_str());
         g_errorCount++;
         throw EscFatal{2};
@@ -15642,7 +15919,7 @@ static int doLint(const std::string &path)
     bool canRead = loadSourceFile(path, raw);
     if (!canRead)
     {
-        printf("error: cannot open file %s\n", path.c_str());
+        printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), path.c_str());
         return 1;
     }
 
@@ -15706,7 +15983,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.3";
+static const char *ESC_VERSION = "0.22.4";
 
 static void printUsage()
 {
@@ -15723,6 +16000,7 @@ static void printUsage()
     printf("  esc --trace <脚本.esc>             每条语句执行前打印它的行列位置\n");
     printf("  esc --debug <脚本.esc> [--break 行] 断点调试：--break 12,20 预置断点，进去后 h 看命令\n");
     printf("  esc --time <脚本.esc>              跑完打印总耗时（毫秒）\n");
+    printf("  esc --errorlang ZH-CN <脚本.esc>   错误消息用中文（默认 EN-US；编辑器里由 esc.errorLang 控制）\n");
     printf("  esc -v | --version                 显示版本\n");
     printf("  esc -h | --help                    显示本帮助\n\n");
     printf("退出码: 0 正常 · 1 有错误被收集 · 2 参数/文件错误（--stop-on-error 时的首错）· n 脚本 exit(n)\n");
@@ -15863,6 +16141,25 @@ static int escMain(int argc, char **argv)
             }
             continue;
         }
+        if (a == "--errorlang")
+        {
+            std::string v = (i + 1 < argc) ? argv[++i] : "";
+            std::string u;
+            for (size_t k = 0; k < v.size(); k++) u += (char)tolower((unsigned char)v[k]);
+            if (u == "zh-cn" || u == "zh" || u == "cn" || u == "chinese") g_errorLang = 1;
+            else if (u == "en-us" || u == "en" || u == "english" || u.empty()) g_errorLang = 0;
+            else { printf("--errorlang 只认 ZH-CN / EN-US，收到：%s\n", v.c_str()); return 2; }
+            continue;
+        }
+        if (a.rfind("--errorlang=", 0) == 0)
+        {
+            std::string v = a.substr(12), u;
+            for (size_t k = 0; k < v.size(); k++) u += (char)tolower((unsigned char)v[k]);
+            if (u == "zh-cn" || u == "zh" || u == "cn" || u == "chinese") g_errorLang = 1;
+            else if (u == "en-us" || u == "en" || u == "english") g_errorLang = 0;
+            else { printf("--errorlang 只认 ZH-CN / EN-US，收到：%s\n", v.c_str()); return 2; }
+            continue;
+        }
         if (a == "--time") { doTime = true; continue; }
         if (a == "--continue-on-error") { g_stopOnError = false; continue; }
         if (a == "--stop-on-error") { g_stopOnError = true; continue; }
@@ -15977,7 +16274,7 @@ static int escMain(int argc, char **argv)
     std::string src;
     if (!loadSourceFile(scriptArg, src))
     {
-        printf("error: cannot open file %s\n", scriptArg.c_str());
+        printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), scriptArg.c_str());
         return 1;
     }
 
@@ -15987,7 +16284,7 @@ static int escMain(int argc, char **argv)
         std::string out = fmtLines(readLinesOf(scriptArg));
         if (writeBack)
         {
-            if (!saveTextFile(scriptArg, out, false)) { printf("error: cannot write %s\n", scriptArg.c_str()); return 1; }
+            if (!saveTextFile(scriptArg, out, false)) { printf(trMsg("error: cannot write %s\n", "error: 写不了 %s\n"), scriptArg.c_str()); return 1; }
             printf("fmt: 已重写 %s\n", scriptArg.c_str());
         }
         else
@@ -16054,8 +16351,8 @@ static int escMain(int argc, char **argv)
 #ifndef ESC_EMBED_SCRIPT
     if (doCheck)
     {
-        if (g_errorCount == 0) printf("syntax OK: %s\n", scriptArg.c_str());
-        else printf("syntax FAIL: %s (%d 处)\n", scriptArg.c_str(), g_errorCount);
+        if (g_errorCount == 0) printf(trMsg("syntax OK: %s\n", "语法通过: %s\n"), scriptArg.c_str());
+        else printf(trMsg("syntax FAIL: %s (%d issue(s))\n", "语法错误: %s（%d 处）\n"), scriptArg.c_str(), g_errorCount);
     }
     if (doTime)
     {
@@ -16063,7 +16360,7 @@ static int escMain(int argc, char **argv)
         printf("[time] %.2f ms\n", ms);
     }
     if (g_errorCount > 0 && !doCheck)
-        printf("[共 %d 处错误]\n", g_errorCount);   // 收集模式的汇总行（不含 "error:" 字样）
+        printf(trMsg("[%d error(s)]\n", "[共 %d 处错误]\n"), g_errorCount);   // 收集模式的汇总行（不含 "error:" 字样）
 #endif
 
 #ifdef _WIN32

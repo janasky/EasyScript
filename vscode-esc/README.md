@@ -66,13 +66,31 @@
 
 函数来源：先找本文件（含类方法），没有再按 `import` 去模块文件里找同名函数，命中后签名块右上角标 `文件名:行号`。找不到函数、括号已闭合都不弹，不乱占屏幕。
 
+## 0.9.0 新增
+
+**诊断消息语言可选（`esc.errorLang`）**
+
+设置里搜 `esc.errorLang`，三档：
+
+| 值 | 效果 |
+| --- | --- |
+| `EN-US`（默认） | 波浪线和 ErrorLens 行尾都显示英文，和 `esc` 命令行默认一致 |
+| `ZH-CN` | 中文，如 `函数参数少了 )`、`这里要一个参数名` |
+| `auto` | 跟着编辑器显示语言走：中文界面用中文，其余用英文 |
+
+```json
+{ "esc.errorLang": "ZH-CN" }
+```
+
+原理：扩展调 `esc --check` 时追加 `--errorlang ZH-CN`，esc 输出的消息正文变成中文，扩展照旧解析 `line L:C: error:` 前缀（这个前缀永远是英文），所以 Problems 面板、波浪线、ErrorLens 行尾提示一起变。装了 ErrorLens 也不用另配——它显示的就是扩展给的诊断消息。
+
 ## 安装
 
 ```
-code --install-extension esc-0.8.0.vsix
+code --install-extension esc-0.9.0.vsix
 ```
 
-或在 VSCode 扩展面板 → `...` → 从 VSIX 安装，选择 `esc-0.8.0.vsix`。
+或在 VSCode 扩展面板 → `...` → 从 VSIX 安装，选择 `esc-0.9.0.vsix`。
 
 ## 启用文件图标
 

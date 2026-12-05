@@ -463,8 +463,41 @@ console.log('[9] 参数提示');
   ok(!sigAt(['print("a")'], 0, 10), '括号已闭合不弹');
 }
 
-// ---------------- 10. 实时诊断（真的起 esc --check 进程） ----------------
-console.log('[10] 实时诊断');
+// ---------------- 10. 错误语言（esc --check --errorlang） ----------------
+console.log('[10] 错误语言（--errorlang）');
+{
+  const fs2 = require('fs');
+  const cp2 = require('child_process');
+  const exePath = pathMod.join(ROOT, 'esc', 'esc.exe');
+  if (!fs2.existsSync(exePath)) {
+    ok(true, '跳过（本机没有 esc.exe）');
+  } else {
+    const tmpFile = pathMod.join(ROOT, 'test', '.tmp-errlang.esc');
+    fs2.writeFileSync(tmpFile, 'func f( {\n', 'utf8');
+    const run = args => {
+      try {
+        return String(cp2.execFileSync(exePath, args.concat([tmpFile]), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+      } catch (e) { return String(e.stdout || '') + String(e.stderr || ''); }
+    };
+    const first = s => ((s.match(/error: .*/) || [''])[0]);
+    const en = run(['--check']);
+    ok(/error: need a param name/.test(en), '默认 EN-US：' + JSON.stringify(first(en)));
+    const zh = run(['--check', '--errorlang', 'ZH-CN']);
+    ok(/error: 这里要一个参数名/.test(zh), 'ZH-CN 翻译：' + JSON.stringify(first(zh)));
+    ok(/^line 1:\d+: error: /m.test(zh), '行号前缀 line L:C: error: 仍为英文（ErrorLens / Problems 靠它定位）');
+    ok(!/函数|参数名/.test(en), '英文模式不混进中文消息');
+    ok(/语法错误: .*（\d+ 处）/.test(zh), '中文汇总行 语法错误: …（N 处）');
+    ok(/syntax FAIL: .*\(\d+ issue\(s\)\)/.test(en), '英文汇总行 syntax FAIL: … (N issue(s))');
+    const eq = run(['--check', '--errorlang=zh-cn']);
+    ok(/这里要一个参数名/.test(eq), '等号写法 --errorlang=zh-cn 也认');
+    const bad = run(['--check', '--errorlang', 'fr']);
+    ok(/只认 ZH-CN \/ EN-US/.test(bad), '非法值给出明确提示');
+    fs2.unlinkSync(tmpFile);
+  }
+}
+
+// ---------------- 11. 实时诊断（真的起 esc --check 进程） ----------------
+console.log('[11] 实时诊断');
 function finish() {
   console.log(`\n通过 ${pass}，失败 ${fail}`);
   process.exit(fail ? 1 : 0);

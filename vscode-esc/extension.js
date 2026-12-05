@@ -533,6 +533,17 @@ function memberHover(doc, pos, owner, member) {
 }
 
 // ---------------- 诊断 ----------------
+// esc.errorLang → 追加给 `esc --check` 的参数（EN-US 不加参数，省一次判断）
+function errorLangArgs() {
+  const cfg = vscode.workspace.getConfiguration('esc');
+  let v = String(cfg.get('errorLang') || 'EN-US').toLowerCase();
+  if (v === 'auto') {
+    const lang = String((vscode.env && vscode.env.language) || '').toLowerCase();
+    v = lang.indexOf('zh') === 0 ? 'zh-cn' : 'en-us';
+  }
+  return v === 'zh-cn' ? ['--errorlang', 'ZH-CN'] : [];
+}
+
 // useDisk = true：直接查磁盘文件（打开 / 保存 / 手动检查）
 // useDisk = false：把编辑器里还没保存的内容写到临时文件再查（打字时的实时检查）
 function runCheck(doc, useDisk) {
@@ -552,7 +563,7 @@ function runCheck(doc, useDisk) {
       target = doc.uri.fsPath;
     }
   }
-  cp.execFile(exe, ['--check', target], { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+  cp.execFile(exe, ['--check'].concat(errorLangArgs()).concat([target]), { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
     if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { } }
     if (!diagCol) return;
     const out = (stdout || '') + (stderr || '');

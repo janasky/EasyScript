@@ -2,7 +2,7 @@
   "name": "esc-language",
   "displayName": "EasyScript",
   "description": "EasyScript (esc) 语言支持：语法高亮、括号匹配、代码片段、实时错误诊断（打字即查）、悬停（函数签名/参数名/成员/模块导出）、补全（类成员/getter/模块别名/运算符/运算符方法）、格式化（esc --fmt）、断点调试入口、跳转定义、文档大纲、文件图标",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "easyscript",
   "engines": { "vscode": "^1.70.0" },
   "categories": ["Programming Languages"],
@@ -64,6 +64,17 @@
           "type": "string",
           "default": "",
           "description": "esc 解释器路径。留空则先用 <工作区>/esc/esc.exe，再退回 PATH 里的 esc。"
+        },
+        "esc.errorLang": {
+          "type": "string",
+          "enum": ["EN-US", "ZH-CN", "auto"],
+          "default": "EN-US",
+          "enumDescriptions": [
+            "英文（和 esc 命令行默认一致）",
+            "中文：波浪线和 ErrorLens 行尾提示都用中文",
+            "跟随编辑器显示语言：中文界面用中文，其余用英文"
+          ],
+          "description": "诊断消息语言（esc --check --errorlang）。Problems 面板和 ErrorLens 行尾提示都跟着变；行号前缀 line L:C: error: 始终是英文。"
         }
       }
     }
