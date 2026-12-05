@@ -1,0 +1,17 @@
+int a = 0
+int b = 0
+a, b = 1, 2
+print(a, b)
+a, b = b, a
+print(a, b)
+
+array p = {10, 20, 30}
+int x = 0
+int y = 0
+x, y = p
+print(x, y)
+
+int m = 5
+int n = 6
+m, n = 9
+print(m, n)

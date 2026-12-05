@@ -1,0 +1,207 @@
+# EasyScript 随机数库：xorshift32（质量比 LCG 好很多，低位也能用）
+#
+# 手动管状态 —— 可复现、能同时跑多路：
+#   import "lib/rand.esc" as rnd
+#   int st = 0
+#   rnd.seed(&st, 42)            # 同一种子 → 同一串数
+#   print(rnd.nextInt(&st, 1, 100))
+#
+# 数组类函数（shuffle / sample / pick）直接把数组递进去就行，别加 &：
+#   int arr = {1, 2, 3, 4}
+#   arr = rnd.shuffle(&st, arr)   # 原地打乱，同时返回该数组
+#   rnd.sample(&st, arr, 2)       # 取 2 个不重复的，原数组不动
+#
+# 懒人版 —— 模块内自带一份全局状态，按时间自动播种：
+#   rnd.autoSeed()
+#   print(rnd.randInt(1, 100), rnd.randPick({"石头", "剪刀", "布"}))
+
+# ---------------- 底层 ----------------
+# 播种：0 和负数都行，内部换成非零状态；顺手预热 3 次，免得首个值跟种子太像
+func seed(ptr state, int s) -> void {
+    int v = s
+    if v < 0 { v = 0 - v }
+    v = v & 4294967295
+    if v == 0 { v = 2654435769 }        # 0x9E3779B9：xorshift 的状态不能是 0
+    *state = v
+    nextRaw(state)
+    nextRaw(state)
+    nextRaw(state)
+}
+
+# 原始 32 位随机数，返回 [0, 4294967296)
+func nextRaw(ptr state) -> int {
+    int x = *state
+    if x <= 0 { x = 2654435769 }
+    x = x & 4294967295
+    x = x ^ ((x << 13) & 4294967295)
+    x = x ^ (x >> 17)
+    x = x ^ ((x << 5) & 4294967295)
+    x = x & 4294967295                  # 保持在 32 位以内、恒为正，右移才不会补符号位
+    *state = x
+    return x
+}
+
+# ---------------- 整数 ----------------
+# [lo, hi] 闭区间；用拒绝采样去掉「取模偏差」，骰子/抽样都够均匀
+func nextInt(ptr state, int lo, int hi) -> int {
+    if hi <= lo { return lo }
+    int span = hi - lo + 1
+    if span >= 4294967296 { return lo + nextRaw(state) }    # 区间比状态空间还大：直接映射
+    int limit = 4294967296 - (4294967296 % span)            # 落在 [0, limit) 才收
+    int r = nextRaw(state)
+    while r >= limit { r = nextRaw(state) }
+    return lo + r % span
+}
+
+# [lo, hi) 左闭右开：数组下标、切片边界用这个更顺手
+func nextIdx(ptr state, int lo, int hi) -> int {
+    return nextInt(state, lo, hi - 1)
+}
+
+func nextBool(ptr state) -> int {
+    return (nextRaw(state) >> 16) & 1
+}
+
+# ---------------- 浮点 ----------------
+# [0, 1)
+func nextFloat(ptr state) -> float {
+    return nextRaw(state) / 4294967296.0
+}
+
+# [lo, hi)
+func nextFloatRange(ptr state, float lo, float hi) -> float {
+    return lo + (hi - lo) * nextFloat(state)
+}
+
+# 概率 p 命中：p<=0 恒 0，p>=1 恒 1
+func chance(ptr state, float p) -> int {
+    if p <= 0.0 { return 0 }
+    if p >= 1.0 { return 1 }
+    if nextFloat(state) < p { return 1 }
+    return 0
+}
+
+# 近似正态（12 个均匀分布求和 - 6，均值 mu、标准差 sigma）
+# 不依赖 log/sin，够用来做伤害浮动、身高体重这类抖动
+func nextGauss(ptr state, float mu, float sigma) -> float {
+    float s = 0.0
+    int i = 0
+    while i < 12 { s = s + nextFloat(state); i = i + 1 }
+    return mu + sigma * (s - 6.0)
+}
+
+# ---------------- 数组 ----------------
+# 随机取一个元素；空数组给 null
+func pick(ptr state, array a) {
+    int n = len(a)
+    if n == 0 { return null }
+    return a[nextInt(state, 0, n - 1)]
+}
+
+# 原地洗牌（Fisher-Yates），返回同一个数组
+func shuffle(ptr state, array a) -> array {
+    int i = len(a) - 1
+    int j = 0
+    var tmp = 0
+    while i > 0 {
+        j = nextInt(state, 0, i)
+        tmp = a[i]
+        a[i] = a[j]
+        a[j] = tmp
+        i = i - 1
+    }
+    return a
+}
+
+# 不放回抽 n 个，返回新数组；n 超了就给全部
+func sample(ptr state, array a, int n) -> array {
+    array copy = a.clone()
+    if n > len(copy) { n = len(copy) }
+    if n < 0 { n = 0 }
+    shuffle(state, copy)
+    array out = {}
+    int i = 0
+    while i < n { out.push(copy[i]); i = i + 1 }
+    return out
+}
+
+# 按权重挑下标（权重全 0/负数给 -1）
+func weighted(ptr state, array weights) -> int {
+    float total = 0.0
+    int i = 0
+    while i < len(weights) { total = total + 1.0 * weights[i]; i = i + 1 }
+    if total <= 0.0 { return -1 }
+    float r = nextFloat(state) * total
+    float acc = 0.0
+    i = 0
+    while i < len(weights) {
+        acc = acc + 1.0 * weights[i]
+        if r < acc { return i }
+        i = i + 1
+    }
+    return len(weights) - 1
+}
+
+# 掷骰子：n 个 m 面骰之和（1..sides 每个面等概率）
+func roll(ptr state, int dice, int sides) -> int {
+    if dice <= 0 { return 0 }
+    if sides <= 0 { return 0 }
+    int sum = 0
+    int i = 0
+    while i < dice { sum = sum + nextInt(state, 1, sides); i = i + 1 }
+    return sum
+}
+
+# ---------------- 自带状态的懒人版 ----------------
+# 模块内一份全局状态（global 跨文件共享），外面不用再传 ptr
+global rndState = 1
+
+func autoSeed() -> void {
+    ptr sp = &rndState
+    seed(sp, nowMs() % 2147483647 + 1)
+}
+
+func randRaw() -> int {
+    ptr sp = &rndState
+    return nextRaw(sp)
+}
+
+func randInt(int lo, int hi) -> int {
+    ptr sp = &rndState
+    return nextInt(sp, lo, hi)
+}
+
+func randBool() -> int {
+    ptr sp = &rndState
+    return nextBool(sp)
+}
+
+func randFloat() -> float {
+    ptr sp = &rndState
+    return nextFloat(sp)
+}
+
+func randChance(float p) -> int {
+    ptr sp = &rndState
+    return chance(sp, p)
+}
+
+func randPick(array a) {
+    ptr sp = &rndState
+    return pick(sp, a)
+}
+
+func randShuffle(array a) -> array {
+    ptr sp = &rndState
+    return shuffle(sp, a)
+}
+
+func randSample(array a, int n) -> array {
+    ptr sp = &rndState
+    return sample(sp, a, n)
+}
+
+func randGauss(float mu, float sigma) -> float {
+    ptr sp = &rndState
+    return nextGauss(sp, mu, sigma)
+}

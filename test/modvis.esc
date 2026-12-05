@@ -1,0 +1,7 @@
+import "_mods/_demo.esc" as d1
+import "_mods/_demo.esc" as d2
+print("addBase:", d1.addBase(5), d2.addBase(7))
+print("tag:", d1.tagOf(), d1.pick(0), d1.pick(1))
+print("const visible in ns:", d1.BASE, d1.TAG)
+import "_mods/_demo.esc" as d3
+print("again okay:", d3.addBase(1))

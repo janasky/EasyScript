@@ -1,0 +1,32 @@
+# 限制解除：箭头函数类型注解/语句体、方法当值回写、bool、静态方法引用、正则按字符
+print({1, 2, 3}.map((int v) => v * 10))
+print({1, 2, 3}.filter((bool x) => x > 1))
+print({1, 2}.map((v) => print("arrow print", v)))
+
+class Counter {
+    int n = 0
+    func add(int v) -> int { this.n = this.n + v; return this.n }
+    static int total = 0
+    static func bump(int &x) { x = x + 100; Counter.total = Counter.total + 1 }
+}
+Counter c = Counter()
+var fn = c.add
+print(fn(10), c.n)
+print(fn(5), c.n)
+class Holder { Counter inner = Counter() }
+Holder h = Holder()
+var fn2 = h.inner.add
+print(fn2(3), h.inner.n)
+
+bool flag = true
+bool off = false
+print(flag, off, flag == off)
+int t = 1
+Counter.bump(t)
+print(t, Counter.total)
+
+print(reFindAll("张三丰和李四", "."))
+print(reFullMatch("中文", ".{2}"))
+print(reReplace("你好世界", "好", "X"))
+print(reSplit("红,绿;蓝", "[,;]"))
+print(reGroups("2026-12-03", "(\\d+)-(\\d+)-(\\d+)"))

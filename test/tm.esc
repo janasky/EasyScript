@@ -1,0 +1,3 @@
+int ts = makeTime(2026, 1, 1, 8, 0, 0)
+print("makeTime:", ts, timeParts(ts))
+print("cwd:", cwd())

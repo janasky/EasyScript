@@ -1,0 +1,9 @@
+const int BASE = 10
+const str TAG = "demo"
+print("module top-level runs once")
+func addBase(int x) -> int { return x + BASE }
+func tagOf() -> str { return TAG }
+func pick(int i) -> str {
+    if i == 0 { return TAG }
+    return "other"
+}

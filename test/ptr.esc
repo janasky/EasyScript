@@ -1,0 +1,61 @@
+# ===== void =====
+func hello() -> void {
+    print("hello from void")
+}
+hello()
+void nothing = null
+print(nothing)
+
+# ===== 指针基础 =====
+int x = 5
+ptr p = &x
+print(*p)
+print(p)
+*p = 10
+print(x)
+*p += 3
+print(x)
+*p++
+print(x)
+
+# ===== 空指针 =====
+ptr q = null
+print(q)
+print(q == null)
+print(p == null)
+print(q ? "非空" : "空")
+
+# ===== 指向数组元素 =====
+array a = {1, 2, 3}
+ptr e = &a[1]
+print(*e)
+*e = 99
+print(a)
+
+# ===== 指向字典 =====
+dict d = {"age": 18}
+ptr k = &d["age"]
+*k = 20
+print(d)
+
+# ===== 指针传参 =====
+func addOne(ptr pp) -> void {
+    *pp += 1
+}
+int y = 7
+addOne(&y)
+print(y)
+
+# ===== 指针在表达式里 =====
+print(*p + 1)
+print(*p * 2)
+
+# ===== 指针遍历改数组元素 =====
+for i = 0, i < 3, i++ {
+    ptr t = &a[i]
+    *t *= 2
+}
+print(a)
+
+
+# 空指针解引用见 ptr_error.esc，&非变量/解引用非指针见 ptrsrc_error.esc

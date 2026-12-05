@@ -1,0 +1,5 @@
+float pi = 3.1416
+func twice(x) -> int {
+    return x * 2
+}
+print("extra loaded")

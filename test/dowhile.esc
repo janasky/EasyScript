@@ -1,0 +1,62 @@
+# do-while：花括号形式
+int i = 0
+do {
+    print(i)
+    i++
+} while i < 3
+
+# 单行形式
+int j = 0
+do: j++ while j < 3
+print(f"j={j}")
+
+# 至少执行一次（条件一开始就是假）
+int k = 10
+do {
+    print("只跑一次")
+    k++
+} while k < 5
+
+# continue 跳到条件判断
+int n = 0
+int sum = 0
+do {
+    n++
+    if n == 2 { continue }
+    sum += n
+} while n < 5
+print(f"n={n} sum={sum}")
+
+# break 直接退出
+int b = 0
+do {
+    b++
+    if b == 2 { break }
+} while 1
+print(f"b={b}")
+
+# 嵌套 + 内层 break
+int o = 0
+do {
+    int p = 0
+    do {
+        p++
+        if p == 2 { break }
+    } while p < 5
+    o++
+} while o < 2
+print(f"o={o} p={p}")
+
+# 短路：右边不执行副作用
+int x = 0
+if 0 && (x++) { print("不会进来") }
+print(f"x={x}")
+if 1 || (x++) { print("左边真就进来了") }
+print(f"x={x}")
+if 1 && (x++) { print("两边都算") }
+print(f"x={x}")
+
+# 短路避免越界
+array a = {1,2,3}
+int idx = 5
+if idx < 3 && a[idx] > 0 { print("不会越界") } else { print("安全地没进") }

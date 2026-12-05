@@ -1,0 +1,11 @@
+class B {
+    int x = 1
+}
+B b = B()
+b.y = 5                      # 动态加字段：允许
+print(b.y)                   # 5
+print(b.x)                   # 1
+B c = B()
+print(c.x)                   # 1（声明过的字段没赋值也给默认值）
+b.y = b.y + 1
+print(b.y)                   # 6

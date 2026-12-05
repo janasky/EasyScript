@@ -1,0 +1,53 @@
+# EasyScript 文件/IO 库
+# import "../lib/io.esc" as io
+
+func readLines(str path) -> array {
+    str t = readText(path)
+    array raw = t.split("\n")
+    array r = {}
+    int i = 0
+    while i < raw.len() {
+        r.push(raw[i].rtrim())
+        i++
+    }
+    if r.len() > 0 && r[r.len() - 1] == "" { r.pop() }
+    return r
+}
+
+func writeLines(str path, array lines) -> int {
+    writeFile(path, lines.join("\n"))
+    return lines.len()
+}
+
+func appendLine(str path, str line) -> int {
+    appendFile(path, "\n" + line)   # writeLines 不写结尾换行，这里补一个
+    return 1
+}
+
+func countLines(str path) -> int {
+    return readLines(path).len()
+}
+
+func exists(str path) -> int {
+    int ok = 1
+    try {
+        readText(path)
+    } catch (e) {
+        ok = 0
+    }
+    return ok
+}
+
+func readAll(str path) -> str {
+    return readText(path)
+}
+
+func writeAll(str path, str text) -> int {
+    writeFile(path, text)
+    return text.len()
+}
+
+func appendAll(str path, str text) -> int {
+    appendFile(path, text)
+    return text.len()
+}

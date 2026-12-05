@@ -1,0 +1,10 @@
+# 运行/构建产物
+_run/
+dist/
+esc/esc.exe
+esc/esc_new.exe
+esc/esc.res.o
+esc/esc.cpp.bak2
+vscode-esc/_pkg/
+*.tmp
+*.log

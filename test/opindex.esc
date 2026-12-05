@@ -1,0 +1,95 @@
+// operator[]：自定义下标（读）
+class Vec {
+    array data = {10, 20, 30}
+}
+operator[](Vec a, int i) -> int {
+    return a.data[i] * 2
+}
+operator[](dict d, str k) -> str {
+    return "key:" + k
+}
+
+struct Pair {
+    int a = 1
+    int b = 2
+}
+operator[](Pair p, int i) -> int {
+    if i == 0 { return p.a }
+    return p.b
+}
+operator[](Pair p, str k) -> int {
+    if k == "sum" { return p.a + p.b }
+    return 0
+}
+
+class Grid {
+    array rows = {{1, 2}, {3, 4}}
+}
+operator[](Grid g, int r) -> array {
+    return g.rows[r]
+}
+
+var v = Vec()
+print(v[0], v[1], v[2])
+var m = {"a": 1}
+print(m["z"])
+var pr = Pair()
+print(pr[0], pr[1], pr["sum"])
+var gr = Grid()
+print(gr[1][0])
+var arr = {7, 8, 9}
+print(arr[0])
+print(v[1] + 1)
+
+// 类内写法：左操作数是 this
+class Counter {
+    array d = {0, 1, 2}
+    func [](int i) -> int {
+        return d[i] + 100
+    }
+    func [](str k) -> int {
+        return k == "len" ? 3 : -1
+    }
+}
+var c = Counter()
+print(c[0], c[2], c["len"])
+
+// 写回：参数多一个就是写
+class Slots {
+    array d = {0, 0, 0}
+    func [](int i) -> int {
+        return d[i]
+    }
+    func [](int i, int v) -> int {
+        d[i] = v * 2
+        return 0
+    }
+}
+var s = Slots()
+s[1] = 5
+print(s[1])
+s[1] += 3
+print(s[1])
+print(s[0])
+
+class WVec {
+    array d = {1, 2, 3}
+}
+operator[](WVec a, int i) -> int {
+    return a.d[i]
+}
+operator[](WVec a, int i, int v) -> int {
+    a.d[i] = v
+    return 0
+}
+var wv = WVec()
+wv[2] = 30
+print(wv[2])
+wv[2] += 5
+print(wv[2])
+
+// 内置的写回不受影响
+var plain = {1, 2, 3}
+plain[0] = 42
+print(plain[0])
+print("xyz"[1])

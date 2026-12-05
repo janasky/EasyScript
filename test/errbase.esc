@@ -1,0 +1,26 @@
+# 内置 Error 基类：class X : Error 直接能用，继承 init / message / toString
+class MyErr : Error {
+    init func(string m) { super.init(m) }
+}
+Error e = MyErr("boom")
+print(e.message)
+print(e.toString())
+
+class HttpErr : Error {
+    int code = 0
+    init func(int c, string m) {
+        super.init(m)
+        this.code = c
+    }
+}
+HttpErr h = HttpErr(404, "not found")
+print(h.code, h.message)
+
+# 不写 init：直接用继承来的
+class PlainErr : Error {}
+PlainErr p = PlainErr("bad input")
+print(p.message)
+
+# 直接构造基类
+Error d = Error("direct")
+print(d.toString())

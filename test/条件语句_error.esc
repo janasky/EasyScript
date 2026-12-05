@@ -1,0 +1,19 @@
+if cond: sent
+if cond:
+    sent
+if cond {
+    sents
+}
+
+# 上面if可以换成elif，但前面一定要有if
+# if语句可以没有elif和else，但elif和else一定要有if
+# 其他你补充吧
+# ---------- 实现规则（三种写法都已支持）----------
+# 1. 单行: if cond: sent
+# 2. 缩进块: if cond: 换行 + 缩进(tab 按 4 空格)
+# 3. 花括号: if cond { sents }，块内可用换行或 ; 分隔
+# 4. elif/else 必须和对应 if 缩进同级
+# 5. elif 可多个，else 至多一个且在最后
+# 6. 没命中的分支只解析不执行（不打印/不赋值/不读 input）
+# 7. 暂无独立块作用域，块内声明的变量出块后仍可见
+# 8. 空块用 pass 占位，pass 不做任何事

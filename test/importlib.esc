@@ -1,0 +1,12 @@
+# import 找库：裸名自动去 lib/ 找、自动补 .esc、按文件名自动建命名空间
+import math
+import time
+import json
+import lib/str.esc
+
+print("注入:", gcd(12, 18), "命名空间:", math.gcd(12, 18), math.PI > 3.14)
+print("内部常量:", math.E > 2.71)
+time.sleep(1)
+print("命名空间+内置回退:", len(time.today()), time.today() == today())
+print("自动找 lib:", json.encode({"a": 1}))
+print("裸写带斜杠:", upper("abc"), "注入式同名:", upper("abc") == "ABC")

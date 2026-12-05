@@ -1,0 +1,9 @@
+# 负例：抽象方法没实现
+interface Shape {
+    func area() -> int
+}
+class Bad : Shape {
+    int x = 1
+}
+Bad b = Bad()
+print(b.x)

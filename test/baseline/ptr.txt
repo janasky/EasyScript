@@ -1,0 +1,18 @@
+﻿hello from void
+null
+5
+<ptr x>
+10
+13
+14
+null
+true
+false
+空
+2
+[1, 99, 3]
+{age: 20}
+8
+15
+28
+[2, 198, 6]

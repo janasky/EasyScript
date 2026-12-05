@@ -1,0 +1,3 @@
+# 负例：模块没导出的名字，外面用不到
+import _mods/expmod.esc
+print(secret())

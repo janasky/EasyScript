@@ -1,0 +1,35 @@
+# namespace 全名：类型标注 / 形参 / 返回类型 / is / catch / 嵌套构造
+namespace geo {
+    class Vec {
+        int x = 0
+        func init(int a) { this.x = a }
+        func show() -> int { return this.x }
+    }
+    func take(geo.Vec v) -> geo.Vec { return v }
+    struct P { int a; int b }
+}
+
+namespace a.b {
+    class C {
+        int n = 0
+        func init(int k) { this.n = k }
+    }
+}
+
+geo.Vec v = geo.Vec(3)
+print(v.show())
+print(geo.take(v).show())
+print(v is geo.Vec, v is Nope)
+print(typeof(v))
+
+try {
+    throw "boom"
+} catch (geo.Vec e) {
+    print("wrong arm")
+} catch (str s) {
+    print("caught", s)
+}
+
+a.b.C c = a.b.C(7)
+print(c.n)
+print(geo.P(1, 2))

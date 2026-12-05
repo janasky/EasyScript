@@ -1,0 +1,1810 @@
+# EasyScript
+
+一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
+括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
+
+当前版本 `0.16.0`（`esc -v` 可查），更新记录见 `CHANGELOG.md`，下载见 GitHub Releases。
+
+```esc
+# 先来一段最短的
+import "math.esc" as m
+
+array xs = {1, 2, 3, 4}
+float avg = xs.sum() / xs.len()
+
+foreach x in xs {
+    print(f"{x} 的平方是 {x * x}")
+}
+print(f"平均 {avg}, 根号 16 = {m.sqrt(16.0)}")
+```
+
+## 快速开始
+
+```bat
+esc\build.bat                       :: 编译 esc\esc.exe，完了自动跑一遍回归测试
+esc\esc.exe test\hello.esc      :: 跑一个脚本
+esc\esc.exe --check test\if.esc :: 只查语法
+esc\esc.exe                          :: 不带参数 → 交互模式，一行一条语句，exit 退出
+```
+
+编译器要求：MinGW g++（`-std=c++17 -O2 -static -static-libgcc -static-libstdc++`）。`build.bat` 里就是这个命令行，
+把 g++ 所在目录加到 PATH 就能直接双击运行。
+
+加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
+在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
+
+## 命令行
+
+| 命令 | 作用 |
+|---|---|
+| `esc <脚本.esc> [参数...]` | 运行脚本；脚本里用 `args`（数组）和 `argc`（个数）取参数 |
+| `esc` | 交互模式：一行一条语句，作用域和函数都保留，`exit` / `quit` 退出 |
+| `esc --check <脚本.esc>` | 只做语法检查（括号、关键字、结构），不执行，也不查未定义变量；`import` 的模块会一起查 |
+| `esc --lint <脚本.esc>` | 按行查风格问题：TAB 缩进、行尾空白、`else if`、超长行、BOM、CRLF |
+| `esc --fmt <脚本.esc>` | 格式化后打印；加 `--write` 原地重写（TAB→4 空格、去行尾空白、压空行、统一 LF、逗号与运算符两侧空格，详见下文） |
+| `esc --build <脚本.esc> [输出.exe]` | 把脚本和它 import 的库一起编译成独立 exe，拷到没装 lib 的机器也能跑 |
+| `esc --continue-on-error <脚本>` | 兼容保留：等价于默认行为（攒错误继续跑） |
+| `esc --stop-on-error <脚本>` | 第一条错误就停，立刻以 `2` 退出 |
+| `esc --trace <脚本.esc>` | 每条语句执行前打印它的 `行:列`，看执行路径用 |
+| `esc --time <脚本.esc>` | 跑完打印总耗时（`[time] 12.34 ms`） |
+| `esc --debug <脚本.esc>` | 进断点调试：语句级单步、看变量、求值、临时断点 |
+| `esc --debug <脚本> --break 3,12` | 同上，并在第 3、12 行预设断点（逗号分隔） |
+| `esc -v` / `--version` | 版本号 |
+| `esc -h` / `--help` | 帮助 |
+
+退出码：`0` 正常 · `1` 跑完了但有错误被收集（末尾会打 `[共 N 处错误]`）· `2` 参数/文件错误，或加了 `--stop-on-error` 时第一条错误 · 其余为脚本 `exit(n)` 的 n。
+
+出错策略：**默认攒错误**——某条语句报错就跳过它继续往下跑，最后汇总条数，退出码 1。
+这样一次就能看到全部问题，而不是改一个跑一遍。加 `--stop-on-error` 回到「首错即停」。
+
+双击运行（控制台是自己新建的）时，结束会停一下等你按回车，别的程序调起（管道、重定向）则直接退出。
+
+## 目录结构
+
+```
+EasyScript/
+├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
+├─ lib/            29 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
+├─ test/           85 个用例（66 正常 + 19 个 _error 负例）；baseline/ 是期望输出（64 个）；_mods/ 是 import 用的辅助模块
+├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.6.1.vsix
+├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
+└─ run_all.ps1     真正的跑测逻辑，结果写 _run\
+```
+
+装一次 `.esc` 关联（双击脚本直接跑）：`esc\assoc.bat`，取消用 `esc\assoc.bat -Remove`。
+
+## 语法
+
+### 注释
+
+```esc
+# 行注释
+
+/*
+   块注释，可跨行
+*/
+```
+
+### 变量与类型
+
+```esc
+int n = 42
+float f = 3.14          # 浮点
+chr c = 'A'             # 单个字符
+str s = "你好"           # 字符串
+bool ok = true          # bool 就是 int 的别名，值仍是 1/0
+array a = {1, 2, 3}     # 数组
+dict d = {"k": 1, 2: "b"}   # 字典（数字键按文本存，d[2] 和 d["2"] 是同一个）
+ptr p = &n              # 指针
+var v = 1 + 2           # 自动推断，等同于 int
+const int LIMIT = 5     # 常量，再赋值/自增会报错
+null                    # 空值 / 空指针
+```
+
+类型名就是上面这些关键字：`int` `float` `chr` `str` `array` `dict` `ptr` `void`（`void` 只能当返回类型）。
+`let` 也是声明关键字，作用和 `var` 一样。
+
+`string` 是 `str` 的别名，两种写法随便混用；一行还能声明多个变量，共用同一个类型：
+
+```esc
+string s = "abc"          # 和 str s = "abc" 完全等价
+int a = 1, b = 2, c       # c 没写初值，按类型给默认值（int → 0）
+int c, d                  # 全都不写初值也行，两个都取默认值
+int c, d = 3, 4           # 右值比名字多：按顺序一一对应 → c=3 d=4
+float x = 1.5, y = 2.5
+str t = 123, u = 456      # 都转成字符串
+array p = {1}, q = {2, 3}
+var u, v = pair()         # 右边只有一个数组 → 按位置解构（见「解构」）
+```
+
+一行里的名额分配规则：名字 N 个、给的初值 M 个时——`M == N` 一一对应；`M == 1` 且那个值是数组就按位置解构；
+`M < N` 前面的按顺序拿值、剩下的给类型默认值（`int` 0、`float` 0.0、`str` 空串、`chr` 空字符、`array`/`dict` 空容器、`ptr` 空指针）；
+`M > N` 直接报 `declaration has N names but M values`，不偷偷丢掉多的。
+：`Node n = null`、`Node next = null` 都行。
+
+`null` 只和 `null` 相等：`null == 0`、`null == ""`、`null == {}` 都是 `0`（不搞隐式转换），
+而且 `null` 只能比 `==` / `!=`，比大小直接报错。
+
+转换：`int(x)` `float(x)` `str(x)` `chr(65)` `ord("中")`（取 UTF-8 首字符的码点）。
+
+### 别名（using 别名 replace 目标）
+
+`using` 给一个已有的名字起个外号：之后两个名字指的是同一份东西，读谁写谁都落在目标上。
+
+```esc
+int total = 10
+using sum replace total
+print(total, sum)          # 10 10
+sum = sum + 5
+print(total, sum)          # 15 15
+
+var arr = {1, 2}
+using lst replace arr
+lst.push(3)
+print(arr)                 # [1, 2, 3]
+
+func double(int x) -> int { return x * 2 }
+using twice replace double
+print({1, 2, 3}.map(twice))   # [2, 4, 6]
+```
+
+- 别名不复制值、也不是新变量：它只是查找时换一个名字。
+- 目标可以是变量、函数、内置函数，也可以是 `str` / `int` / `float` / `chr` 这类转换。
+- 可以连起来：`using b replace c` 再 `using a replace b`，`a = 9` 最终写到 `c`。
+- 查找永远先认真名，真名找不到才走别名，所以同名局部变量能盖住别名。
+- `别名++`、`别名.push(...)`、`&别名` 传给引用参数，都写回目标。
+- 自己指自己、或互相指成环（`a → b → a`）会报错。
+- `print` / `input` 是语句关键字（不是函数），不能当别名目标。
+
+### 字面量
+
+```esc
+123  1_000  0x1F          # 整数
+3.14  1e-3                # 浮点
+'a'                       # 字符
+"文本\n换行"                # 字符串，支持 \n \t \r \0 \\ \' \" \a \b \f
+f"和 {name} 拼接"           # f-string：花括号里是表达式
+f"{x:.2f} {n:x} {p:%} {k:05d}"   # 带格式：精度 / 十六进制 / 百分比 / 补零，也认 ,（千分位）和 <8.2f（左对齐）
+f"{{字面量花括号}}"          # 两个花括号 = 一个花括号
+r"原样 \n 不转义"           # r-string：反斜杠不处理（写正则、Windows 路径方便）
+true  false               # 布尔字面量：内部还是 1/0（bool 就是 int 的别名），打印成 true/false
+
+{1, 2, 3}                 # 数组字面量
+{"a": 1}                  # 字典字面量
+```
+
+### 运算符
+
+| 类别 | 写法 |
+|---|---|
+| 算术 | `+ - * / % **`（`**` 是幂） |
+| 比较 | `== != < > <= >=`，可以链着写：`1 < x < 5` 等价于 `1 < x && x < 5` |
+| 归属 | `x in 数组` · `key in 字典` · `子串 in 字符串`，值是 `true`/`false`（内部就是 1/0） |
+| 正则 | `s =~ 模式` · `s !~ 模式`（等价于 `reMatch`，中文按字符） |
+| 逻辑 | `&&`（与）· `\|\|`（或）· `!`（非），都短路（`&&` `\|\|` 不支持重载，`!` 可以） |
+| 位运算 | `<< >> & \| ^ ~` |
+| 三元 | `cond ? a : b` |
+| 空合并 | `a ?? b`（a 是 null 才取 b） |
+| 安全导航 | `o?.x` `o?.m(...)`（`o` 是 null 时整段给 null，不报错，实参也不求值） |
+| 类型判断 | `o is 类名`（子类也算，值是 1/0；`null` 恒为 0） |
+| 多重赋值 | `a, b = 1, 2` · `a, b = b, a`（右边全部算完再一起写）· `x, y = pair()`（右边是数组就按位置解构） |
+| 赋值 | `= += -= *= /= %=` |
+| 自增 | 后缀 `i++` `i--`（先用再加）和前缀 `++i` `--i`（先加再用）都支持 |
+| 取址/解引用 | `&x` `*p` |
+| 下标/切片 | `a[i]` · `a[st:en]`（end 不含，负数从尾部算） |
+
+除法按 C++：两边都是整数就是整除，任一边是 float 结果才是浮点。
+
+行尾写 `\` 表示下一行接上（长表达式折行用）：
+
+```esc
+int total = 1 + \
+    2 + \
+    3          # → 6
+```
+
+### 语句块
+
+三种写法等价，可混用：
+
+```esc
+if x > 0: print("单行")          # 冒号 + 单行语句
+
+if x > 0:                        # 冒号 + 缩进块
+    print("缩进块")
+
+if x > 0 {                       # 花括号块，块内靠换行分句
+    print("花括号")
+}
+```
+
+### if / elif / else
+
+```esc
+if score >= 90 {
+    print("优秀")
+} elif score >= 60 {
+    print("及格")
+} else {
+    print("不及格")
+}
+
+# else 后面直接跟 if 也可以，和 elif 等价
+if score >= 90 { print("A") }
+else if score >= 80 { print("B") }
+else { print("C") }
+```
+
+### while / do-while
+
+```esc
+while i < 10 {
+    i++
+}
+
+do {
+    i--
+} while i > 0          # 至少执行一次
+```
+
+### for / foreach
+
+```esc
+for int i = 0, i < 3, i++ {      # 三段用逗号分隔
+    print(i)
+}
+for int j = 0; j < 3; j++:       # 也可以用分号
+    print(j)
+for ; ; { break }                 # 三空 = 无限循环（等于 while 1）
+
+foreach x in {1, 2, 3} {          # 遍历数组
+    print(x)
+}
+foreach k in dict {               # 遍历字典的键
+    print(k, dict[k])
+}
+foreach i, v in arr {             # 下标 + 值
+    print(i, v)
+}
+
+for i in 0..5 {                    # 区间：0,1,2,3,4（右开）
+    print(i)
+}
+for i in 0..=5 {                   # 区间：0..5（右闭）
+    print(i)
+}
+for i in 1..n { print(i) }         # 端点可以是变量
+for i in 0..10 step 2 { print(i) }  # step 步长：0,2,4,6,8
+for i in 10..0 step -3 { print(i) } # 负步长：10,7,4,1
+for i in 5..0 { print(i) }          # 起点大于终点又没写 step：自动倒着走（5,4,3,2,1）
+
+outer: for int i = 0, i < 3, i++ {   # 标签，配合 break/continue 跳层
+    for int j = 0, j < 3, j++ {
+        if j == 1: continue outer
+        if i == 2: break outer
+    }
+}
+
+for ++i, i < 5, ++i { print(i) }   # init / step 也可以是前缀自增这类表达式
+```
+
+循环自带一层作用域：循环变量、体内 `let` 声明的变量出了循环就没了。
+`for n = 0, ...` 不写类型时，外层已有同名变量就直接改它（不是新开一个遮住）。
+
+### switch
+
+```esc
+switch level {
+    case 1, 2:                     # 一个 case 可以列多个值
+        print("低")
+    case 3:
+        print("中")
+        fallthrough                # 接着执行下一个 case
+    case 4:
+        print("高")
+        break
+    default:
+        print("未知")
+}
+```
+
+`switch` 是语句；要拿值就用下面的 `match`。
+
+### match
+
+`match 值 { 模式: 表达式 ... }` 当表达式用，整个 `match` 的值就是命中那一臂的表达式值。
+一个模式可以列多个值（逗号），也可以写区间，`default`（或 `else`）兜底；都不命中又没有 `default` 就给 `null`。
+臂之间用换行或 `;` 隔开，**不贯通**（不像 C 的 switch），不用写 `break`。
+
+```esc
+func tag(n) {
+    return match n {
+        1: "one"
+        2, 3: "few"
+        0..9: "digit"
+        10..=99: "two digits"      # ..= 是右闭
+        default: "many"
+    }
+}
+print(tag(1), tag(3), tag(7), tag(42), tag(100))   # one few digit two digits many
+
+print(match "b" { "a": 1, "b": 2, default: 0 })     # 2——臂体可以是任何表达式
+print(match 99 { 1: "x" })                          # null
+```
+
+臂体也能写成块 `{ ... }`，块的值是**块里最后一条表达式语句**的值（前面的语句只管副作用）：
+
+```esc
+var r = match 1 {
+    1: { var t = 5; t * 2 }        # 10
+    default: 0
+}
+```
+
+模式可以绑定变量并带守卫：`名字 if 条件: 臂体`——先把 `match` 的值绑到这个名字，再判断守卫，
+守卫不成立就当这条没命中，继续往下试。绑定的名字只在那一臂里有效。
+
+```esc
+func size(n) {
+    return match n {
+        n if n > 100: "huge"
+        n if n > 10: "big"
+        n if n > 0: "small"
+        default: "none"
+    }
+}
+print(size(500), size(50), size(5), size(-1))      # huge big small none
+```
+
+### yield（惰性生成器）
+
+函数体里写了 `yield` 就是**生成器**：调用它不会执行函数体，只返回一个生成器对象；第一次
+`next()` 才开始跑，跑到 `yield` 就停住，下次 `next()` 从那一行接着往下走。
+
+```esc
+func count(int n) {
+    int i = 0
+    while i < n {
+        yield i
+        i++
+    }
+}
+
+var g = count(3)             # 什么都不跑
+print(g.next())              # 0
+print(g.next())              # 1
+print(g.next())              # 2
+print(g.done())              # false（还没跑完，下一次 next 才是结尾）
+print(g.next())              # null
+print(g.done())              # true
+
+for v in count(3) { print(v) }   # 0 1 2，边跑边取，不预先展开
+```
+
+`for v in 生成器` 会真的一边 next 一边跑循环体，`break` / `continue` 照常管用；也可以
+`print(生成器)`，这时列表要全部值，它会把生成器跑完打成 `[0, 1, 2]`。`type(生成器)` 是 `gen`。
+
+```esc
+func fib(int n) {
+    int a = 0
+    int b = 1
+    int i = 0
+    while i < n {
+        yield a
+        int t = a + b
+        a = b
+        b = t
+        i++
+    }
+}
+for v in fib(8) { print(v) }     # 0 1 1 2 3 5 8 13
+```
+
+实现在 Win32 fiber 上：生成器跑在自己的 fiber 里，`yield` 切回调用方，C++ 栈由 fiber 保留，
+所以是真正的「停在半路再来」。生成器里可以再 `for in` 另一个生成器（嵌套生成器）；
+方法里的 `yield` 仍是老的收集式（方法调用返回数组），生成器只对 `func` 生效。
+
+一个生成器只能从头走到尾一次，想重头再来就再调一次函数。
+
+### 函数
+
+```esc
+func add(a, b) -> int {
+    return a + b
+}
+
+func hi(name) {                    # 不写返回类型 = 可以 return 空
+    print(f"hi {name}")
+}
+
+func fib(n) -> int {               # 递归、互递归都行（函数先扫一遍登记签名）
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func check(v) -> void {            # void：明确不返回值
+    print(v)
+}
+```
+
+参数可以带类型（`func f(int a)`），也可以裸名（`func f(a)`）。
+函数体里的局部变量不影响外面；要改全局的就得先 `global x` 声明一下，或传 `ptr`。
+
+`->` 后面能写 `int` `float` `chr` `str` `array` `dict` `ptr` `void`、类名/结构体名，以及 `func`：
+
+```esc
+func isBig(int n) -> bool { return n > 10 }   # -> bool：真的变成 true/false，打印也是 true/false
+print(isBig(20), isBig(3))                    # true false
+
+func double(int x) -> int { return x * 2 }
+func pick() -> func {                         # -> func：返回一个函数值
+    return double
+}
+var f = pick()
+print(f(21))                                  # 42
+var arr = {1, 2}
+print(arr.map(pick()))                        # [2, 4]
+```
+
+`-> void` 之外的类型都会把返回值转一下（`-> str` 转字符串、`-> bool` 转布尔）；`-> func` 原样交回函数值，签名不参与检查。
+
+`global` 声明的变量是**跨文件共享**的：同一份脚本 import 的所有模块、以及主文件，看到的是同一份存储。
+
+```esc
+# lib\counter.esc
+global gcount = 0                  # 声明同时给初值
+func bump() { gcount = gcount + 1 }
+func get() -> int { return gcount }
+```
+
+```esc
+import lib\counter                # 路径直接写，不加引号也行；反斜杠正斜杠都认
+print(gcount)                      # 0：模块里声明的 global，主文件直接可见
+bump()
+bump()
+print(get(), gcount)               # 2 2
+global gcount = 100                # 再声明一次就重新赋值（最后执行的为准）
+print(gcount, get())               # 100 100
+```
+
+`import` 的路径先按**当前工作目录**找，找不到再依次试：脚本所在目录、该目录下的 `lib/`、
+exe 同级的 `lib/`、`$ESC_LIB`。同一个绝对路径只执行一次。`as` 可以给模块起名字空间：
+`import "lib/json.esc" as j` → `j.encode(...)`。
+
+`global a, b` 可以一次声明多个；没写 `=` 时就沿用外面已有的同名值（找不到初值则是 `null`）。
+
+lambda：`func (x) { return x * 2 }` 是表达式，可以直接当参数：
+
+```esc
+print({1, 2, 3}.map(func(x) { return x * x }))
+```
+
+也可以存进变量再调：
+
+```esc
+let twice = func(x) { return x * 2 }
+print(twice(3))                    # 6
+
+func apply(fn, v) -> int { return fn(v) }   # 函数当参数传
+print(apply(twice, 5))             # 10
+```
+
+**重载**：同名函数按参数个数和类型区分，调用时自动挑最匹配的。
+
+```esc
+func show(int n) -> str { return "int" }
+func show(str s) -> str { return "str" }
+func show(int a, int b) -> str { return "pair" }
+print(show(1), show("x"), show(1, 2))
+```
+
+参数可以带默认值（`func f(int a, int b = 10)`），不写类型的参数当兜底，重载时优先级最低。
+默认值可以引用前面的参数，运行时按实参算：`func f(int a, int b = a * 2)`。
+
+**命名实参**：调用时写 `名字 = 值`，顺序随意，没给的走默认值。
+
+```esc
+func box(int w, int h = 1) -> int { return w * h }
+print(box(h = 3, w = 2))           # 6
+```
+
+**多值返回**：`return 1, 2` 打包成数组，调用方可以直接在多声明里接住：`int a, b = f()`、`var a, b = f()`，也可以先声明再 `a, b = f()`。
+
+```esc
+func pair() -> array { return 10, 20 }
+int x = 0
+int y = 0
+x, y = pair()
+print(x, y)                        # 10 20
+
+int a, b = pair()                  # 边声明边解构
+print(a + b)                       # 30
+
+var c, d, e = three()              # 函数返回三个也一样（three 见下面的解构一节）
+```
+
+**箭头函数**：`(x) => x * 2` 是表达式体，`(x) => { ... }` 是语句体，闭包捕获和 lambda 一样。
+参数可以带类型注解（`(int v) => v * 2`，类型只做提示，不校验），表达式体也接受 `print(...)`
+这类语句写法（`(v) => print(v)`，此时返回值是 `print` 的结果 0）。
+
+```esc
+print({1, 2, 3}.map((int v) => v * 10))
+{1, 2, 3}.forEach((v) => print(v))
+let add5 = makeAdder(5)
+```
+
+**defer**：函数里登记，函数返回（含提前 return / throw）时按后进先出执行。
+
+```esc
+func work() {
+    defer { print("最后执行") }
+    print("先执行")
+}
+```
+
+**static 局部**：跨调用保持，同一函数的多次调用共用一份。
+
+```esc
+func counter() -> int {
+    static int n = 0
+    n = n + 1
+    return n
+}
+print(counter(), counter())        # 1 2
+```
+
+**引用参数**：参数名前加 `&`，函数里改的就是调用方的变量。
+
+```esc
+func inc(int &v) -> void { v = v + 1 }
+func fill(array &arr) -> void { arr.push(1) }
+
+int n = 1
+inc(n)
+print(n)          # 2
+```
+
+方法上一样能用，写回的是调用方变量（不是字段）：
+
+```esc
+class Acc {
+    func bump(int &v) -> void { v = v + 1 }
+}
+Acc c = Acc()
+int m = 5
+c.bump(m)
+print(m)          # 6
+```
+
+实参必须是变量，传表达式会报 `argument 1 of inc must be a variable`。
+
+**可变参数**：参数名前加 `...`，函数里拿到的是打包好的数组。
+
+```esc
+func sumAll(int ...xs) -> int {
+    var t = 0
+    foreach v in xs { t = t + v }
+    return t
+}
+print(sumAll())        # 0
+print(sumAll(1, 2, 3)) # 6
+
+func tag(str head, int ...rest) -> str {   # 前面照常写固定参数
+    return head + "#" + str(len(rest))
+}
+print(tag("a", 1, 2))  # a#2
+```
+
+重载里定长版本优先：有 `func f(int a, int b)` 时 `f(1, 2)` 先挑它。
+
+**闭包**：lambda（和嵌套 `func`）按**引用**捕获定义时看得见的外层局部变量——闭包拿到的是那份存储本身，闭包改它，外层就变。
+
+```esc
+var n = 1
+let inc = func() { n = n + 1
+    return n }
+print(inc(), inc())                     # 2 3
+print(n)                                # 3
+
+func makeCounter() {
+    var c = 0
+    return func() { c = c + 1
+        return c }
+}
+let a = makeCounter()
+let b = makeCounter()
+print(a(), a(), b())                    # 1 2 1——每次调用 makeCounter 都有自己的 c
+```
+
+- 两个闭包捕获同一个变量时共享它：`f1` 里 `box = box + 100` 之后，`f2()` 读到的是 `105`。
+- 循环里创建的闭包各自记住当轮的值（`for j in 0..3 { fns.push(func() { return j * 10 }) }` 得到 0/10/20；
+  `while` / `do` 体里 `let` 出来的也一样）：每轮迭代会给循环变量、以及被闭包拿走的 `let` 换一份新存储。
+- `global` 变量本来就只有一份，闭包里读写的就是全局那份。
+- 捕获不用写 `&x`，也没有单独的捕获列表。
+
+**泛型**：函数名、类型后面可以写 `<T>`。值是动态类型，但**同一次调用的实参类型会被校验**：
+同一个 `T` 收到的实参必须是同一种类型（`int`/`float` 都算 `num`，`null` 当通配不参与绑定），
+`array<T>` / `dict<K, T>` 里的元素也一起查。不一致就报 `generic T was ... but got ...`。
+
+```esc
+func maxOf<T>(T a, T b) -> T {
+    if a > b { return a }
+    return b
+}
+print(maxOf(3, 7), maxOf("a", "z"))        # 7 z
+
+func firstOf<T>(array<T> xs) -> T { return xs[0] }
+print(firstOf({10, 20}))                    # 10
+```
+
+`<T>` 写在变量声明上也行，纯标注：`array<int> nums = {4, 5}`、`dict<str, int> m = {"a": 1}`。
+
+因为 `<T>` 不会被当成具体类型，它天然是**兜底重载**：同时有 `func pick(int, int)` 和 `func pick<T>(T, T)` 时，`pick(1, 2)` 挑具体那个，别的类型才落到泛型版本。
+
+```esc
+func same<T>(T a, T b) { return 1 }
+print(same(1, 2.5))    # ok：int 和 float 都算 num
+print(same(1, "a"))    # error: same: generic T was num (from a), but got str for b
+```
+
+**单态化**：实参能推出全部 `T` 时，每次调用都拿一份按这个调用点定制的函数体，`T` 换成了具体类型
+（`int` / `float` / `str` / 类名 …）。所以函数体里 `T` 能当类型名用，可以声明变量：
+
+```esc
+func sum2<T>(array<T> xs) -> T {
+    T s = xs[0]                    # T 已经换成 int / float / str
+    int i = 1
+    while i < xs.len() {
+        s = s + xs[i]
+        i++
+    }
+    return s
+}
+print(sum2({1, 2, 3}))            # 6
+print(sum2({1.5, 2.5}))           # 4
+print(sum2({"a", "b"}))           # ab
+
+class Dog { str nm = "wang" }
+func pick<T>(array<T> xs) -> T {
+    T one = xs[0]                  # 这里 T 换成 Dog
+    return one
+}
+print(pick({Dog()}).nm)            # wang
+```
+
+`T` 同时收到 `int` 和 `float` 时算类型不一致到无法定死，这次调用不特化（退化成动态版）；
+推不出 `T`（比如 `func f<T>()` 又没有参数提到它）会明确报 `cannot infer T`，不会带着一堆
+`undefined var` 往下跑。类型对不上时也一样，只报一条清楚的一致性错误。
+
+### 命名空间
+
+`namespace 名字 { ... }` 把里面的 `func`、变量、`const` 收进一个名字，外面用 `名字.xxx` 访问；可以嵌套，
+嵌套也可以直接写点号：`namespace a.b { ... }`（等价于两层 `namespace` 套起来）。
+
+```esc
+namespace math {
+    int PI = 3
+    func square(int x) -> int { return x * x }
+    func twice(int x) -> int { return square(x) * 2 }   # 命名空间内互相调用不用前缀
+
+    namespace inner {
+        func half(int x) -> int { return x / 2 }
+        int NV = 5
+    }
+}
+
+print(math.PI, math.square(4), math.twice(3))     # 3 16 18
+print(math.inner.half(9), math.inner.NV)          # 4 5
+math.PI = 7                                       # 外面能改，函数里读到的是改后的
+print(math.PI, math.square(2))                    # 7 4
+
+func area(int x) -> int { return x * 10 }         # 和 math 里的同名函数互不干扰
+```
+
+命名空间里的函数能直接读本命名空间的常量和变量（`geo.area` 里用 `k`），不用写前缀。
+
+`class` / `struct` / `enum` 写在命名空间里是**隔离**的：它们注册成全名（`geo.Vec`），
+外面只能写 `geo.Vec(...)`、`geo.Color.RED`，不会污染全局；命名空间内部写裸名 `Vec(...)` 照样能用。
+全局同名类与命名空间里的同名类互不影响。
+
+```esc
+namespace geo {
+    class Vec {
+        int x = 1
+        func norm() -> int { return this.x * 2 }
+    }
+    struct P { int a; int b }
+    enum Color { RED, GREEN }
+    func makeIt() { return Vec(5) }        # 块内裸名
+}
+
+var v = geo.Vec(9)
+print(v.norm())          # 18
+print(geo.P(1, 2))       # geo.P{a: 1, b: 2}
+print(geo.Color.GREEN)   # 1
+print(geo.makeIt().x)    # 5
+```
+
+全名（`geo.Vec`、`a.b.C`）在所有写类型或类名的位置都能用：变量声明、形参、`->` 返回类型、
+`is`、`catch (...)`，以及构造 / 静态调用。多层命名空间直接写全名就行。
+
+```esc
+namespace a.b {
+    class C {
+        int n = 0
+        init func(int k) { this.n = k }
+    }
+}
+
+a.b.C c = a.b.C(7)                 # 变量声明 + 构造
+print(c.n)                         # 7
+print(v is geo.Vec)                # true
+try { throw "x" } catch (geo.Vec e) { } catch (str s) { print(s) }
+```
+
+
+### 结构体
+
+```esc
+struct Point {
+    int x
+    int y = 0              # 字段默认值
+    init func(int a, int b) {
+        this.x = a
+        this.y = b
+    }
+    func len2() -> int { return this.x * this.x + this.y * this.y }
+    func moved(int dx, int dy) -> Point {
+        return Point(this.x + dx, this.y + dy)
+    }
+}
+
+Point p = Point(1, 2)
+print(p.len2())            # 5
+print(p.moved(1, 1))       # Point{x: 2, y: 3}
+
+Point copy = p             # 值拷贝，改 copy 不影响 p
+ptr q = &p.x
+*q = 99                    # 通过指针改字段
+
+print(p == Point(99, 2))   # 1，按类型名和字段内容比
+```
+
+- 字段没给默认值、构造时也没传，就是 `null`。
+- 构造函数写 `init func(参数) { ... }`：名字在 `func` 前面。老的 `func init(...)` 写法也照样支持。
+- 有 `init` 时 `Point(...)` 走 init；没有就按字段声明顺序填。
+- `this` 是对象本身，方法里改字段会写回调用者（`p.moved()` 里改的是 p 的副本，`p.grow()` 改的是 p）。
+- struct 不能继承，要继承用 `class`。
+
+### 类
+
+```esc
+class Animal {
+    str name
+    int age = 0
+
+    init func(str n) {
+        this.name = n
+    }
+    func speak() -> str {
+        return this.name + " makes a sound"
+    }
+    func older(int n = 1) -> int {
+        this.age += n
+        return this.age
+    }
+}
+
+class Dog : Animal {               # 单继承
+    str breed
+    init func(str n, str b) {
+        super.init(n)              # 调父类同名方法
+        this.breed = b
+    }
+    func speak() -> str {
+        return super.speak() + " woof"    # 覆盖 + 复用
+    }
+}
+
+Dog d = Dog("wang", "taidi")
+print(d.speak())        # wang makes a sound woof
+print(d.older(5))       # 5
+
+Animal a = d            # 子类可以放进父类类型
+print(a.speak())        # 方法按对象真实类型找
+
+# 多继承：逗号列多个父类/接口，字段和方法先左后右找
+class Robot : Animal, Shape, Named { ... }
+```
+
+要点：
+
+- `class` 和 `struct` 是同一套东西，区别只有两点：class 能写 `: 父类`，struct 不能。
+- 可以多继承（`class C : A, B`），`interface` 也能 `: B, C`；字段按「祖先在前、子类覆盖」摊平，同名方法取最先找到的那个。
+- 菱形继承按 BFS 去重，同一个祖先只算一次，不会重复初始化。
+- `super` 指向第一个父类（`bases[0]`），多继承时只是语法糖。
+- 字段默认值、`init`、`this`、方法、链式返回 `this`（`func bump() -> Counter`）都支持。
+- 对象是值语义：`Dog d2 = d` 复制一份字段，改 d2 的普通字段不动 d（但字段里的数组/字典是引用，仍共享）。
+- `-> 类名` 写返回类型，参数也可以写 `Point a`（两个标识符连写）。
+- 方法不存在报 `A has no method nope`，没有父类用 `super` 报 `A has no base class`。
+
+**访问控制与静态成员**：
+
+```esc
+class Counter {
+    private int n = 0          # 类外读写报 Counter.n is private
+    static int made = 0        # 整个类共享一份
+
+    init func() { Counter.made = Counter.made + 1 }
+    func bump() -> void { this.n = this.n + 1 }
+    func get() -> int { return this.n }
+    private func secret() -> int { return 42 }
+    func reveal() -> int { return this.secret() }   # 类内部能调
+}
+```
+
+- `private` / `protected` 字段和方法只能在声明类（及其子类）的方法里访问，类外直接报错。
+- `static` 字段不进实例，所有对象共享；`Counter.made`、`c.made` 读写的是同一份。
+- 方法也支持重载（同名不同参数），子类同名同签名即覆盖。
+
+**静态方法**：`static func` 挂在类上，用 `类名.方法(...)` 调，不经过实例。
+
+```esc
+class Counter {
+    static int made = 0
+    int id = 0
+    static func make(int start) -> Counter {     # 工厂方法
+        Counter.made = Counter.made + 1
+        Counter c = Counter()
+        c.id = start + Counter.made
+        return c
+    }
+    func show() -> str { return "id=" + str(this.id) }
+}
+Counter a = Counter.make(100)     # id=101
+print(Counter.made)               # 1
+Counter.nothing()                 # Counter has no static method nothing
+```
+
+静态方法体里可以直接写静态字段名（帧里有一份副本，改了就写回类），
+`private static func` 只能在类内部调；静态方法里没有 `this`。
+静态方法目前不接引用参数写回（普通方法可以）。
+
+- 对象只支持 `==` / `!=`，比类型名 + 全部字段；`< > <= >=` 需要类里重载了才行。
+
+**getter / setter**：方法名写成 `get 名字` / `set 名字`，读写字段时自动走方法。
+字段不存在但有 getter/setter 时，`o.y` 和 `o.y = v`（含 `o.y += v`、`o.y++`）都走访问器，
+setter 不会真的建字段。
+
+```esc
+class Temp {
+    int c = 0
+    func get y() -> int { return this.c * 2 }
+    func set y(int v) { this.c = v + 1 }
+}
+Temp t = Temp()
+print(t.y)          # 0，走 getter
+t.y = 10            # 走 setter：c = 11
+print(t.c, t.y)     # 11 22
+```
+
+**运算符重载**：类里写 `func +(P o)` 这类方法（`+ - * / % == < >= <= >`），
+两边任一对象命中就走重载；返回 1/0 的比较运算符按布尔用。
+
+```esc
+class Vec {
+    int x = 0
+    func init(int a) { this.x = a }
+    func +(Vec o) -> Vec {
+        Vec r = Vec(0)
+        r.x = this.x + o.x
+        return r
+    }
+    func ==(Vec o) -> int { return this.x == o.x }
+}
+Vec a = Vec(3)
+print((a + Vec(4)).x)      # 7
+print(a == Vec(3))         # 1
+```
+
+**自定义 toString**：类里写 `func toString() -> str`，`print(o)`、`str(o)`、`f"{o}"`
+都会走它，没写才回落到默认的 `类名{字段: 值}`。
+
+```esc
+class Q {
+    int n = 2
+    func toString() -> str { return "Q!" + str(this.n) }
+}
+print(Q())                 # Q!2
+print(f"<{Q()}>")          # <Q!2>
+```
+
+**abstract / interface**：只有签名没有 `{}` 体的方法是抽象方法；
+`abstract class` 和 `interface` 都不能实例化，子类必须把抽象方法实现完，否则定义时就报错。
+
+```esc
+interface Shape {
+    func area() -> int
+    func name() -> str
+}
+
+abstract class Base : Shape {
+    int side = 1
+    func name() -> str { return "base" }     # 这里实现一半
+}
+
+class Sq : Base {
+    func area() -> int { return this.side * this.side }
+}
+Sq q = Sq()
+q.side = 4
+print(q.area(), q.name())    # 16 base
+print(q is Shape)            # 1
+```
+
+接口也能多继承，一个类可以实现多个接口：
+
+```esc
+interface Named { func name() -> str }
+interface Sized { func size() -> int }
+
+class Robot : Shape, Named, Sized {
+    func area() -> int { return 0 }
+    func name() -> str { return "r2" }
+    func size() -> int { return 7 }
+}
+Robot r = Robot()
+print(r is Named, r is Sized, r.size())   # 1 1 7
+```
+
+**方法当值**：`o.m` 不带括号时，把方法连 `this` 一起绑成一个函数值，可以存变量、传参。
+绑定时记的是对象本身（含 `b.inner.add` 这种字段路径），所以 `fn(10)` 里改的字段会写回原对象。
+
+```esc
+Counter c = Counter()
+var fn = c.add
+print(fn(10), c.n)    # 10 10
+```
+
+### 类属性（getter / setter）
+
+方法名写成 `get 名字` / `set 名字`，就变成属性：`o.x` 读调用 getter，`o.x = v` 写调用 setter。
+
+```esc
+class Box {
+    private int _v = 0
+    func get v() -> int { return _v }
+    func set v(int x) { _v = x * 10 }
+    func bump(int n) -> void { _v = _v + n }
+}
+Box b = Box()
+b.v = 3
+print(b.v)      # 30（走 setter：3 * 10）
+b.bump(5)
+print(b.v)      # 35
+```
+
+- 方法体里可以直接写字段名（`_v`），不用 `this._v`；参数或局部变量同名时它们优先，字段要写 `this.`。
+- 只写 `get` = 只读属性，只写 `set` = 只写属性。
+- getter 里可以调同类的方法（`this.方法()`）。
+
+### 运算符重载
+
+两种写法：写在类里（左操作数是 `this`），或者写在顶层。
+
+```esc
+# 1) 类内
+class P {
+    int x = 0
+    init func(int v) { x = v }
+    func +(P o) -> P { return P(x + o.x) }     # p + q
+}
+
+# 2) 顶层：参数个数就是元数（2 个 = 二元，1 个 = 一元）
+operator+(P a, P b) -> P { return P(a.x + b.x) }
+operator-(P a) -> P { return P(-a.x) }         # 一元负号
+operator==(P a, P b) -> bool { return a.x == b.x }
+operator<=>(P a, P b) -> int { return a.x - b.x }
+```
+
+能重载的符号：`+ - * / % ** == != < > <= >= & | ^ << >> ~ ! ??`，也能**自己造新符号**：
+
+```esc
+operator%%(int a, int b) -> int { return a * b + 7 }
+print(5 %% 3)        # 22
+print(2 + 5 %% 3)    # 28（新符号优先级最低，先算 2 + 5）
+```
+
+规则：
+
+- 形参写了类型就按类型挑：`operator+(int a, int b)` 和 `operator+(P a, P b)` 可以共存。
+- 类内写法优先于顶层写法，两层都没命中才走内置语义。
+- 一元运算符两边都能写：类内 `func -()` / `func ~()` / `func !()`，顶层 `operator-(P a)`。
+- `??` 一旦定义了重载就**不再短路**，两边都会求值，怎么取舍你自己在函数体里定；没定义时仍按「左边是 null 才取右边」的短路语义走。
+- `**` 和位运算的 `& | ^ << >>` 走同一套分派，定义了就会盖掉内置运算（`operator&(int a, int b)` 一写，`12 & 10` 就不再是位与）。
+- `&& ||` **不支持重载**：短路语义要保住（右边可能带副作用），需要的话写成普通函数或 `match`。
+- 新符号**必须先定义后使用**（词法按已注册的符号识别）。
+- 运算符自己的函数体里再写同一个符号会退回内置语义，所以 `operator+(int a, int b) { return a + b }` 不会无限递归。
+- `operator+=` 不用单独写：`p += q` 走的就是 `+`。
+
+### 下标重载 operator[]
+
+`operator[]` 两个形参：被下标的对象 + 下标。第二个形参的类型参与挑重载，所以整数键和字符串键可以并存。
+
+```esc
+class Vec {
+    array data = {10, 20, 30}
+}
+operator[](Vec a, int i) -> int { return a.data[i] * 2 }
+
+var v = Vec()
+print(v[0])            # 20
+print(v[1] + 1)        # 41
+```
+
+```esc
+struct Pair {
+    int a = 1
+    int b = 2
+}
+operator[](Pair p, int i) -> int {
+    if i == 0 { return p.a }
+    return p.b
+}
+operator[](Pair p, str k) -> int {
+    if k == "sum" { return p.a + p.b }
+    return 0
+}
+
+var pr = Pair()
+print(pr[0], pr[1], pr["sum"])   # 1 2 3
+```
+
+也可以整个接管字典的取键：
+
+```esc
+operator[](dict d, str k) -> str { return "key:" + k }
+var m = {"a": 1}
+print(m["a"])          # key:a
+print(m["zz"])         # key:zz（不再给 null）
+```
+
+规则：
+
+- 也能写成类内方法，左操作数就是 `this`：
+
+```esc
+class Counter {
+    array d = {0, 1, 2}
+    func [](int i) -> int { return d[i] + 100 }
+    func [](str k) -> int { return k == "len" ? 3 : -1 }
+}
+var c = Counter()
+print(c[0], c[2], c["len"])      # 100 102 3
+```
+
+- 类型对不上就退回内置：`array` / `string` 的内建下标照旧，`{7, 8, 9}[0]` 还是 `7`。
+- 链式下标逐级分派：`gr[1][0]` 里每一级都会先问一遍 `operator[]`。
+- **链式写回**（`g[1][0] = 9`）要求中间那一级的读版本返回 `ptr`，否则报 `chained write needs the read form of operator[] to return ptr` —— 中间级交回的是值拷贝，写不回去。
+- **多参下标**：读版本写几个形参，方括号里就给几个，`func [](str k, int def)` 用 `m["a", 0]` 调；写也一样，写版本多一个值形参 `func [](str k, int def, int v)`，用 `m["a", 0] = 5`（`+=` 这类复合赋值先走读版本）。没有重载会报 `multi-arg subscript needs operator[]`；多参只能出现在最后一级。
+- 没定义 `operator[](obj, str)` 时，`obj["字段"]` 仍按字段名取值。
+
+**写回**：形参多一个就是写（最后一个形参是要写进去的值），参数个数区分读写，和运算符「元数 = 形参个数」一致。
+
+```esc
+class Slots {
+    array d = {0, 0, 0}
+    func [](int i) -> int { return d[i] }            # 读：s[i]
+    func [](int i, int v) -> int { d[i] = v * 2 }    # 写：s[i] = v
+}
+var s = Slots()
+s[1] = 5
+print(s[1])        # 10
+s[1] += 3          # 先读 10，再写 (10+3)*2 = 26
+print(s[1])        # 26
+```
+
+顶层同理：`operator[](WVec a, int i)` 读，`operator[](WVec a, int i, int v)` 写。返回值忽略，只当过程用。`=` 和复合赋值（`+= -= *= /= %=`）、自增自减（`s[i]++`）都会走写回；**只定义了读版本时，写会直接报错**（`operator[] has no write form, add func [](idx, value)`），不会静默丢掉。
+
+**第三种写法：读版本返回 `ptr`**，一个方法同时管读写（返回的是槽，不是值）。
+
+```esc
+class Vec {
+    array d = {1, 2, 3}
+    func [](int i) -> ptr { return &d[i] }
+}
+var v = Vec()
+print(v[0])       # 1（读位置自动解引用）
+v[1] = 99         # 直接写进 d[1]，不用另写写版本
+v[2] += 10
+v[0]++
+```
+
+- `&字段[下标]` 在方法里可用：指向字段容器里的那个元素，容器是共享的，写回去能落到原对象上。
+- 只有容器元素能取地址。`&n`（`n` 是 `int` 字段）会报 `only container elements can be pointed to`——字段是值拷贝，指过去写不回来，所以不让指。
+- 字典缺键时写回会顺手建键：`m["b"] = 8` 能新增。
+- 方法里 `&名字` 的解析顺序是「局部变量/参数 → this 的字段 → 外层变量」，和普通 `名字[下标]` 一致。
+- 普通 `&变量[i]` 取的是变量里那个容器的元素，容器共享，写元素同步回原变量；指针不绑帧号，**函数返回后仍然有效**。所以顶层写成 `operator[](Box b, int i) -> ptr { return &b.d[i] }`（`b` 是形参）也不会 dangling。
+
+### 调用重载 operator()
+
+`operator()` 的第一个形参是被调用的对象，后面是实参。参数个数不同可以共存。
+
+```esc
+class Adder {
+    int base = 10
+}
+operator()(Adder a, int x) -> int { return a.base + x }
+operator()(Adder a, int x, int y) -> int { return a.base + x * y }
+
+var ad = Adder()
+print(ad(5))           # 15
+print(ad(3, 4))        # 22
+print(ad(3, 4) * 2)    # 44
+```
+
+只对没定义 `operator()` 的类型生效：`arr.len()`、`"abc".upper()`、`arr.map(...)` 这些内置方法不会被抢走。
+
+类内写法同理，左操作数是 `this`：
+
+```esc
+class Mul {
+    int k = 3
+    func ()(int x) -> int { return k * x }
+    func ()(int x, int y) -> int { return k * x + y }
+}
+var mu = Mul()
+print(mu(7), mu(2, 1))     # 21 7
+```
+
+```esc
+int n = 1
+ptr p = &n           # 指向变量
+*p = 2               # 解引用赋值
+print(n)             # 2
+
+ptr e = null         # 空指针
+if e == null { print("空") }
+print(*e)            # 解引用空指针 → 报错 line N: error: null pointer dereference
+```
+
+指针只在同一进程内有效，存的是「帧号 + 变量名」而不是裸地址，所以栈帧扩容也不会失效。
+
+### 数组
+
+```esc
+array a = {3, 1, 2}
+a.push(4)            # 原地追加，返回新长度
+a.pop()              # 弹出末尾，返回弹出的值
+a.insert(0, 9)       # 在下标 0 插入
+a.remove(1)          # 删掉下标 1
+a.sort()             # 原地排序（数字按数值、其余按文本）
+a.rsort()            # 原地倒序排
+a.reverse()          # 原地反转
+a.clear()
+
+a.len()  a.size()    # 长度（len(a) 也行）
+a.count()            # 同 len()；a.count(2) 是某个值出现的次数
+a.contains(2)        # 有没有这个值
+a.index(1)           # 第一次出现的下标，没有返回 -1（indexOf 也行）
+a.slice(0, 2)        # 切片，返回新数组
+a.concat({9, 8})     # 拼数组或单个值，返回新数组
+a.join("-")          # 用分隔符拼成字符串
+a.sum()  a.min()  a.max()
+a.first()  a.last()  # 首/尾，空数组给 null
+a.clone()            # 浅拷贝一份
+a.unique()           # 去重，返回新数组
+a.find(2)  a.findIndex(2)                       # 按值找（找不到：null / -1）
+a.find(func(x) { return x > 2 })                # 传函数当谓词，返回第一个满足的
+a.every(func(x) { return x > 0 })               # 全都满足给 1
+a.some(func(x) { return x > 2 })                # 有一个满足就给 1
+a.sorted()  a.rsorted()  a.reversed()   # 返回新数组，不改原数组
+a.map(func(x) { return x * 2 })
+a.filter(func(x) { return x > 2 })
+a.each(func(x) { print(x) })
+a.reduce(func(acc, x) { return acc + x }, 0)
+```
+
+新增的一批方法：
+
+```esc
+a.avg()                                # 平均值
+a.maxBy((x) => x.k)  a.minBy((x) => x.k)      # 按回调挑最大/最小元素
+a.flat()  a.flat(2)                    # 拍平，可指定深度
+a.flatMap((x) => {x, x * 2})           # map 后拍平一层
+a.chunk(3)                             # 每 3 个一组
+a.fill(0)                              # 全部填成 0
+a.shuffle()                            # 洗牌（原地 + 返回）
+a.removeIf((x) => x % 2 == 0)          # 删掉满足的，返回删了几个
+a.splice(1, 2)                         # 从下标 1 删 2 个，返回删掉的元素
+a.sort((x, y) => x < y)                # 传比较器：cmp(x,y) 为真表示 x 在前
+a.findLast((x) => x > 2)               # 从尾往前找，返回元素（没有 null）
+a.findLastIndex((x) => x > 2)          # 从尾往前找，返回下标（没有 -1）
+a.groupBy((x) => x % 2)                # 按回调的返回值分组：{0: [2, 4], 1: [1, 3]}
+```
+
+`pop` / `first` / `last` / `min` / `max` 在空数组上返回 `null`（不报错）。
+
+`slice` 的 start / end 都可以是负数（从尾部数）。
+
+### 数组 / 字典的引用语义
+
+数组和字典是**引用**：赋值、传参、放进字段都不复制，拿到的是同一份数据。
+
+```esc
+array a = {1, 2}
+array b = a
+b.push(3)
+print(a)             # [1, 2, 3] —— a 也变了
+
+func addZero(array xs) -> void { xs.push(0) }   # 传进去就是调用方那个数组
+addZero(a)
+print(len(a))        # 4
+
+array c = a.clone()  # 要独立副本就 clone()
+c.push(99)
+print(a)             # [1, 2, 3, 0] —— 不受影响
+```
+
+对象本身仍是值语义（`Dog d2 = d` 会复制字段），但对象字段里的数组/字典还是共享的那一份。
+
+### 三路比较器
+
+比较器可以返回 bool（真 = x 在前），也可以返回整数（负数 x 在前、0 相等、正数 y 在前）。
+语言会自己判断是哪种：拿一对不相等的元素正反各调一次，返回值里出现 `<0` 或 `>1` 就按三路处理。
+
+```esc
+func asc(int x, int y) -> int { return x - y }     # 三路
+func desc(int x, int y) -> int { return y - x }
+print({3, 1, 2}.sorted(asc))               # [1, 2, 3]
+print({3, 1, 2}.sorted(desc))              # [3, 2, 1]
+print({3, 1, 2}.sorted((x, y) => x < y))   # [1, 2, 3]  bool 谓词照旧
+```
+
+`sort` / `rsort` / `sorted` / `rsorted` / 内置 `sorted(arr, cmp)` 全走这一套。
+
+```esc
+dict d = {"a": 1, 2: "b"}
+d["c"] = 3           # 新增/改写
+d["a"]              # 取，取不到是 null
+d.len()  d.size()  d.count()
+d.keys()  d.values()  d.items()     # 返回数组
+d.has("a")  d.contains("a")
+d.get("a", 0)        # 带默认值
+d.set("d", 4)
+d.remove("a")        # delete 也行
+d.clear()
+d.merge({"e": 5})    # 原地合并，返回合并后的键数
+d.map((k, v) => k)                  # 转成数组，回调拿 (key, value)
+d.filter((k, v) => v > 1)           # 返回新字典（不改原字典）
+d.forEach((k, v) => { print(k, v) })     # each 是别名
+d.invert()                          # 键值互换，返回新字典
+d.pick({"a", "c"})  d.omit({"a"})   # 只留 / 去掉这些键，返回新字典
+d.clone()                           # 浅拷贝一份新字典（键顺序照抄）
+```
+
+**顺序是插入顺序**：打印、`keys()` / `values()` / `items()`、`foreach k, v in d`、`forEach`、
+`map` / `filter` / `pick` / `omit` / `invert`、`clone()` 全部按「键第一次被放进来」的次序走，
+删掉再加会跑到最后。`enum` 也吃这一套（按声明顺序）。
+
+```esc
+var d = {"b": 2, "a": 1, "c": 3}
+print(d)                 # {b: 2, a: 1, c: 3}（不是按字母排）
+d["z"] = 26
+d.remove("b")
+print(d.keys())          # [a, c, z]
+```
+
+`d.name(值)` / `d.keyOf(值)` 按值反查键名（找不到给 `null`），`d.value(键名)` 按键名取值，`enum` 反查就靠这两个。
+
+字面量里的数字键（`{1: "a"}`）会按字符串存，`d[1]` 和 `d["1"]` 是同一个键。泛型标注 `dict<K, V>`
+会连**键**一起校验：`func kv<K, V>(dict<K, V> m)` 传进一个字符串键和数字键混用的字典会报
+`m mixes str and num keys, so K cannot be one type`；纯字符串键按 `str`、纯数字键按 `num` 参与一致性检查。
+
+### 字符串
+
+原生字符串方法（长度和下标都按 UTF-8 字符算）：
+
+```esc
+str s = "Hello World"
+s.len()  s.size()
+s.upper()  s.lower()          # toUpper / toLower 是别名
+s.trim()  s.ltrim()  s.rtrim()          # trimLeft / trimRight 是别名
+s.contains("World")  s.has("x")
+s.find("o")           # 首次出现位置，没有 -1（index / indexOf 同义）
+s.reverse()           # 字符倒序，返回新字符串
+s.startsWith("He")  s.endsWith("ld")
+s.replace("l", "L")
+s.repeat(3)
+s.substr(1, 5)        # 从字符下标 1 取 5 个；slice 同义
+s.at(0)               # 单个字符
+s.split(" ")          # 切成数组
+s.chars()             # 逐字符数组
+s.count()             # 字符数；s.count("an") 是子串出现次数
+s.toInt()             # 转整数，读不到数字给 0
+s.toFloat()           # 转浮点
+{1, 2, 3}.join("-")   # 数组 join
+```
+
+补充方法（都按 UTF-8 字符算）：
+
+```esc
+"7".padLeft(3, "0")           # 007，padStart / padRight / padEnd 也认
+"hello world".capitalize()    # Hello world（只首字母）
+"hello world".title()         # Hello World（每个词首字母）
+"abcdef".charAt(-1)           # f，char 同义
+"abcdef".substring(1, 3)      # bc（end 是下标，可为负）
+"abcdef".substring(2)         # cdef（只给起点就是到结尾）
+"a\nb\nc".lines()             # {a, b, c}，splitLines 同义
+"中文".byteLen()              # 6（字节数，不是字符数）
+"a-b-c".replaceAll("-", "+")  # a+b+c（全部替换；replace 只换第一个）
+"abcdef".charCodeAt(0)        # 97（码点；codePointAt / ord 同义）
+"abcdef".at(-1)               # f（at / charAt 都支持负下标）
+```
+
+### 字符串插值
+
+`"..."` 里写 `${表达式}` 会算出来插进去；`f"..."` 的 `{表达式}` 是老写法，两者可以混用。
+
+```esc
+int n = 42
+str s = "abc"
+print("n=${n}, s=${s}")            # n=42, s=abc
+print("算术：${(n + 1) * 2}")      # 算术：86
+print("方法：${s.len()}")          # 方法：3
+print("转义：\${n}")               # 转义：${n}
+print(f"f-string：{n}")            # f-string：42
+```
+
+- `${}` 里放任何表达式：算术、比较、方法调用、函数调用、下标。
+- `\${` 输出字面量 `${`。
+- `r"..."` 原样字符串不插值；`f"..."` 仍按 `{}` 插值，两套互不干扰。
+
+```esc
+import "utils.esc"             # 直接把模块的顶层变量/函数拉进当前作用域
+import "math.esc" as m         # 收进命名空间 m，用 m.sqrt(...) 调用
+import utils.esc               # 不加引号也行（路径里可以有 . / .. 和数字）
+import ../lib/math.esc as m
+```
+
+报错统一带行列号：`line 7:20: error: undefined var nosuchvar`（`catch` 拿到的字符串也是这个格式）。
+
+只给文件名时依次搜索：当前工作目录 → 脚本目录及往上三级 → exe 目录及其上一级 → `$ESC_LIB`，
+每一层都先试原样，再试 `<目录>/lib/`，没写扩展名还会自动补 `.esc`。所以：
+
+```esc
+import time            # 裸名直接命中 lib/time.esc
+import "rand.esc" as rnd
+import lib/str.esc     # 带目录的相对路径，会按脚本目录往上找
+```
+
+不带 `as` 的 import 除了把模块成员拉进当前作用域（老行为），还会**按文件名自动挂一个命名空间**，
+两种写法都能用：
+
+```esc
+import time
+print(today())          # 注入式
+print(time.today())     # 命名空间式
+time.sleep(100)         # 命名空间里没有的名字，会退回语言内置函数
+```
+
+模块名恰好是关键字时（`str.esc` 的 `str`）不能当命名空间用，只做注入式导入，`str(x)` 仍是类型转换。
+
+同一个文件只会执行一次（按规范化路径去重）。不同模块里的同名函数互不覆盖（`sys.info` 和 `log.info` 可以共存）。
+同名文件优先：当前目录有 `rand.esc` 就不会去 `lib/` 找。
+
+#### export：只公开一部分
+
+模块里给顶层定义加 `export`，导入时就只看得见加了的那些；一个 `export` 都不写的模块按老规矩全部公开。
+
+```esc
+# lib/mymod.esc
+export func add(int a, int b) -> int { return a + b }
+export int VERSION = 3
+func secret() -> int { return 42 }     # 没写 export，外面看不见
+```
+
+```esc
+import lib/mymod.esc
+print(add(1, 2), VERSION)      # 3 3
+print(secret())                # error: undefined var secret
+
+import lib/mymod.esc as m
+print(m.keys())                # [VERSION, add]
+```
+
+- 能导出的：`func`、顶层变量 / 常量、`enum`、`class` / `struct`。
+- 没导出的 `class` / `struct` 在主脚本里按"不存在"处理（报 `undefined var Xxx`），但模块自己的函数
+  照样能用它，也能把它作为返回值带出来。
+- 主脚本里写 `export` 不报错，也没有任何影响。
+
+```esc
+enum Color { RED, GREEN, BLUE }          # 0 1 2
+enum Level { LOW = 1, MID, HIGH = 10 }   # 1 2 10，后面的接着往上加
+
+print(Color.GREEN)      # 1
+print(MID)              # 2，成员名也能裸用
+foreach k, v in Color { print(k, v) }    # 枚举本身就是个字典
+```
+
+### throw
+
+```esc
+func check(int age) -> void {
+    if age < 0 { throw "age must be >= 0" }
+}
+
+try {
+    check(-1)
+} catch e {
+    print("抓到: " + e)          # 抓到: age must be >= 0
+}
+```
+
+`throw 值` 在 `try` 里跳到 `catch`，没有 `try` 就直接中止（退出码 2，会把调用栈打出来）。
+**抛出的值原样带走**：`throw {"code": 404, "msg": "x"}` 在 `catch` 里能直接 `e.code`。
+
+#### 内置异常基类 Error
+
+`Error` 是语言自带的类，`class X : Error` 就能当异常用；它带 `message` 字段和 `toString()`，
+`init func(string m)` 直接可用，子类可以加自己的字段。
+
+```esc
+class MyErr : Error {
+    init func(string m) { super.init(m) }
+}
+Error e = MyErr("boom")
+print(e.message)       # boom
+print(e.toString())    # boom
+
+class HttpErr : Error {
+    int code = 0
+    init func(int c, string m) {
+        super.init(m)
+        this.code = c
+    }
+}
+print(HttpErr(404, "not found").code)     # 404
+
+class PlainErr : Error {}                 # 不写 init 就用继承来的
+print(PlainErr("bad input").message)      # bad input
+```
+
+```esc
+try {
+    print(nosuchvar)          # 这一句会抛错
+    print("不会执行")
+} catch (e) {
+    print("抓到: " + e)        # e 是 "line 2: undefined var nosuchvar"
+}
+print("继续执行")
+```
+
+`try` 里能兜住运行期错误（未定义变量、下标越界、类型不对、`*null` 等），
+也能兜住**语法错误**和 `exit(n)`：
+
+```esc
+try {
+    x =                      # 语法错误：「unexpected token」
+} catch e {
+    print("caught: " + e)    # caught: line 2:8: unexpected token
+}
+print("继续")                # 继续
+
+try {
+    exit(3)
+} catch e {
+    print("caught exit:", e) # caught exit: 3，程序不退出
+}
+```
+
+`exit(n)` 被 `try` 接住后，`e` 的类型是 `int`、值就是那个退出码；没被接住时仍然是真退出，
+带 `finally` 的写法会先跑完 `finally` 再按原码退出。
+
+**多个 catch，按类型匹配**（从上往下，第一个匹配的接住）：
+
+```esc
+try {
+    throw {"code": 4001, "msg": "除零"}
+} catch (int e)  { print("int") }
+  catch (dict e) { print("dict", e.code, e.msg) }   # 命中
+  catch (e)      { print("兜底", e) }
+```
+
+类型可以写 `int/float/str/chr/array/dict/ptr`，也可以写类名（`catch (MyErr e)`，子类算匹配）；
+`catch (e)` 是兜底。**异常的结构化信息**随时能取：
+
+```esc
+print(lastError().type, lastError().message, lastError().line)
+print(lastError().stack)      # "    in f() (called at line 12)\n..."
+print(stackTrace())           # 当前调用栈：[{func, line}, ...]
+```
+
+`finally` 不管有没有出错都会跑，可以单独跟 `try` 用（不写 `catch` 时错误照样往外抛）：
+
+```esc
+func load() -> int {
+    try {
+        if noFile { throw "no file" }
+        return 1
+    } finally {
+        print("close")           # 先打 close，再把异常继续往外抛
+    }
+}
+
+try {
+    load()
+} catch e {
+    print("outer: " + e)         # outer: no file
+}
+```
+
+`catch` 后的变量名加不加括号都行（`catch e` / `catch (e)`）。
+
+### 解构
+
+四种写法都能用，右边只要是「元素够用的数组」就行：
+
+```esc
+let [a, b] = {1, 2}              # 方括号模式，按位置取，多余的元素丢掉
+let [x, y, z] = {10, 20, 30}
+int p, q = {7, 8}                # 声明端直接写成名字列表
+var s, t = pair()                # 右边是任意返回数组的表达式
+```
+
+```esc
+func three() { return 1, 2, 3 }
+var c, d, e = three()            # 三个名字接三个返回值
+
+array row = {4, 5}
+int m, n = row                   # 从数组解构到新变量
+
+int u = 0
+int v = 0
+u, v = row                       # 已经声明过的变量：u, v = 数组 也按位置拆
+print(u, v)                      # 4 5
+```
+
+元素个数不够会报 `destructuring needs N values, got M`（多声明形式报 `declaration needs N values, got M`）；
+只给一个非数组的值又有多个名字时，前面的名字拿值、剩下的取类型默认值，不报错。
+
+### 内置函数
+
+| 函数 | 说明 |
+|---|---|
+| `print(...)` | 打印，多个值用空格分隔 |
+| `input([提示])` | 读一行 |
+| `len(x)` | 长度（字符串按字符数） |
+| `type(x)` / `typeof(x)` | 类型名，如 `"int"` `"array"` `"null"`；对象给类名（`"Dog"`），配合 `x is Dog` 判断 |
+| `int(x) float(x) str(x) chr(x) ord(s)` | 转换 |
+| `format(格式, ...)` | `{}` `{0}` 占位，也支持 C 风格 `%d %i %s %f %x %X %o %c %%` 和宽度/精度 |
+| `exit(码)` | 结束进程，码给系统 |
+| `sleep(秒)` | 睡眠（可带小数） |
+| `now()` `nowMs()` `timeParts([ts])` `makeTime(...)` | 时间 |
+| `getenv(名[, 默认])` `cwd()` | 环境变量 / 当前目录 |
+| `exists(路径)` `isDir(路径)` `isFile(路径)` `fileSize(路径)` | 文件信息 |
+| `readDir(目录)` `mkdir(路径)` `removeFile(路径)` `renameFile(旧, 新)` | 目录与文件操作 |
+| `readText(路径)` `writeFile(路径, 内容)` `appendFile(路径, 内容)` | 文本读写 |
+| `substr(s, 起, 个数)` `upper(s)` `lower(s)` `trim(s)` `split(s, 分隔)` `join(数组, 分隔)` `find(s, 子)` `replace(s, 旧, 新)` | 字符串函数式写法 |
+| `abs min max pow floor ceil round sqrt` | 数学；`min/max` 可以给多个值或一个数组 |
+| `assert(条件[, 消息])` `panic(消息)` | 断言 / 主动中断（都报 error） |
+| `range(n)` `range(a, b)` `range(a, b, 步长)` | 生成数组，右开区间 |
+| `enumerate(数组)` | `{{0, 值}, {1, 值}, ...}` |
+| `zip(a, b, ...)` | 拉链成二维数组，取最短 |
+| `sorted(数组[, 1])` `sorted(数组, 比较器)` | 排序后返回新数组，第二参给 1 是降序 |
+| `rand()` `randInt(a, b)` | 随机数 |
+| `reMatch(s, 模式)` `reFullMatch` `reFind` `reFindAll` `reReplace` `reReplaceFirst` `reSplit` `reGroups` | 正则（ECMAScript 语法，按字符匹配：中文算一个字符），更好用的封装见 `lib/regex.esc` |
+| `lastError()` | 最近一次异常的 `{type, message, line, stack}`，`catch` 之后取 |
+| `stackTrace()` | 当前调用栈 `[{func, line}, ...]` |
+
+`\w` / `\d` / `\b` 都按字符判断：`\w` 认汉字（`张三丰` 匹配 `\w+`），`\d` 也认全角数字（`８８`）；
+正则匹配用 `=~` / `!~` 更顺手：`if s =~ "\\d+" { ... }`。
+
+用户自己定义的函数优先于同名的内置函数。
+
+## 标准库
+
+`lib/` 下 29 个模块：math、array、str、io、fmt、rand、num、algo、set、dict、path、json、csv、mat、
+time、sys、text、stats、data、stack、queue、deque、heap、bitset、list、codec、log、test、regex。
+清单和每个模块的函数表见 `lib/README.md`。
+
+```esc
+import "math.esc" as m
+import "stats.esc" as st
+
+print(m.sqrt(16.0), m.PI)
+print(st.mean({1, 2, 3}), st.stddev({1, 2, 3}))
+```
+
+正则（`lib/regex.esc`，底层是内置的 `reXxx`）：
+
+```esc
+import "regex.esc" as re
+
+print(re.test("abc123", "\\d+"))            # 1
+print(re.findAll("a1 b22", "\\d+"))         # {1, 22}
+print(re.replace("a1b2", "\\d", "#"))       # a#b#
+print(re.fullMatch("2024-01-02", re.DATE))  # 1
+print(re.groups("2024-01-02", "(\\d+)-(\\d+)"))   # {2024, 01}
+```
+
+常用模式常量：`EMAIL` `URL` `IPV4` `PHONE` `DATE`。
+
+### 标准容器
+
+`data.esc` 是函数式的那套（数组表示、操作返回新值）；下面六个是对象式的，
+`newXxx()` 造出来之后方法原地改自己，直接 `s.push(x)`：
+
+| 模块 | 类型 | 主要方法 |
+|---|---|---|
+| stack.esc | 栈 Stack | `newStack()`，push/pop/peek/len/isEmpty/clear/toArray |
+| queue.esc | 队列 Queue | `newQueue()`，push/pop/front/back/len/isEmpty/clear/toArray |
+| deque.esc | 双端队列 Deque | `newDeque()`，pushFront/pushBack/popFront/popBack/get/front/back |
+| heap.esc | 二叉堆 Heap | `newMinHeap()`/`newMaxHeap()`/`heapify(数组, 1)`，push/pop/peek/len/toArray |
+| bitset.esc | 位集合 BitSet | `newBitSet(n)`，set/clearBit/flip/get/count/reset/toArray |
+| list.esc | 动态列表 List | `newList()`/`listOf(数组)`，insertAt/removeAt/indexOf/has/reverse/sort/map/filter/slice |
+
+```esc
+import "stack.esc" as stack
+import "heap.esc" as heap
+
+let s = stack.newStack()
+s.push(1)
+s.push(2)
+print(s.pop(), s.len(), s.isEmpty())    # 2 1 0
+
+let h = heap.newMinHeap()               # 换成 newMaxHeap() 就是大顶堆
+h.push(5)
+h.push(1)
+print(h.peek(), h.pop())                # 1 1
+```
+
+空容器上 `pop()/peek()/front()/back()` 返回 `null` 不报错；越界的
+`get/set/insertAt/removeAt` 静默忽略或返回 `null`。
+
+## 格式化与检查
+
+```bat
+esc\esc.exe --check test\if.esc     :: 语法结构对不对（不执行）
+esc\esc.exe --lint  test\if.esc     :: 风格问题，输出 文件:行: 级别 说明
+esc\esc.exe --fmt   test\if.esc     :: 格式化结果打到屏幕
+esc\esc.exe --fmt   test\if.esc --write   :: 原地重写
+```
+
+`--lint` 的级别：`E` 必须改（会真的报错），
+`F` 可自动修（TAB、行尾空白、连续空行、BOM、CRLF、末尾无换行），`W` 只是提醒（超长行、`else if`）。
+
+`--fmt` 只做不改变语义的事：TAB 换成 4 空格、去行尾空白、连续空行压成一行、统一 LF、末尾补换行，
+另外顺手理顺一行之内的空格——逗号后一个空格、`==` `!=` `<=` `>=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `&&` `||` `??` `->` `=` 两侧各一个空格、`{` 前一个空格、`:` 后一个空格（`[]` 里切片的冒号除外）；`<=>`、`=>`、`=~` 原样放过。
+
+刻意不动的东西：`+ - * / % < >`（负号、指针 `int*`、泛型 `f<T>` 会全部歧义）、括号内侧空格、缩进重排。
+缩进重排尤其不能做：esc 同时支持 `if x:` 冒号块和 `{}` 花括号块，靠缩进猜层级会改坏语义。
+同一份文件格式化两遍结果逐字节相同（幂等），29 个 `lib\*.esc` 格式化后 `--check` 全绿、跑全量测试仍是 100/100。
+
+## 断点调试
+
+```bat
+esc\esc.exe --debug test\sort.esc                  :: 进调试提示符，不预设断点
+esc\esc.exe --debug test\sort.esc --break 3,12     :: 第 3、12 行各一个断点
+```
+
+停住时会打印当前行（`->` 标出）、前后两行上下文和一个变量表。提示符里：
+
+| 命令 | 作用 |
+|---|---|
+| `n` / `s` | 单步，执行到下一语句再停 |
+| `c` | 继续跑，直到下一个断点或结束 |
+| `v` | 列出当前作用域和调用栈里各帧的变量 |
+| `p <表达式>` | 就地求值打印，比如 `p total + 1`、`p arr.len()` |
+| `b N` / `db N` / `bl` | 加断点 / 删断点 / 列出全部断点 |
+| `bt` | 调用栈（函数名 + 行号） |
+| `l` | 打印当前行附近的源码 |
+| `h` | 命令帮助 |
+| `q` | 直接退出（退出码 0） |
+
+断点挂在语句级：函数体、循环每一轮、`import` 进来的模块语句都能停。stdin 断了（比如管道喂完、或者 `Ctrl+Z`）会自动退出调试、把剩下的程序跑完。
+
+## 测试
+
+```bat
+run_all.bat                  :: 跑 test\*.esc，结果写 _run\
+run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
+```
+
+判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
+其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。
+当前 `total 85 (negative 19) / pass 85 / fail 0`，64 个正常用例有基线（`libmodules`、`sysbuiltin`
+的输出含时间戳/临时路径，故意不建基线）。`test\modern2.esc` 演示 `?.`、`else if`、`try/finally`、
+前缀 `++`、可变参数、静态方法、`is`/`typeof` 和闭包；`test\newfeat3.esc`、`test\newfeat4.esc`、
+`test\oop3.esc`、`test\regexlib.esc` 覆盖容器方法、语法糖、访问器 / 运算符重载 / 抽象类和正则库；
+`test\relax.esc` 覆盖箭头函数类型注解与语句体、方法当值回写、`bool`、静态方法引用参数、正则按字符；
+`test\alias.esc` 覆盖 using 别名（读写一致、别名链、函数/内置别名、引用参数、局部遮蔽）；`test\relax2.esc` 覆盖多继承、`=~` / `!~`、多 catch 与类型匹配、结构化异常、错误栈、`\w` 认中文；
+`test\closure_ref.esc` 覆盖闭包引用捕获（改外层、外层改动可见、两闭包共享、循环各轮独立、容器不被写坏）；`test\refsem.esc` 覆盖数组/字典引用语义（赋值共享、传参共享、`clone()` 独立副本、类字段默认值各实例一份）；
+`test\nsgen.esc` 覆盖命名空间（含嵌套、外部改写、内外同名函数）和泛型（`<T>`、`array<T>`、兜底重载、`array<int>` 声明）；
+`test\dictorder.esc` 覆盖字典插入序（打印 / keys / values / items / foreach / map / filter / pick / omit / invert / clone / clear 后重填 / enum 顺序）；
+`test\matchyield.esc` 覆盖 `match` 表达式（多值、区间、`default`、无命中给 null）和 `yield`（函数 / 方法 / 静态方法 / lambda）；
+`test\nsclass.esc` 覆盖命名空间内的 class / struct / enum 隔离（全名访问、块内裸名、与全局同名类共存）；
+`test\generic_ok.esc` / `test\generic_mismatch_error.esc` 覆盖泛型实参一致性（同类型通过、`T` 收到 int 又收到 str 报错）；
+`test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；
+`test\generic.esc` 覆盖泛型单态化（`T s = xs[0]` 能声明变量、`array<T>`、类名绑定 `pick<T>`、`type` 分辨 int/float）；
+`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）。
+
+新增用例：正常用例写 `test\xxx.esc`，故意报错的负例写 `test\xxx_error.esc`。
+重建全部基线：`run_all.ps1 -WriteBaseline`。`test\_mods\` 里是 `import` 用的辅助模块，不参与跑测。
+
+## 打包成独立 exe
+
+```bat
+esc\esc.exe --build test\lib.esc myapp.exe
+```
+
+它会把脚本和 import 到的库内容一起嵌进生成的 cpp，再调 g++ 编译。产出的 exe 拷到任何目录都能跑，
+不需要旁边的 `lib\`。
+
+## 性能
+
+```bat
+esc\esc.exe bench\bench.esc
+```
+
+六项基准（循环、函数调用、数组 push、字典写入、字符串拼接、递归 fib），打印毫秒。
+改解释器前后各跑一次对比同一行即可。本机（i5-1135G7）的最近一次记录在 `bench\REPORT.md`：
+一次简单循环迭代约 3.4 µs、函数调用约 5 µs，空闲机器上波动 ±30%。
+
+## VS Code 扩展
+
+`vscode-esc\esc-0.6.1.vsix`，包含语法高亮（enum/throw/private/static/`is`/`finally`/`?.`/`...`/`..` 区间/`=~`/`!~`/`using`/`namespace`/`match`/`yield`/`step`）、括号配对、缩进规则和 40 个代码片段（含箭头函数 / defer / getter / setter / 运算符重载 / 抽象类 / 正则 / 命名空间 / 泛型）。
+
+0.3.0 起带语言服务（`extension.js`，不依赖任何 npm 包），0.4.0 补了成员补全，0.5.0 加了文件图标主题，0.6.0 补齐补全、格式化与调试入口：
+
+- **诊断**：打开、保存时对当前文件跑 `esc --check`，把 `line L:C: error: ...` 画成红色波浪线；命令面板有 `EasyScript: 检查当前文件`。
+- **补全**：关键字（含 `export` / `operator` / `init` / `get` / `set` / `string`）+ 内建函数 + `lib` 模块名 + 当前文件里的符号。带 `.` 时按 owner 分情况：
+  - `p.`（`P p = P()` 或 `P p` 都认）→ `P` 的字段、方法、getter/setter，**连同父类继承来的**；
+  - `this.` → 当前光标所在类的全部成员；`super.` → 只列父类成员；`P.` → 只列 `static` 成员；
+  - `str.`（`import lib/str.esc`，不带 as）→ 模块顶层函数（裸 import 时文件名就是命名空间）；
+  - `j.`（`import lib/json.esc as j`）→ 该模块的导出；模块里写了 `export` 就只列 `export` 的，不漏私有函数；
+  - 认不出的 `xxx.` 返回空，不乱弹关键字。
+  - `operator+` / `operator%%`、`init func(...)`、`get x` / `set x`、`export class` 都会被识别进补全和大纲。
+- **格式化**：`Shift+Alt+F`（或右键「格式化文档」）调 `esc --fmt`，中间写临时文件。做逗号后空格、`== != <= >= += -= *= /= %= &= |= ^= && || ?? -> =` 两侧空格、`{` 前空格、`:` 后空格（`[]` 内切片除外）；刻意不动 `+ - * / % < >` 和缩进重排（会和负号/指针/泛型 `f<T>`、冒号块打架）。重复格式化结果不变。
+- **调试**：右键「EasyScript: 用当前行当断点调试」→ 终端里起 `esc --debug <file> --break <当前行>`，提示符下 `n` 单步 / `c` 继续 / `v` 看变量 / `p <表达式>` 求值 / `b N`、`db N`、`bl` 管断点 / `bt` 调用栈 / `q` 退出。
+- **跳转定义 / 悬停**：`F12` 在当前文件和 workspace 里其它 `.esc` 里按名字找定义，悬停显示定义那一行。
+- **文档大纲**：大纲面板列出全部符号。
+- **文件图标**（0.5.0）：`.esc` 是蓝底白 E 的方块，另配了代码 / 文本 / 配置 / 网页 / 图片 / 脚本几类常见扩展名和文件夹图标。启用方式：命令面板 → `文件图标主题` → 选 `EasyScript Icons`，或者设置里 `"workbench.iconTheme": "esc-icons"`。
+
+解释器路径默认先找 `<工作区>/esc/esc.exe`，再退回 PATH 里的 `esc`；也可以在设置里填 `esc.executable`。
+
+```bat
+code --install-extension vscode-esc\esc-0.6.1.vsix
+```
+
+改完扩展源码重新打包：`cd vscode-esc; .\pack.ps1`（版本号取自 `package.json`）。补全逻辑不依赖 VS Code 运行，`cd vscode-esc; node test-completion.js` 可以离线验一遍（46 项）。
+
+## 已知限制
+
+- 默认攒错误：报错跳过继续跑，末尾 `[共 N 处错误]`、退出码 1；`--stop-on-error` 才首错即停。
+- `bool` 仍是 `int` 的别名（不做真假约束、能参与算术），但 `true`/`false` 字面量、比较与逻辑运算的结果、
+  `exists()`/`has()`/`startsWith()` 这类返回真假的函数会带「布尔」标记，打印成 `true`/`false`；
+  标记随赋值和进容器保留，走 `int(b)`、`b + 0` 这类运算后回到普通 `1`/`0`。
+- 数组/字典是引用语义（`b = a` 是同一份），要独立副本用 `.clone()`（浅拷贝，元素里的数组仍共享）；`deepCopy` 只用在类字段默认值初始化上。
+- 对象字段是严格检查的：读一个类里没声明、对象上也没赋值过的字段会报 `X.y is not a field`（不再静默给 `null`）；
+  先 `o.y = 1` 动态加上的字段之后能正常读。字典缺键仍按老规矩给 `null`。
+- 整数是 64 位有符号：`+ - * **` 溢出会报 `integer overflow in ...` 并按补码回绕继续算（不 abort）；整数除零仍报 `divide by zero`。
+- 递归上限 12000 层，栈给到 32MB（编译要带 `-Wl,--stack,33554432`，`--build` 已经加好）。
+- 报错时的调用栈最多显示 12 层（最内 8 层 + `... N more frames ...` + 最外 4 层），太深就折叠中间。
+- 函数里改全局变量要先 `global x`，或者用引用参数 `int &v`。
+- 闭包按引用捕获：闭包改的就是外层那个变量（外层也跟着变）；循环里创建的闭包仍各轮独立。
+- 方法当值盯住的是原对象/字段槽，所以 `var f = o.add; f(1)` 会回写 `o`；但对象已经销毁或
+  所在数组已经重分配之后再调 `f()` 属于未定义行为（普通变量、字段链 `b.inner.add` 都安全）。
+- 泛型是**运行期推断 + 调用点单态化**：同一个 `T` 在一次调用里必须收到同一类值
+  （`int`/`float` 算一类，`null` 不参与绑定），`array<T>` / `dict<K, T>` 的元素也查。推得出具体类型时
+  给这个调用点换一份把 `T` 写成具体类型的函数体（所以函数体里能用 `T` 声明变量）；`int` 和 `float`
+  混着来时退化成动态版，不做跨调用的类型擦除强转。
+- `yield` 是**惰性生成器**（Win32 fiber 实现）：调用只造对象，`next()` 才跑到下一个 `yield`，
+  `for in` 边取边跑，`print` 时才整体展开成数组。方法里的 `yield` 仍是收集式。
+- 生成器不能重头再跑（`next()` 到 `done()` 就结束），要重来就再调一次函数；生成器的 fiber 栈
+  1 MB，深递归的生成器会比普通函数更早撞栈。
+- 正则按字符匹配（中文算一个字符），`\w`/`\d` 也认中文与全角数字，ECMAScript 语法。
+- 多继承只是「字段摊平 + 方法先左后右查找」，没有虚继承：两个父类有同名字段时子类只保留一份。
+- 中文路径全面可用（argv、`readDir`、`exists`、`import`，以及 `--build` 拼给 g++ 的命令行
+  都会先转成 ANSI）。

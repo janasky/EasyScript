@@ -1,0 +1,4 @@
+// EasyScript resource script: embed esc.ico into esc.exe
+// ID 1 = application icon (taskbar / window / file properties)
+
+1 ICON "esc.ico"

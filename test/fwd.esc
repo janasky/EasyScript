@@ -1,0 +1,18 @@
+func isEven(int n) -> int {
+    if n == 0 { return 1 }
+    return isOdd(n - 1)
+}
+func isOdd(int n) -> int {
+    if n == 0 { return 0 }
+    return isEven(n - 1)
+}
+print("mutual:", isEven(10), isOdd(10), isEven(7))
+
+print("fwd:", later(3))
+func later(int x) -> int { return x * 2 }
+
+func fact(int n) -> int {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+print("fact:", fact(6))

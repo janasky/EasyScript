@@ -1,0 +1,14379 @@
+#include <iostream>
+#include <string>
+#include <vector>
+#include <cctype>
+#include <cstdio>
+#include <cmath>
+#include <variant>
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <deque>
+#include <map>
+#include <set>
+#include <cstring>
+#include <cstdarg>
+#include <cstdlib>
+#include <memory>
+#include <functional>
+#include <chrono>
+#include <regex>
+#include <thread>
+#include <ctime>
+#include <dirent.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <unistd.h>
+#endif
+
+// 只用 kernel32 的两个导出函数，不引入 <windows.h>
+// （注意：winnt.h 里的枚举成员 TokenType 会和我们自己的 enum TokenType 撞名，
+//   一旦 #include <windows.h> 就会出现 "'TokenType' does not name a type"）
+#ifdef _WIN32
+extern "C" __declspec(dllimport) unsigned long __stdcall GetConsoleProcessList(unsigned long *list, unsigned long count);
+extern "C" __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned int cp);
+extern "C" __declspec(dllimport) int __stdcall SetConsoleCP(unsigned int cp);
+extern "C" __declspec(dllimport) unsigned int __stdcall GetConsoleOutputCP(void);
+extern "C" __declspec(dllimport) unsigned int __stdcall GetConsoleCP(void);
+extern "C" __declspec(dllimport) void *__stdcall GetStdHandle(int nStdHandle);
+extern "C" __declspec(dllimport) unsigned long __stdcall GetFileType(void *hFile);
+// 大栈线程也用声明的方式拿，避免引入 windows.h（TokenType 会撞名）
+extern "C" __declspec(dllimport) void *__stdcall CreateThread(void *sa, unsigned __int64 stackSize,
+                                                           unsigned long(__stdcall *start)(void *), void *param,
+                                                           unsigned long flags, unsigned long *tid);
+extern "C" __declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long ms);
+extern "C" __declspec(dllimport) int __stdcall CloseHandle(void *handle);
+extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *mod, char *buf, unsigned long size);
+extern "C" __declspec(dllimport) unsigned int __stdcall GetACP(void);
+extern "C" __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int cp, unsigned long flags, const char *src, int srcLen, wchar_t *dst, int dstLen);
+extern "C" __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int cp, unsigned long flags, const wchar_t *src, int srcLen, char *dst, int dstLen, const char *defCh, int *usedDef);
+// 生成器（惰性 yield）用 fiber 保存执行到一半的栈
+extern "C" __declspec(dllimport) void *__stdcall ConvertThreadToFiber(void *param);
+extern "C" __declspec(dllimport) void *__stdcall CreateFiber(unsigned __int64 stackSize, void(__stdcall *start)(void *), void *param);
+extern "C" __declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
+extern "C" __declspec(dllimport) void __stdcall DeleteFiber(void *fiber);
+#endif
+
+enum TokenType {
+    TOK_NUMBER,
+    TOK_STRING,
+    TOK_FSTRING,
+    TOK_RSTRING,
+    TOK_CHAR,
+    TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_PERCENT,
+    TOK_PLUS_EQ, TOK_MINUS_EQ, TOK_STAR_EQ, TOK_SLASH_EQ, TOK_PERCENT_EQ,
+    TOK_PLUSPLUS, TOK_MINUSMINUS,
+    TOK_GT, TOK_LT, TOK_GE, TOK_LE, TOK_EQEQ, TOK_NEQ,
+    TOK_MATCH, TOK_NMATCH,
+    TOK_AND, TOK_OR, TOK_BITAND, TOK_BITOR, TOK_NOT,
+    TOK_XOR, TOK_TILDE, TOK_SHL, TOK_SHR, TOK_QUESTION,
+    TOK_POW, TOK_NULLCOALESCE,
+    TOK_EQ, TOK_COMMA, TOK_COLON, TOK_SEMI,
+    TOK_NEWLINE, TOK_INDENT, TOK_DEDENT,
+    TOK_LPAREN, TOK_RPAREN,
+    TOK_LBRACK, TOK_RBRACK,
+    TOK_LBRACE, TOK_RBRACE,
+    TOK_DOT,
+    TOK_LET, TOK_VAR, TOK_INT, TOK_FLOAT, TOK_CHR, TOK_STR, TOK_ARRAY,
+    TOK_IF, TOK_ELIF, TOK_ELSE, TOK_PASS, TOK_WHILE, TOK_DO, TOK_BREAK, TOK_CONTINUE,
+    TOK_FOR, TOK_FOREACH, TOK_IN,
+    TOK_CASE, TOK_DEFAULT, TOK_SWITCH,
+    TOK_FUNC, TOK_RETURN, TOK_ARROW,
+    TOK_PRINT, TOK_INPUT,
+    TOK_NULL, TOK_GLOBAL, TOK_FALLTHROUGH, TOK_TRY, TOK_CATCH, TOK_IMPORT, TOK_DICT,
+    TOK_VOID, TOK_PTR, TOK_CONST, TOK_STRUCT, TOK_CLASS, TOK_ENUM, TOK_THROW, TOK_DOTDOT, TOK_DOTDOTEQ,
+    TOK_ELLIPSIS, TOK_SAFEDOT, TOK_FINALLY, TOK_IS, TOK_FATARROW, TOK_NAMESPACE, TOK_BACKSLASH,
+    TOK_USEROP,      // 用户自定义运算符（operator 定义的那种符号串，strVal 存符号本身）
+    TOK_IDENT,
+    TOK_EOF, TOK_ERROR
+};
+
+// ---------- 用户自定义运算符 ----------
+// 能出现在自定义运算符里的字符（不含 . , ; : \ " ' 括号这类结构性符号）
+inline bool isUserOpChar(char c)
+{
+    return strchr("+-*/%<>=!&|^~?@$", c) != nullptr;
+}
+
+// 语言本来就有的运算符符号：这些不走 TOK_USEROP，仍旧按标准 token 走
+// （重载它们靠 tryOpOverload 里的字符串查表，不需要在词法阶段抢）
+inline bool isStdOpSym(const std::string &s)
+{
+    static const std::set<std::string> std = {
+        "+", "-", "*", "/", "%", "=", "==", "!=", "<", ">", "<=", ">=",
+        "&&", "||", "&", "|", "^", "~", "!", "?", "??", "**", "<<", ">>",
+        "->", "=>", "=~", "!~", "+=", "-=", "*=", "/=", "%=", "++", "--",
+        ".", "..", "...", "..=", ":", ";", ",", "(", ")", "[", "]", "{", "}"};
+    return std.count(s) > 0;
+}
+
+// 已经注册过的自定义运算符符号（Lexer 靠它识别 a %% b 这种写法）
+std::set<std::string> g_userOpSyms;
+
+// acc 是不是某个已注册符号的前缀（决定要不要继续往后吃字符）
+inline bool userOpHasPrefix(const std::string &acc)
+{
+    for (auto &s : g_userOpSyms)
+        if (s.compare(0, acc.size(), acc) == 0) return true;
+    return false;
+}
+
+int g_tokLine = 1;   // 最近一次取字符时的行号，Token 构造时取它
+int g_tokCol = 1;    // 最近一次取字符时的列号（从 1 开始）
+int g_errLine = 1;   // 报错时打印的行号
+int g_errCol = 1;    // 报错时打印的列号
+
+struct Token {
+    TokenType type;
+    double numberVal;
+    long long intVal = 0;      // 整数字面量的精确值（numberVal 过 2^53 会丢精度）
+    bool hasInt = false;       // intVal 有效
+    std::string strVal;
+    bool isFloatLit = false;   // 数字字面量带小数点时为 true
+    int line = 1;              // 出错时用来指位置
+    int col = 1;               // 列号
+
+    Token() : type(TOK_EOF), numberVal(0.0), strVal(""), line(g_tokLine), col(g_tokCol) {}
+    Token(TokenType t, double v = 0.0, std::string s = "")
+        : type(t), numberVal(v), strVal(std::move(s)), line(g_tokLine), col(g_tokCol) {}
+};
+
+// 运行期错误：只有 try 块里才会真的抛出来（平时还是打印 + 继续）
+struct EvalError {
+    std::string msg;
+    bool fromThrow = false;     // true = 来自 throw（msg 只是展示用，真值在 g_throwVal 里）
+    bool fromExit = false;      // true = try 块里调了 exit，catch 能接住
+    int exitCode = 0;
+    std::string stack;          // 抛出那一刻的调用栈
+    int line = 0;
+};
+
+// exit(code)：一路冒到最外层，进程按这个码退出
+struct ExitSignal {
+    int code;
+};
+
+bool g_throwErrors = false;   // 在 try 块里：报错改成抛异常，交给 catch
+int g_tryDepth = 0;
+
+// 运行期报错默认「收集起来继续跑」，最后统一汇总报错条数；
+// --stop-on-error 可以恢复「第一条错就停」。
+// 预扫 / 录制阶段（g_exec = false）不触发，免得好几条预扫路径被同一条错误炸掉
+struct EscFatal { int code; };
+extern bool g_exec;           // 定义在下面
+bool g_stopOnError = false;   // --stop-on-error 打开：第一处错就退出
+bool g_suppressErr = false;   // try 出错后重扫块尾：静默吃语法，不再报
+bool g_trace = false;         // --trace：每条语句执行前打印位置
+int g_errorCount = 0;         // 本次运行累计报错条数，决定进程退出码
+
+// ---------- 调用栈（报错时打印「在哪几个函数里」）----------
+struct CallFrameInfo {
+    std::string func;
+    int line;
+};
+std::vector<CallFrameInfo> g_callStack;
+
+// 调用栈的文本形式：从内往外，一行一层（catch 里 / 未捕获时打印用）
+// 太深时掐头去尾，中间只写「... 省略 N 层 ...」，否则递归报错会刷几千行
+std::string stackText()
+{
+    std::string s;
+    int n = (int)g_callStack.size();
+    const int keep = 12;            // 最多显示 12 层：最内 8 层 + 最外 4 层
+    auto one = [&](int i) {
+        s += "    in " + g_callStack[i].func + "() (called at line " +
+             std::to_string(g_callStack[i].line) + ")\n";
+    };
+    if (n > keep)
+    {
+        int inner = 8, outer = keep - inner;
+        for (int i = n - 1; i >= n - inner; i--) one(i);
+        s += "    ... " + std::to_string(n - keep) + " more frames (older calls) ...\n";
+        for (int i = outer - 1; i >= 0; i--) one(i);
+        return s;
+    }
+    for (int i = n - 1; i >= 0; i--) one(i);
+    return s;
+}
+
+// 报错统一入口：自动带上行号
+void perr(const char *fmt, ...)
+{
+    if (g_suppressErr) return;   // 重扫块尾：只吃语法，不再重复报
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    if (g_throwErrors && g_tryDepth > 0)
+    {
+        std::string m(buf);
+        while (!m.empty() && (m.back() == '\n' || m.back() == ' ' || m.back() == '\r'))
+            m.pop_back();                     // 去掉结尾换行，catch 里拼字符串好看点
+        char full[1200];
+        snprintf(full, sizeof(full), "line %d:%d: %s", g_errLine, g_errCol, m.c_str());
+        EvalError ex;
+        ex.msg = full;
+        ex.stack = stackText();
+        ex.line = g_errLine;
+        throw ex;                             // try 块里：变成异常
+    }
+    printf("line %d:%d: error: ", g_errLine, g_errCol);
+    printf("%s", buf);
+    // 出错时把函数调用链打出来（太深会自动省略中间层）
+    std::string st = stackText();
+    if (!st.empty()) printf("%s", st.c_str());
+
+    g_errorCount++;
+    if (g_stopOnError && g_exec) throw EscFatal{2};   // 停在这里，别再拿 0 往下跑
+}
+
+// ---------- 编码桥 ----------
+// 内部字符串统一 UTF-8（脚本文件、源码字面量都是 UTF-8），
+// 但 Windows 的 argv / 文件 API 走 ANSI 代码页，两头各需要一个转换。
+std::string ansiToUtf8(const std::string &s)
+{
+#ifdef _WIN32
+    if (GetACP() == 65001) return s;                  // 系统已开 UTF-8 全局：本来就是一回事
+    int n = MultiByteToWideChar(0, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    if (n <= 0) return s;
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(0, 0, s.c_str(), (int)s.size(), &w[0], n);
+    int m = WideCharToMultiByte(65001, 0, w.c_str(), n, nullptr, 0, nullptr, nullptr);
+    if (m <= 0) return s;
+    std::string r((size_t)m, '\0');
+    WideCharToMultiByte(65001, 0, w.c_str(), n, &r[0], m, nullptr, nullptr);
+    return r;
+#else
+    return s;
+#endif
+}
+
+std::string ioPath(const std::string &u8)
+{
+#ifdef _WIN32
+    if (GetACP() == 65001) return u8;
+    int n = MultiByteToWideChar(65001, 0, u8.c_str(), (int)u8.size(), nullptr, 0);
+    if (n <= 0) return u8;
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(65001, 0, u8.c_str(), (int)u8.size(), &w[0], n);
+    int m = WideCharToMultiByte(0, 0, w.c_str(), n, nullptr, 0, nullptr, nullptr);
+    if (m <= 0) return u8;
+    std::string r((size_t)m, '\0');
+    WideCharToMultiByte(0, 0, w.c_str(), n, &r[0], m, nullptr, nullptr);
+    return r;
+#else
+    return u8;
+#endif
+}
+
+struct Variant;
+struct GenState;   // 生成器状态（惰性 yield），定义在 frames 之后
+using ArrayT = std::vector<Variant>;
+
+// 字典：底层仍是 std::map（查键快、键唯一），另外记一份插入顺序，
+// 让 keys() / print / foreach / forEach 这些「用户看得见」的遍历按写入顺序走
+struct DictT : std::map<std::string, Variant>
+{
+    std::vector<std::string> order;   // 插入顺序；删除时有对应清理
+    int keyKind = 0;                  // 0 = 只有字符串键，1 = 有数字键，2 = 两种混用（泛型检查用）
+    Variant &operator[](const std::string &k);
+    size_t erase(const std::string &k);
+    using std::map<std::string, Variant>::erase;   // 保留 erase(it) 重载
+    void clear();
+};
+
+// 结构体实例：类型名 + 一组字段（字段也按 dict 存，.字段 访问和 dict 同一套代码）
+struct ObjT {
+    std::string type;
+    DictT fields;
+};
+
+// 指针：指向某个变量（可选再带一串下标/键），解引用时按 frame + name 现场找，
+// 不存裸地址——栈帧是 vector，随时可能重新分配
+struct PtrT {
+    bool isNull = true;
+    int frame = -1;               // -1 = 全局 scope，>=0 = frames[frame]
+    std::string name;
+    std::vector<Variant> path;    // p 指向 name[path...]；空就是整个变量
+    // 非空：不跟变量走，直接盯着这个值里面的 path（&this字段[i] / 方法里 &d[i] 用）
+    // 容器（数组/字典/对象字段）都是共享的，所以写进去能同步回原对象
+    std::shared_ptr<Variant> holder;
+};
+
+struct Variant {
+    // 数组/字典挂 shared_ptr：Variant 之间一赋值就是共享同一份（引用语义），
+    // 想要独立副本用 arrCopy / clone()。要拿真正的 vector/map 用 arrOf / dictOf。
+    std::variant<std::monostate, long long, double, std::string,
+                 std::shared_ptr<ArrayT>, std::shared_ptr<DictT>, PtrT, ObjT,
+                 std::shared_ptr<GenState>> data;
+
+    enum TypeTag { TAG_NULL, TAG_INT, TAG_FLOAT, TAG_CHR, TAG_STR, TAG_ARRAY, TAG_DICT, TAG_FUNC, TAG_PTR, TAG_OBJ, TAG_GEN } tag;
+
+    Variant() : data(std::monostate{}), tag(TAG_NULL) {}
+    Variant(long long v) : data(v), tag(TAG_INT) {}
+    Variant(double v) : data(v), tag(TAG_FLOAT) {}
+    Variant(char v) : data(std::string(1, v)), tag(TAG_CHR) {}   // chr 存「一个字符」
+    Variant(std::string v) : data(v), tag(TAG_STR) {}
+    Variant(ArrayT v) : data(std::make_shared<ArrayT>(std::move(v))), tag(TAG_ARRAY) {}
+    Variant(DictT v) : data(std::make_shared<DictT>(std::move(v))), tag(TAG_DICT) {}
+    Variant(PtrT v) : data(std::move(v)), tag(TAG_PTR) {}
+    Variant(ObjT v) : data(std::move(v)), tag(TAG_OBJ) {}
+    Variant(std::shared_ptr<GenState> v) : data(std::move(v)), tag(TAG_GEN) {}   // 生成器（惰性 yield）
+
+    // 这个 int 其实是布尔：true/false 字面量、比较/逻辑运算、返回真假的那些内置函数。
+    // 值仍然是 1/0（bool 就是 int 的别名，参与算术、比较都不变），只是打印成 true/false。
+    bool isBool = false;
+
+    // 造一个布尔（int 1/0，带 bool 标记）
+    static Variant makeBool(bool b)
+    {
+        Variant v(b ? 1LL : 0LL);
+        v.isBool = true;
+        return v;
+    }
+
+    // 空值
+    static Variant makeNull()
+    {
+        Variant v;
+        return v;
+    }
+
+    // 造一个 chr：可以是一个多字节字符（'中' 也是一个字符）
+    static Variant makeChar(std::string s)
+    {
+        Variant v(s);
+        v.tag = TAG_CHR;
+        return v;
+    }
+
+    // 函数名当值用（传给 .map / .filter 这类要回调的地方）
+    static Variant makeFunc(std::string name)
+    {
+        Variant v(name);
+        v.tag = TAG_FUNC;
+        return v;
+    }
+
+    // 空指针
+    static Variant makeNullPtr()
+    {
+        PtrT p;
+        return Variant(p);
+    }
+
+    // 字典字面量
+    static Variant makeDict(DictT d)
+    {
+        Variant v(std::move(d));
+        v.tag = TAG_DICT;
+        return v;
+    }
+
+    // 共享一份已有的字典（namespace 导出表要跟 math 变量是同一个 DictT）
+    static Variant makeDictShared(std::shared_ptr<DictT> p)
+    {
+        Variant v;
+        v.data = p;
+        v.tag = TAG_DICT;
+        return v;
+    }
+};
+
+// 数组/字典的读写口：拿到的是 shared_ptr 里那份真正的容器
+inline ArrayT &arrOf(Variant &v) { return *std::get<std::shared_ptr<ArrayT>>(v.data); }
+inline const ArrayT &arrOf(const Variant &v) { return *std::get<std::shared_ptr<ArrayT>>(v.data); }
+inline DictT &dictOf(Variant &v) { return *std::get<std::shared_ptr<DictT>>(v.data); }
+inline const DictT &dictOf(const Variant &v) { return *std::get<std::shared_ptr<DictT>>(v.data); }
+
+// DictT 的插入/删除要同步维护 order（写在 Variant 完整定义之后）
+inline Variant &DictT::operator[](const std::string &k)
+{
+    auto it = this->find(k);
+    if (it != this->end()) return it->second;
+    order.push_back(k);
+    return std::map<std::string, Variant>::operator[](k);
+}
+inline size_t DictT::erase(const std::string &k)
+{
+    for (size_t i = 0; i < order.size(); i++)
+        if (order[i] == k) { order.erase(order.begin() + i); break; }
+    return std::map<std::string, Variant>::erase(k);
+}
+inline void DictT::clear()
+{
+    order.clear();
+    std::map<std::string, Variant>::clear();
+}
+
+// 按插入顺序拿键；order 里可能残留已被 map 丢掉的键（理论上不会），顺手跳过
+inline std::vector<std::string> dictKeysOrdered(const DictT &d)
+{
+    std::vector<std::string> out;
+    out.reserve(d.order.size());
+    for (auto &k : d.order)
+        if (d.find(k) != d.end()) out.push_back(k);
+    if (out.size() != d.size())   // 兜底：没登记过的键（老数据/直接 insert）按 map 序补上
+    {
+        for (auto &kv : d)
+        {
+            bool seen = false;
+            for (auto &k : out) if (k == kv.first) { seen = true; break; }
+            if (!seen) out.push_back(kv.first);
+        }
+    }
+    return out;
+}
+
+// 显式要一份独立副本（clone / 浅拷贝语义的地方用）
+inline ArrayT arrCopy(const Variant &v) { return arrOf(v); }
+inline DictT dictCopy(const Variant &v) { return dictOf(v); }
+
+// ---------- yield：函数内的值收集器 ----------
+// EasyScript 没有真协程，yield 走「收集式」：每次 yield 把值攒进当前调用的缓冲区，
+// 函数结束时如果攒到了东西，就整体当成返回值（数组）交出去；没 yield 过就照常返回。
+static std::vector<std::vector<Variant> *> g_yieldStack;
+struct YieldScope
+{
+    std::vector<Variant> buf;
+    YieldScope() { g_yieldStack.push_back(&buf); }
+    ~YieldScope() { g_yieldStack.pop_back(); }
+    YieldScope(const YieldScope &) = delete;
+    YieldScope &operator=(const YieldScope &) = delete;
+};
+inline Variant yieldResult(const Variant &ret, const std::vector<Variant> &buf)
+{
+    if (buf.empty()) return ret;
+    return Variant(buf);
+}
+
+// 深拷贝：连里层的数组/字典/对象一起复制一份新的。
+// 用在「每次都该是全新初值」的地方：字段默认值（`array items = {}` 不能所有实例共用一份）
+Variant deepCopy(const Variant &v);
+Variant deepCopy(const Variant &v)
+{
+    if (v.tag == Variant::TAG_ARRAY)
+    {
+        ArrayT out;
+        const ArrayT &src = arrOf(v);
+        out.reserve(src.size());
+        for (size_t i = 0; i < src.size(); i++) out.push_back(deepCopy(src[i]));
+        return Variant(std::move(out));
+    }
+    if (v.tag == Variant::TAG_DICT)
+    {
+        DictT out;
+        const DictT &src = dictOf(v);
+        for (auto &k : dictKeysOrdered(src))
+        {
+            auto it = src.find(k);
+            if (it != src.end()) out[k] = deepCopy(it->second);
+        }
+        return Variant(std::move(out));
+    }
+    if (v.tag == Variant::TAG_OBJ)
+    {
+        ObjT o = std::get<ObjT>(v.data);
+        for (auto &kv : o.fields) kv.second = deepCopy(kv.second);
+        return Variant(std::move(o));
+    }
+    return v;   // 数字/字符/字符串/指针/函数名：值拷贝就够了
+}
+
+struct Var {
+    std::string name;
+    Variant val;
+    bool isConst = false;      // const 声明：赋值时报错
+    bool loopLocal = false;    // 顶层循环体里声明的变量：闭包也按值捕获一份
+    // 被闭包引用捕获过的变量会搬到堆上（盒子），之后所有读写都走盒子，
+    // 这样闭包和外层看到的是同一份；没被捕获的变量 box 为空，行为跟以前一样
+    std::shared_ptr<Variant> box;
+};
+
+inline Variant *varSlot(Var &v) { return v.box ? &*v.box : &v.val; }
+inline Variant &varValue(Var &v) { return v.box ? *v.box : v.val; }
+inline const Variant &varValue(const Var &v) { return v.box ? *v.box : v.val; }
+inline void varAssign(Var &v, Variant x) { if (v.box) *v.box = std::move(x); else v.val = std::move(x); }
+
+// 新建变量一律住进盒子：闭包捕获时直接把盒子共享出去，
+// 不会出现「捕获瞬间搬家、别人手上的指针突然失效」这种问题
+inline Var makeVar(const std::string &name, Variant v, bool isConst = false, bool loopLocal = false)
+{
+    Var x;
+    x.name = name;
+    x.isConst = isConst;
+    x.loopLocal = loopLocal;
+    x.box = std::make_shared<Variant>(std::move(v));
+    return x;
+}
+
+std::vector<Var> scope;
+
+// ---------- defer：函数出口统一执行（后写的先执行）----------
+std::vector<std::vector<std::vector<Token>>> g_deferFrames;
+std::vector<std::vector<Token>> *g_curDefers = nullptr;   // 正在录制的函数的 defer 列表
+
+// 当前是否处于「真正要执行」的分支：if/elif/else 里没命中的分支只解析不执行
+bool g_exec = true;
+
+// --check：只查语法。这个模式下 import 也要跟着展开，被导入模块的语法错才算查得出来
+bool g_checkMode = false;
+
+// match 臂块体：块内最后一条「表达式语句」的值就是块的值（非空指针时每解析一条就记一次）
+Variant *g_blockValPtr = nullptr;
+bool g_blockHasVal = false;
+
+// 控制流信号：break / continue / return 一路往上冒，由最近的循环 / switch / 函数消费
+enum FlowState { FLOW_NORMAL, FLOW_BREAK, FLOW_CONTINUE, FLOW_RETURN };
+FlowState g_flow = FLOW_NORMAL;
+int g_loopDepth = 0;     // 判断 break/continue 是不是在循环里
+int g_switchDepth = 0;   // switch 里也允许 break
+int g_funcDepth = 0;     // 判断 return 是不是在函数里
+bool g_curRetVoid = false;   // 当前正在执行的函数声明成 -> void：里面 return 值算错
+Variant g_retVal(0LL);   // return 带回来的值
+bool g_voidCall = false; // 刚执行的是「没有返回值的函数调用」，表达式语句就别打印它的 0 了
+bool g_methodCall = false; // 刚执行的是 a.push(x) 这类方法调用，语句里不打印返回值
+
+// 标签：name: while ... / break name
+std::string g_pendingLabel;   // 下一个循环要用的标签
+std::string g_breakLabel;     // 带标签的 break/continue 想跳去哪
+bool g_fallThrough = false;   // switch 里刚执行了 fallthrough
+
+// ---------- 函数表 ----------
+// static 局部变量：跨调用保持；键 = 函数名 + "::" + 变量名
+struct StaticVar {
+    std::string name;
+    std::string key;
+    TokenType type = TOK_IDENT;
+    std::vector<Token> defToks;
+};
+std::map<std::string, Variant> g_funcStatics;
+std::vector<StaticVar> *g_curStatics = nullptr;   // 正在录制的函数的 static 列表
+
+struct FuncDef {
+    std::string name;
+    std::vector<std::pair<TokenType, std::string>> params;   // (声明的类型, 参数名)
+    std::vector<bool> byRef;                                 // 该参数是不是「引用参数」（int &v）
+    std::vector<bool> hasDefault;                            // 该参数有没有默认值
+    std::vector<Variant> defaults;                           // 默认值（没默认值时占位）
+    std::vector<std::vector<Token>> defaultToks;             // 默认值表达式 token（调用时求值，能引用前参）
+    std::vector<std::string> paramNames;                     // 形参名（命名实参重排用）
+    TokenType retType = TOK_IDENT;                           // -> 后面写的类型；IDENT = 没写
+    std::string retTypeName;                                 // -> 写的是类名时（-> Point）
+    std::vector<Token> body;                                 // 函数体 token，调用时重放
+    std::shared_ptr<DictT> modScope;                         // import 的模块函数：模块顶层变量（只读兜底）
+    std::string modKey;                                      // 定义它的模块 key（空 = 主脚本）：类可见性检查用
+    bool varargs = false;                                    // 最后一个参数是 ...xs，收成数组
+    DictT captured;                                          // lambda 定义时抓到的外层变量（值捕获）
+    std::map<std::string, std::shared_ptr<Variant>> capBox;  // 引用捕获：盒子和外层变量共用
+    std::vector<std::vector<Token>> defers;                  // defer { ... } 的块（函数出口倒序执行）
+    std::vector<StaticVar> statics;                          // static 局部变量
+    std::vector<std::string> typeParams;                     // func f<T, U>：泛型参数名（实参一致性检查用）
+    std::vector<std::string> paramTypeName;                  // 形参类型描述："T" / "array<T>" / "int" / ""（没写）
+    bool hasYield = false;                                   // 函数体里有 yield：调用时只造生成器，不执行
+};
+std::vector<FuncDef> funcs;
+
+// 正在解析的模块 key（空 = 顶层脚本）；模块里的函数按 "key#名字" 注册，避免跨模块同名覆盖
+std::string g_curModKey;
+
+// ---------- export ----------
+// 模块里写了 export 的名字记在这里；import 时只暴露这些名字。
+// 一个模块完全没写 export 时按老规矩全部公开，所以现有 lib\*.esc 不受影响。
+bool g_exportNext = false;
+std::map<std::string, std::set<std::string>> g_moduleExports;
+
+// 当前刚定义的名字要不要算作导出（export 只能修饰顶层语句）
+static void noteExportName(const std::string &name)
+{
+    if (!g_exportNext) return;
+    g_exportNext = false;
+    if (name.empty() || g_curModKey.empty()) return;   // 主脚本里的 export 只是写法，不影响任何东西
+    g_moduleExports[g_curModKey].insert(name);
+}
+
+// 这个模块有没有写 export（没写 = 全部公开）
+static bool moduleHasExports(const std::string &key)
+{
+    auto it = g_moduleExports.find(key);
+    return it != g_moduleExports.end() && !it->second.empty();
+}
+
+static bool moduleExportsName(const std::string &key, const std::string &name)
+{
+    auto it = g_moduleExports.find(key);
+    return it != g_moduleExports.end() && it->second.count(name) > 0;
+}
+
+// ---------- 结构体 / 类 表 ----------
+// 一个方法：和 FuncDef 的结构一样，只是不注册进全局 funcs，而是挂在类上
+struct MethodDef {
+    std::string name;
+    std::vector<std::pair<TokenType, std::string>> params;   // (声明的类型, 参数名)
+    std::vector<bool> byRef;                                 // 引用参数
+    bool isPrivate = false;                                  // private func：类外不能调
+    bool isStatic = false;                                   // static func：C.make() 直接调
+    bool isGetter = false;                                   // func get y()：读 o.y 时调用
+    bool isSetter = false;                                   // func set y(v)：写 o.y = v 时调用
+    bool isAbstract = false;                                 // 抽象方法：只有签名没有体
+    std::vector<bool> hasDefault;
+    std::vector<Variant> defaults;
+    std::vector<std::vector<Token>> defaultToks;
+    TokenType retType = TOK_IDENT;                           // -> 后面写的类型；IDENT = 没写
+    std::string retTypeName;                                 // -> 写的是类名时（-> Point）
+    std::vector<Token> body;                                 // 方法体 token，调用时重放
+    std::vector<std::vector<Token>> defers;                  // defer 块
+    std::vector<StaticVar> statics;                          // static 局部变量
+};
+
+struct StructDef {
+    std::string name;
+    std::string base;                                        // class Dog : Animal 的 Animal（= bases[0]）
+    std::vector<std::string> bases;                          // 多继承：class C : A, B 的 {A, B}
+    bool isClass = false;
+    bool isAbstract = false;                                 // abstract class：不能 new
+    bool isInterface = false;                                // interface：只能被实现
+    std::vector<std::pair<std::string, TokenType>> fields;   // (字段名, 字段类型)
+    std::vector<bool> fieldPrivate;                          // private/protected 字段
+    std::vector<bool> fieldStatic;                           // static 字段（所有实例共享）
+    std::vector<bool> fieldHasDefault;                       // 字段有没有写 = 默认值
+    std::vector<Variant> fieldDefaults;
+    std::vector<MethodDef> methods;
+    std::string modKey;                                      // 定义它的模块 key（空 = 主脚本）
+};
+std::vector<StructDef> structs;
+
+// ---------- 异常值 ----------
+// throw 的值原样存这里，catch 拿到的就是原值（dict/对象/数字都行），而不是字符串
+bool g_throwHasVal = false;
+Variant g_throwVal(0LL);
+// 最近一次被 catch 住的异常信息（lastError() 用）
+std::string g_lastErrType;
+std::string g_lastErrMsg;
+std::string g_lastErrStack;
+int g_lastErrLine = 0;
+
+// 值的类型名（异常匹配 / lastError().type 用）
+std::string variantTypeName(const Variant &v)
+{
+    switch (v.tag)
+    {
+        case Variant::TAG_INT: return "int";
+        case Variant::TAG_FLOAT: return "float";
+        case Variant::TAG_STR: return "str";
+        case Variant::TAG_CHR: return "chr";
+        case Variant::TAG_ARRAY: return "array";
+        case Variant::TAG_DICT: return "dict";
+        case Variant::TAG_PTR: return "ptr";
+        case Variant::TAG_FUNC: return "func";
+        case Variant::TAG_NULL: return "null";
+        case Variant::TAG_OBJ: return std::get<ObjT>(v.data).type;
+        case Variant::TAG_GEN: return "gen";
+    }
+    return "?";
+}
+
+// ---------- 泛型实参一致性检查 ----------
+// func f<T>(T a, T b) / func g<T>(array<T> xs)：同一次调用里同一个 T 收到的
+// 实参类型必须一致（int 和 float 都算 num，null 当通配不参与绑定）。
+// 返回空串 = 没问题，否则给出人话描述。
+static std::string genericKind(const Variant &v)
+{
+    std::string t = variantTypeName(v);
+    if (t == "int" || t == "float") return "num";
+    return t;
+}
+
+static std::string inferGenericArgs(const FuncDef &def, const std::vector<Variant> &args,
+                                    std::map<std::string, std::string> &bound)
+{
+    std::map<std::string, std::string> at;      // T -> 第一次出现在哪个参数上
+    std::map<std::string, std::string> kinds;   // T -> 一致性比较用的粗类型（int/float 都算 num）
+    std::string err;
+
+    auto bindOne = [&](const std::string &tp, const Variant &v, const std::string &where) {
+        std::string k = genericKind(v);
+        if (k == "null") return;
+        std::string c = variantTypeName(v);     // 具体类型（单态化要用）
+        auto it = bound.find(tp);
+        if (it == bound.end()) { bound[tp] = c; at[tp] = where; kinds[tp] = k; return; }
+        if (kinds[tp] != k)
+        {
+            if (err.empty())
+                err = "generic " + tp + " was " + kinds[tp] + " (from " + at[tp] + "), but got " + k + " for " + where;
+            return;
+        }
+        if (it->second != c) it->second = "num";   // int 和 float 混着来：不特化，保持动态
+    };
+
+    auto isTypeParam = [&](const std::string &nm) {
+        for (auto &g : def.typeParams) if (nm == g) return true;
+        return false;
+    };
+
+    for (size_t i = 0; i < def.params.size() && i < args.size(); i++)
+    {
+        if (i >= def.paramTypeName.size()) break;
+        const std::string &pt = def.paramTypeName[i];
+        if (pt.empty()) continue;
+        const std::string pname = def.params[i].second;
+
+        if (isTypeParam(pt))   // T a
+        {
+            bindOne(pt, args[i], pname);
+            if (!err.empty()) return err;
+            continue;
+        }
+        size_t l = pt.find('<');
+        if (l == std::string::npos) continue;
+        std::string inner = pt.substr(l + 1, pt.size() - l - 2);
+        std::vector<std::string> parts;
+        {
+            std::string cur;
+            for (char ch : inner)
+            {
+                if (ch == ',') { parts.push_back(cur); cur.clear(); }
+                else cur += ch;
+            }
+            if (!cur.empty()) parts.push_back(cur);
+        }
+        if (pt.compare(0, 5, "array") == 0 && !parts.empty() && isTypeParam(parts[0]))
+        {
+            if (args[i].tag != Variant::TAG_ARRAY) continue;
+            const ArrayT &a = arrOf(args[i]);
+            for (size_t j = 0; j < a.size(); j++)
+            {
+                bindOne(parts[0], a[j], pname + "[" + std::to_string(j) + "]");
+                if (!err.empty()) return err;
+            }
+        }
+        else if (pt.compare(0, 4, "dict") == 0 && parts.size() >= 2)
+        {
+            if (args[i].tag != Variant::TAG_DICT) continue;
+            const DictT &d = dictOf(args[i]);
+            if (isTypeParam(parts[0]))          // K：键类型（数字键当 num，字符串键当 str）
+            {
+                if (d.keyKind == 2)
+                    return pname + " mixes str and num keys, so K cannot be one type";
+                bindOne(parts[0], (d.keyKind == 1) ? Variant(0LL) : Variant(std::string("")),
+                        pname + "'s key");
+                if (!err.empty()) return err;
+            }
+            if (isTypeParam(parts[1]))          // V：值类型
+            {
+                for (auto &kv : d)
+                {
+                    bindOne(parts[1], kv.second, pname + "[" + kv.first + "]");
+                    if (!err.empty()) return err;
+                }
+            }
+        }
+    }
+    return "";
+}
+
+// ---------- 泛型单态化 ----------
+// 能推断出全部类型参数时，就把「T」在这一份函数副本里换成具体类型，
+// 得到只为这一个调用点（这一组实参类型）服务的特化版本：
+//   func first<T>(array<T> xs) -> T { T s = xs[0]; return s }
+//   调 first({1,2}) 时副本变成 func first(array<int> xs) -> int { int s = xs[0]; ... }
+// 值层面仍是 Variant（这是解释器，收益不是去掉动态分派），真正的收益有两条：
+//   ① 函数体里 T 可以直接当类型名用（T s = xs[0]、T v）
+//   ② 每个调用点各拿一份，互不影响；类型对不上时在调用点就报错
+static TokenType typeKwOf(const std::string &s, bool &isClass)
+{
+    isClass = false;
+    if (s == "int" || s == "bool") return TOK_INT;
+    if (s == "float") return TOK_FLOAT;
+    if (s == "str" || s == "string") return TOK_STR;
+    if (s == "chr") return TOK_CHR;
+    if (s == "array") return TOK_ARRAY;
+    if (s == "dict") return TOK_DICT;
+    if (s == "ptr") return TOK_PTR;
+    isClass = true;   // 其余当类名 / 结构体名
+    return TOK_IDENT;
+}
+
+static bool genericAllBound(const FuncDef &def, const std::map<std::string, std::string> &bnd)
+{
+    for (auto &tp : def.typeParams)
+    {
+        auto it = bnd.find(tp);
+        if (it == bnd.end()) return false;
+        const std::string &t = it->second;
+        if (t.empty() || t == "num" || t == "null" || t == "func" || t == "?") return false;   // 混合数值 / 推不出：保留动态版
+        bool isClass = false;
+        typeKwOf(t, isClass);
+        if (isClass)
+        {
+            bool found = false;
+            for (auto &sd : structs) if (sd.name == t) { found = true; break; }
+            if (!found) return false;
+        }
+    }
+    return true;
+}
+
+static void specializeFunc(FuncDef &def, const std::map<std::string, std::string> &bnd)
+{
+    auto isTP = [&](const std::string &s) { return bnd.count(s) > 0; };
+    for (size_t i = 0; i < def.params.size() && i < def.paramTypeName.size(); i++)
+    {
+        if (!isTP(def.paramTypeName[i])) continue;
+        const std::string tn = bnd.at(def.paramTypeName[i]);
+        bool isClass = false;
+        TokenType tt = typeKwOf(tn, isClass);
+        if (!isClass) def.params[i].first = tt;
+        def.paramTypeName[i] = tn;
+    }
+    if (def.retType == TOK_IDENT && isTP(def.retTypeName))
+    {
+        const std::string tn = bnd.at(def.retTypeName);
+        bool isClass = false;
+        TokenType tt = typeKwOf(tn, isClass);
+        def.retType = tt;
+        def.retTypeName = isClass ? tn : std::string();
+    }
+    // 函数体里的「T 名字」是类型位置，换成具体类型；T 出现在别处（表达式、字符串）不动
+    auto fixToks = [&](std::vector<Token> &toks) {
+        for (size_t i = 0; i + 1 < toks.size(); i++)
+        {
+            if (toks[i].type != TOK_IDENT) continue;
+            if (!isTP(toks[i].strVal)) continue;
+            if (toks[i + 1].type != TOK_IDENT) continue;
+            const std::string tn = bnd.at(toks[i].strVal);
+            bool isClass = false;
+            TokenType tt = typeKwOf(tn, isClass);
+            toks[i].type = tt;
+            toks[i].strVal = tn;
+        }
+    };
+    fixToks(def.body);
+    for (auto &d : def.defers) fixToks(d);
+    def.typeParams.clear();   // 已经固化，别再检查一遍
+}
+
+// 值的文本形式（报错信息里用）
+std::string toStr(const Variant &v);
+
+std::string throwText(const Variant &v)
+{
+    std::string t = variantTypeName(v);
+    if (v.tag == Variant::TAG_OBJ || v.tag == Variant::TAG_ARRAY || v.tag == Variant::TAG_DICT)
+        return t + ": " + toStr(v);
+    return toStr(v);
+}
+
+// static 字段的真身：key = "类名.字段名"
+std::map<std::string, Variant> g_statics;
+
+// 当前执行的是哪个类的方法（super 和 this 的类型检查用）；空 = 不在方法里
+std::string g_curClass;
+
+extern std::string g_nsPrefix;   // 定义在 namespace 那一节
+
+// ---------- 模块上下文 ----------
+// 模块里的函数/方法执行时压一个模块 key 进来（主脚本压空串），用来判断
+// "这段代码属于哪个模块" —— 模块没 export 的类/结构体只有它自己人看得见。
+std::vector<std::string> g_modCtx;
+static std::string curModCtx()
+{
+    return g_modCtx.empty() ? g_curModKey : g_modCtx.back();
+}
+
+// 类/结构体的可见性：模块写了 export 但没导出它 → 模块外按"不存在"处理
+static bool structVisible(const StructDef *sd)
+{
+    if (!sd || sd->modKey.empty()) return true;
+    if (curModCtx() == sd->modKey) return true;
+    if (!moduleHasExports(sd->modKey)) return true;
+    std::string bare = sd->name;
+    size_t dot = bare.rfind('.');
+    if (dot != std::string::npos) bare = bare.substr(dot + 1);
+    return moduleExportsName(sd->modKey, bare);
+}
+
+const StructDef *findStructRaw(const std::string &nm)
+{
+    for (size_t i = 0; i < structs.size(); i++)
+        if (structs[i].name == nm) return &structs[i];
+    return nullptr;
+}
+
+// 原始查找 + 模块导出过滤
+const StructDef *findStructVis(const std::string &nm)
+{
+    const StructDef *p = findStructRaw(nm);
+    return structVisible(p) ? p : nullptr;
+}
+
+// 找结构体。裸名在命名空间里有兜底：namespace geo 里的类注册成 "geo.Vec"，
+// 块内写 Vec 也能找到（解析期靠 g_nsPrefix，方法体重放时靠当前类的全名 g_curClass）。
+const StructDef *findStruct(const std::string &nm)
+{
+    if (const StructDef *p = findStructVis(nm)) return p;
+    if (nm.find('.') != std::string::npos) return nullptr;   // 已经是全名，不再兜底
+    if (!g_nsPrefix.empty())
+        if (const StructDef *p = findStructVis(g_nsPrefix + nm)) return p;
+    size_t dot = g_curClass.rfind('.');
+    if (dot != std::string::npos)
+        if (const StructDef *p = findStructVis(g_curClass.substr(0, dot + 1) + nm)) return p;
+    // 兜底：命名空间里的普通函数重放时不知道自己属于哪个命名空间，
+    // 全表里只有唯一一个 xxx.nm 时就用它（有歧义就不猜）
+    const StructDef *uniq = nullptr;
+    const std::string suf = "." + nm;
+    for (size_t i = 0; i < structs.size(); i++)
+    {
+        if (!structVisible(&structs[i])) continue;
+        const std::string &s = structs[i].name;
+        if (s.size() > suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0)
+        {
+            if (uniq) return nullptr;
+            uniq = &structs[i];
+        }
+    }
+    return uniq;
+}
+
+// 从 cls 往上摊开的类表：自己在前，然后按 BFS 走各基类（多继承时先左后右），去重
+std::vector<const StructDef *> baseChainOf(const std::string &cls)
+{
+    std::vector<const StructDef *> out;
+    std::vector<std::string> q;
+    std::set<std::string> seen;
+    q.push_back(cls);
+    for (size_t i = 0; i < q.size() && out.size() < 64; i++)
+    {
+        const StructDef *sd = findStructRaw(q[i]);
+        if (!sd) sd = findStruct(q[i]);   // 命名空间裸名兜底；内部链一律用 raw，不受模块导出过滤影响
+        if (!sd) continue;
+        if (!seen.insert(sd->name).second) continue;
+        out.push_back(sd);
+        for (size_t b = 0; b < sd->bases.size(); b++) q.push_back(sd->bases[b]);
+    }
+    return out;
+}
+
+// t 是不是 nm 本身或它的子类（沿 base 链往上走，含所有基类）
+bool isA(const std::string &t, const std::string &nm)
+{
+    if (t == nm) return true;
+    std::vector<const StructDef *> chain = baseChainOf(t);
+    for (size_t i = 0; i < chain.size(); i++)
+        if (chain[i]->name == nm) return true;
+    return false;
+}
+
+// 类外能不能碰这个字段：private/protected 只能在声明类（或子类）的方法里访问
+bool fieldAccessible(const std::string &cls, const std::string &field)
+{
+    std::vector<const StructDef *> chain = baseChainOf(cls);
+    for (size_t c = 0; c < chain.size(); c++)
+    {
+        const StructDef *s = chain[c];
+        for (size_t i = 0; i < s->fields.size(); i++)
+            if (s->fields[i].first == field)
+            {
+                bool priv = (i < s->fieldPrivate.size() && s->fieldPrivate[i]);
+                if (!priv) return true;
+                return !g_curClass.empty() && isA(g_curClass, s->name);
+            }
+    }
+    return true;
+}
+
+// 类（含继承链）里有没有声明这个字段：读字段打错名字时靠它区分"没初始化"和"根本没这个字段"
+bool classHasField(const std::string &cls, const std::string &field)
+{
+    std::vector<const StructDef *> chain = baseChainOf(cls);
+    for (size_t c = 0; c < chain.size(); c++)
+        for (auto &f : chain[c]->fields)
+            if (f.first == field) return true;
+    return false;
+}
+
+// 沿 base 链找方法定义；找不到返回 nullptr
+const MethodDef *findMethod(const std::string &cls, const std::string &m, std::string *owner = nullptr)
+{
+    std::vector<const StructDef *> chain = baseChainOf(cls);
+    for (size_t c = 0; c < chain.size(); c++)
+    {
+        const StructDef *sd = chain[c];
+        for (size_t i = 0; i < sd->methods.size(); i++)
+            if (sd->methods[i].name == m)
+            {
+                if (owner) *owner = sd->name;
+                return &sd->methods[i];
+            }
+    }
+    return nullptr;
+}
+
+// 父类名（"super" 用）：多继承时取第一个；没有父类返回空
+std::string baseOf(const std::string &cls)
+{
+    const StructDef *sd = findStruct(cls);
+    if (!sd) return std::string();
+    if (!sd->bases.empty()) return sd->bases[0];
+    return sd->base;
+}
+
+// 方法参数的匹配分：-1 = 不兼容，越大越匹配
+static int methodScore(const MethodDef &md, std::vector<Variant> &args)
+{
+    size_t np = md.params.size();
+    if (args.size() > np) return -1;
+    for (size_t k = args.size(); k < np; k++)
+        if (k >= md.hasDefault.size() || !md.hasDefault[k]) return -1;
+
+    int score = 0;
+    for (size_t k = 0; k < args.size() && k < np; k++)
+    {
+        TokenType t = md.params[k].first;
+        const Variant &a = args[k];
+        if (a.tag == Variant::TAG_NULL) continue;
+        switch (t)
+        {
+        case TOK_INT:
+            if (a.tag == Variant::TAG_INT) score += 4;
+            else if (a.tag == Variant::TAG_FLOAT) score += 1;
+            else return -1;
+            break;
+        case TOK_FLOAT:
+            if (a.tag == Variant::TAG_FLOAT) score += 3;
+            else if (a.tag == Variant::TAG_INT) score += 2;
+            else return -1;
+            break;
+        case TOK_STR:
+            if (a.tag == Variant::TAG_STR) score += 4;
+            else return -1;
+            break;
+        case TOK_CHR:
+            if (a.tag == Variant::TAG_CHR) score += 4;
+            else if (a.tag == Variant::TAG_STR) score += 1;
+            else return -1;
+            break;
+        case TOK_ARRAY:
+            if (a.tag != Variant::TAG_ARRAY) return -1;
+            score += 4;
+            break;
+        case TOK_DICT:
+            if (a.tag != Variant::TAG_DICT) return -1;
+            score += 4;
+            break;
+        case TOK_PTR:
+            if (a.tag != Variant::TAG_PTR) return -1;
+            score += 4;
+            break;
+        default:
+            break;
+        }
+    }
+    return score;
+}
+
+// 沿 base 链找方法，同名多个时按实参挑最匹配的（子类优先）
+const MethodDef *findMethodOverload(const std::string &cls, const std::string &m,
+                                    std::vector<Variant> &args, std::string *owner = nullptr)
+{
+    const MethodDef *best = nullptr;
+    int bestScore = -1;
+    std::string bestOwner;
+    std::vector<const StructDef *> chain = baseChainOf(cls);
+    for (size_t c = 0; c < chain.size(); c++)
+    {
+        const StructDef *sd = chain[c];
+        for (size_t i = 0; i < sd->methods.size(); i++)
+        {
+            if (sd->methods[i].name != m) continue;
+            int s = methodScore(sd->methods[i], args);
+            if (s < 0) continue;
+            s += (int)(64 - c);           // 离自己越近（子类）优先级越高
+            if (s > bestScore) { bestScore = s; best = &sd->methods[i]; bestOwner = sd->name; }
+        }
+    }
+    if (best && owner) *owner = bestOwner;
+    return best;
+}
+
+// 只按名字找方法（不管形参个数），给「方法当值」用
+const MethodDef *findMethodByName(const std::string &cls, const std::string &m, std::string *owner = nullptr)
+{
+    std::vector<const StructDef *> chain = baseChainOf(cls);
+    for (size_t c = 0; c < chain.size(); c++)
+    {
+        const StructDef *sd = chain[c];
+        for (size_t i = 0; i < sd->methods.size(); i++)
+        {
+            if (sd->methods[i].name != m) continue;
+            if (owner) *owner = sd->name;
+            return &sd->methods[i];
+        }
+    }
+    return nullptr;
+}
+
+// ---------- 方法当值：let g = o.add; g(5) ----------
+struct BoundMethodRT {
+    std::string cls;
+    std::string m;
+    Variant self;
+    bool live = false;                      // true：self 只是快照，调用时沿 varName/path 取真身
+    std::string varName;                    // 绑定时所在的根变量名
+    std::vector<Variant> path;              // 从根变量到对象的路径
+    Variant *livePtr = nullptr;             // 直接盯住值的住处（字段槽/元素槽）
+};
+std::map<std::string, BoundMethodRT> g_boundMethods;
+long long g_boundSeq = 0;
+
+bool isBoundKey(const std::string &k)
+{
+    return k.size() > 7 && k.compare(0, 7, "@bound:") == 0;
+}
+
+std::string makeBoundKey(const std::string &cls, const std::string &m, const Variant &self,
+                         const std::string &varName = std::string(),
+                         const std::vector<Variant> &path = std::vector<Variant>(),
+                         Variant *livePtr = nullptr)
+{
+    char buf[32];
+    snprintf(buf, sizeof(buf), "@bound:%lld", ++g_boundSeq);
+    std::string k = buf;
+    BoundMethodRT bm;
+    bm.cls = cls;
+    bm.m = m;
+    bm.self = self;
+    if (livePtr) bm.livePtr = livePtr;
+    if (!varName.empty())
+    {
+        bm.live = true;
+        bm.varName = varName;
+        bm.path = path;
+    }
+    g_boundMethods[k] = bm;
+    return k;
+}
+// 把 base 链上的字段按「父在前、子覆盖」的顺序摊平
+void collectFields(const std::string &cls, std::vector<std::string> &names, std::vector<TokenType> &types,
+                   std::vector<bool> &hasDef, std::vector<Variant> &defs)
+{
+    std::vector<const StructDef *> chain = baseChainOf(cls);
+    std::reverse(chain.begin(), chain.end());          // 父类先来（BFS 的逆序）
+    for (size_t ci = 0; ci < chain.size(); ci++)
+    {
+        const StructDef *sd = chain[ci];
+        for (size_t k = 0; k < sd->fields.size(); k++)
+        {
+            // static 字段不进实例：值放在 g_statics 里，全类共享一份
+            if (k < sd->fieldStatic.size() && sd->fieldStatic[k])
+            {
+                std::string key = sd->name + "." + sd->fields[k].first;
+                if (g_statics.find(key) == g_statics.end())
+                {
+                    Variant dv(0LL);
+                    if (k < sd->fieldDefaults.size() && k < sd->fieldHasDefault.size() && sd->fieldHasDefault[k])
+                        dv = sd->fieldDefaults[k];
+                    else
+                    {
+                        TokenType ft = sd->fields[k].second;
+                        if (ft == TOK_FLOAT) dv = Variant(0.0);
+                        else if (ft == TOK_STR) dv = Variant(std::string(""));
+                        else if (ft == TOK_CHR) dv = Variant::makeChar(std::string(""));
+                        else if (ft == TOK_ARRAY) dv = Variant(ArrayT{});
+                        else if (ft == TOK_DICT) dv = Variant::makeDict(DictT{});
+                        else if (ft == TOK_PTR) dv = Variant::makeNullPtr();
+                    }
+                    g_statics[key] = dv;
+                }
+                continue;
+            }
+            const std::string &fn = sd->fields[k].first;
+            bool replaced = false;
+            for (size_t j = 0; j < names.size(); j++)
+                if (names[j] == fn)   // 子类重名字段：覆盖
+                {
+                    types[j] = sd->fields[k].second;
+                    hasDef[j] = k < sd->fieldHasDefault.size() ? sd->fieldHasDefault[k] : false;
+                    defs[j] = k < sd->fieldDefaults.size() ? sd->fieldDefaults[k] : Variant(0LL);
+                    replaced = true;
+                    break;
+                }
+            if (!replaced)
+            {
+                names.push_back(fn);
+                types.push_back(sd->fields[k].second);
+                hasDef.push_back(k < sd->fieldHasDefault.size() ? sd->fieldHasDefault[k] : false);
+                defs.push_back(k < sd->fieldDefaults.size() ? sd->fieldDefaults[k] : Variant(0LL));
+            }
+        }
+    }
+}
+
+// ---------- 名字别名（using 别名 replace 目标） ----------
+// 只换名字、不复制值：别名和目标是同一份东西，读谁写谁都落在目标上。
+// 查找顺序永远是「先找真名，找不到才顺着别名找」，所以同名的真变量能盖住别名。
+std::map<std::string, std::string> g_aliases;
+
+std::string resolveAliasName(const std::string &n)
+{
+    if (g_aliases.empty()) return n;
+    auto it = g_aliases.find(n);
+    if (it == g_aliases.end()) return n;
+    std::string cur = it->second;
+    std::set<std::string> seen;
+    seen.insert(n);
+    for (int i = 0; i < 64; i++)
+    {
+        auto jt = g_aliases.find(cur);
+        if (jt == g_aliases.end()) return cur;
+        if (!seen.insert(cur).second) return cur;   // 兜底：真成环就停在这
+        cur = jt->second;
+    }
+    return cur;
+}
+
+void registerAlias(const std::string &al, const std::string &tg)
+{
+    if (al == tg)
+    {
+        perr("alias %s points to itself\n", al.c_str());
+        return;
+    }
+    std::string cur = tg;
+    std::set<std::string> seen;
+    seen.insert(al);
+    while (g_aliases.count(cur))
+    {
+        if (!seen.insert(cur).second)
+        {
+            perr("alias loop: %s -> %s\n", al.c_str(), tg.c_str());
+            return;
+        }
+        cur = g_aliases[cur];
+    }
+    if (cur == al)
+    {
+        perr("alias loop: %s -> %s\n", al.c_str(), tg.c_str());
+        return;
+    }
+    g_aliases[al] = tg;
+}
+
+// ---------- 变量表 ----------
+// 全局变量在 scope；函数调用时压一个栈帧，查找从最内层往外走
+// blockFrames 里 true 表示这是一个「块作用域」（if/while 的 {} 块），false 表示函数帧
+std::vector<std::vector<Var>> frames;
+std::vector<bool> frameLevel;      // true = 块作用域，false = 函数帧
+
+// ---------- 生成器（惰性 yield） ----------
+// 含 yield 的函数调用时不执行，只返回一个生成器；第一次 next 才真正开始跑。
+// 之所以能在 yield 处「停住再继续」，用的是 Win32 Fiber：生成器跑在自己的 fiber 上，
+// yield 时切回调用方 fiber，下次 next 再切回去，C++ 栈自动保留。
+// Parser 的变量栈（frames 等）是全局的，所以切换时把这些全局状态整体换一遍。
+struct GenState
+{
+    std::string fname;                 // 函数名（打印用）
+    int callLine = 0;
+    std::vector<Token> body;           // 函数体 token（已特化过的那份）
+    std::vector<std::vector<Token>> defers;
+    std::vector<Var> frame;            // 形参帧（调用时就已经建好，首次 next 装进 frames）
+    bool retVoid = false;
+    std::shared_ptr<DictT> modScopeVal;
+    std::string modKey;
+
+    // 生成器自己的执行上下文
+    std::vector<std::vector<Var>> frames;
+    std::vector<bool> frameLevel;
+    FlowState flow = FLOW_NORMAL;
+    Variant retVal = Variant(0LL);
+    bool exec = true;
+    std::vector<CallFrameInfo> callStack;
+    std::vector<std::shared_ptr<DictT>> modScope;
+    std::vector<std::string> modCtx;
+    std::vector<std::vector<std::vector<Token>>> deferFrames;
+    bool curRetVoid = false;
+    int funcDepth = 0;
+    bool voidCall = false, methodCall = false;
+
+    void *mainFiber = nullptr;         // 调用方 fiber
+    void *genFiber = nullptr;
+    bool done = false;                 // 函数体跑完了
+    bool hasValue = false;             // 刚产出了一个值
+    Variant value;                     // 刚产出的值
+    bool hasError = false;             // 生成器里炸了：交给调用方去报/去 catch
+    Variant errVal;                    // 炸出来的 throw 值
+};
+
+GenState *g_curGen = nullptr;                                    // 当前正在跑的生成器（yield 时切回调用方）
+void *g_curFiberHandle = nullptr;                                // 当前代码跑在哪个 fiber 上（生成器嵌套用）
+static bool genNext(std::shared_ptr<GenState> g);                // 取下一个值：真 = 有值，放在 g->value
+std::set<std::string> g_globalDecls;   // 用 global 声明过的名字，函数里只认全局
+// 用 global 声明过的名字真正住在这里：所有文件（import 进来的模块）共用同一份
+std::map<std::string, Var> g_shared;
+const int MAX_CALL_DEPTH = 12000;      // 递归深度上限（每层是一个栈帧；exe 用 32MB 栈放着）
+
+// 正在执行的函数所属模块的顶层变量表（import 进来的模块函数读模块常量用）
+std::vector<std::shared_ptr<DictT>> g_modScope;
+
+// ---------- namespace ----------
+// 解析 namespace 块时，导出表放在 g_nsDict 里，函数/变量的登记名加 g_nsPrefix 前缀。
+// `math` 本身是个 dict 变量，共享同一个 DictT，所以 math.PI 与块内 PI 是同一份数据。
+std::shared_ptr<DictT> g_nsDict;
+std::string g_nsPrefix;
+
+void setVar(const std::string &name, Variant v);
+Var *findVarEntry(const std::string &name);
+
+// makeConst=true：这是 const 声明；false：普通赋值
+// 碰到已有的 const 变量就报错（普通赋值），或把标记补上（const 声明）
+void setVarEx(const std::string &name0, Variant v, bool makeConst)
+{
+    // 写的要是别名，就写到它指向的那个名字上（别名不自己存值）
+    std::string name = name0;
+    if (!g_aliases.empty() && findVarEntry(name) == nullptr)
+    {
+        std::string al = resolveAliasName(name);
+        if (al != name) name = al;
+    }
+    // global 名下：不管在顶层还是在函数里，都写共享表里那一份
+    if (g_globalDecls.count(name))
+    {
+        auto it = g_shared.find(name);
+        if (it == g_shared.end())
+        {
+            g_shared[name] = makeVar(name, v, makeConst);
+            return;
+        }
+        if (it->second.isConst && !makeConst) { perr("%s is const\n", name.c_str()); return; }
+        if (makeConst) it->second.isConst = true;
+        varAssign(it->second, v);
+        return;
+    }
+    if (!frames.empty())
+    {
+        // 从最内层往外找，撞到函数帧就不再往外（函数里碰不到全局，除非 global 声明过）
+        for (int f = (int)frames.size() - 1; f >= 0; f--)
+        {
+            for (auto &x : frames[f])
+                if (x.name == name)
+                {
+                    if (x.isConst && !makeConst) { perr("%s is const\n", name.c_str()); return; }
+                    if (makeConst) x.isConst = true;
+                    varAssign(x, v);
+                    return;
+                }
+            if (!frameLevel[f]) break;   // 到函数帧了，打住
+        }
+        // 模块函数给自己模块的变量赋值（模块级计数器之类）
+        if (!g_globalDecls.count(name) && !g_modScope.empty() && g_modScope.back())
+        {
+            auto it = g_modScope.back()->find(name);
+            if (it != g_modScope.back()->end())
+            {
+                it->second = v;
+                return;
+            }
+        }
+        // 新建的变量落在当前最内层（块里建的就只在块里活着）
+        frames.back().push_back(makeVar(name, v, makeConst));
+        return;
+    }
+    for (auto &x : scope)
+        if (x.name == name)
+        {
+            if (x.isConst && !makeConst) { perr("%s is const\n", name.c_str()); return; }
+            if (makeConst) x.isConst = true;
+            varAssign(x, v);
+            return;
+        }
+    scope.push_back(makeVar(name, v, makeConst));
+}
+
+void setVar(const std::string &name, Variant v)
+{
+    setVarEx(name, v, false);
+}
+
+// 声明语句专用：强制在当前最内层帧新建/覆盖，绝不落到模块级或外层
+// （否则函数里 `float m = ...` 会把模块级的 m 覆盖掉）
+void declareLocal(const std::string &name, Variant v, bool isConst = false)
+{
+    noteExportName(name);   // 只在 export 修饰的顶层声明上生效
+    if (frames.empty())
+    {
+        if (g_globalDecls.count(name))     // global 名下声明：还是住在共享表里
+        {
+            auto it = g_shared.find(name);
+            if (it == g_shared.end()) g_shared[name] = makeVar(name, v, isConst);
+            else
+            {
+                // 上一轮的盒子已经被闭包拿走：这一轮的声明要换一个新盒子，
+                // 循环里 let 出来的变量才会各轮独立（和值捕获时的直觉一致）
+                if (it->second.box && it->second.box.use_count() > 1)
+                    it->second.box = std::make_shared<Variant>(v);
+                else
+                    varAssign(it->second, v);
+                if (isConst) it->second.isConst = true;
+            }
+            return;
+        }
+        for (auto &x : scope)
+            if (x.name == name)
+            {
+                if (x.box && x.box.use_count() > 1)
+                    x.box = std::make_shared<Variant>(v);
+                else
+                    varAssign(x, v);
+                if (isConst) x.isConst = true;
+                if (g_loopDepth > 0) x.loopLocal = true;   // 顶层循环体里的变量
+                return;
+            }
+        scope.push_back(makeVar(name, v, isConst, g_loopDepth > 0));
+        return;
+    }
+    for (auto &x : frames.back())
+        if (x.name == name)
+        {
+            if (x.box && x.box.use_count() > 1)
+                x.box = std::make_shared<Variant>(v);
+            else
+                varAssign(x, v);
+            if (isConst) x.isConst = true;
+            return;
+        }
+    frames.back().push_back(makeVar(name, v, isConst));
+}
+
+// 循环变量每轮开头调用：若这个盒子已经被闭包拿走了，就换一个新盒子，
+// 这样同一轮里创建的闭包各留各的值，不会最后一轮把所有闭包改成同一个数。
+// （盒子没被别人拿着时原地复用，不额外分配）
+void refreshLoopBox(const std::string &name)
+{
+    for (int f = (int)frames.size() - 1; f >= 0; f--)
+    {
+        for (auto &x : frames[f])
+            if (x.name == name)
+            {
+                if (x.box && x.box.use_count() > 1) x.box = std::make_shared<Variant>(*x.box);
+                return;
+            }
+        if (frameLevel[f]) return;
+    }
+    for (auto &x : scope)
+        if (x.name == name)
+        {
+            if (x.box && x.box.use_count() > 1) x.box = std::make_shared<Variant>(*x.box);
+            return;
+        }
+}
+
+// 找到变量本身（要看 isConst 用这个，getVar/findVarRef 只给值）
+// 方法体里直接写字段名（不写 this.）时，回退到当前 this 的同名字段。
+// 只在真名找不到时用，所以局部变量 / 参数永远优先。
+static Variant *thisFieldSlot(const std::string &name)
+{
+    if (g_curClass.empty()) return nullptr;
+    for (int f = (int)frames.size() - 1; f >= 0; f--)
+        for (auto &x : frames[f])
+            if (x.name == "this")
+            {
+                Variant *self = varSlot(x);
+                if (!self || self->tag != Variant::TAG_OBJ) return nullptr;
+                DictT &fs = std::get<ObjT>(self->data).fields;
+                auto it = fs.find(name);
+                if (it == fs.end()) return nullptr;
+                return &it->second;
+            }
+    return nullptr;
+}
+
+Var *findVarEntry(const std::string &name0)
+{
+    const std::string &name = name0;
+    if (g_globalDecls.count(name))
+    {
+        auto it = g_shared.find(name);
+        if (it != g_shared.end()) return &it->second;
+    }
+    else
+    {
+        for (int f = (int)frames.size() - 1; f >= 0; f--)
+            for (auto &x : frames[f])
+                if (x.name == name) return &x;
+    }
+    for (auto &x : scope)
+        if (x.name == name) return &x;
+    // 真名没这东西，才顺着 using 起的别名再找一遍
+    if (!g_aliases.empty())
+    {
+        std::string al = resolveAliasName(name);
+        if (al != name)
+        {
+            if (g_globalDecls.count(al))
+            {
+                auto it = g_shared.find(al);
+                if (it != g_shared.end()) return &it->second;
+            }
+            else
+            {
+                for (int f = (int)frames.size() - 1; f >= 0; f--)
+                    for (auto &x : frames[f])
+                        if (x.name == al) return &x;
+            }
+            for (auto &x : scope)
+                if (x.name == al) return &x;
+        }
+    }
+    return nullptr;
+}
+Variant *getVar(const std::string &name);
+Variant *findVarRef(const std::string &name);
+
+Variant *findVarRef(const std::string &name0)
+{
+    const std::string &name = name0;
+    if (g_globalDecls.count(name))
+    {
+        auto it = g_shared.find(name);
+        if (it != g_shared.end()) return varSlot(it->second);   // global：所有文件共用这一份
+    }
+    else
+    {
+        for (int f = (int)frames.size() - 1; f >= 0; f--)
+            for (auto &x : frames[f])
+                if (x.name == name) return varSlot(x);
+    }
+    for (auto &x : scope)
+        if (x.name == name) return varSlot(x);
+    // 模块函数读自己模块的顶层变量 / const
+    if (!g_modScope.empty() && g_modScope.back())
+    {
+        auto it = g_modScope.back()->find(name);
+        if (it != g_modScope.back()->end()) return &it->second;
+    }
+    // 真名没这东西，才顺着别名再找一遍（using 别名 replace 目标）
+    if (!g_aliases.empty())
+    {
+        std::string al = resolveAliasName(name);
+        if (al != name)
+        {
+            if (g_globalDecls.count(al))
+            {
+                auto it = g_shared.find(al);
+                if (it != g_shared.end()) return varSlot(it->second);
+            }
+            else
+            {
+                for (int f = (int)frames.size() - 1; f >= 0; f--)
+                    for (auto &x : frames[f])
+                        if (x.name == al) return varSlot(x);
+            }
+            for (auto &x : scope)
+                if (x.name == al) return varSlot(x);
+            if (!g_modScope.empty() && g_modScope.back())
+            {
+                auto it = g_modScope.back()->find(al);
+                if (it != g_modScope.back()->end()) return &it->second;
+            }
+        }
+    }
+    // 都不在：方法体里裸写的字段名，回退到 this 的同名字段
+    if (Variant *fld = thisFieldSlot(name)) return fld;
+    return nullptr;
+}
+
+Variant *getVar(const std::string &name)
+{
+    Variant *p = findVarRef(name);
+    if (p) return p;
+    if (g_exec)   // 只解析不执行的分支里，未定义变量不报错
+        perr("undefined var %s\n", name.c_str());
+    return nullptr;
+}
+
+// ---------- UTF-8 编解码（chr 存一个字符，按字符算不按字节算） ----------
+int utf8CharLen(unsigned char c)
+{
+    if (c < 0x80) return 1;
+    if ((c >> 5) == 0x6) return 2;
+    if ((c >> 4) == 0xE) return 3;
+    if ((c >> 3) == 0x1E) return 4;
+    return 1;   // 非法字节当 1，避免死循环
+}
+
+int utf8Len(const std::string &s)
+{
+    int n = 0;
+    for (size_t i = 0; i < s.size(); i += utf8CharLen((unsigned char)s[i])) n++;
+    return n;
+}
+
+// 第 i 个字符的起始字节位置，越界返回 (size_t)-1
+size_t utf8Offset(const std::string &s, long long i)
+{
+    if (i < 0) return (size_t)-1;
+    size_t pos = 0;
+    for (long long k = 0; k < i; k++)
+    {
+        if (pos >= s.size()) return (size_t)-1;
+        pos += utf8CharLen((unsigned char)s[pos]);
+    }
+    if (pos >= s.size()) return (size_t)-1;
+    return pos;
+}
+
+// 串里第一个字符的码点（chr 当数字用时走这里）
+long long utf8Decode(const std::string &s)
+{
+    if (s.empty()) return 0;
+    unsigned char c = (unsigned char)s[0];
+    int n = utf8CharLen(c);
+    if (n == 1 || (int)s.size() < n) return (long long)c;
+    long long cp = (n == 2) ? (c & 0x1F) : (n == 3) ? (c & 0x0F) : (c & 0x07);
+    for (int i = 1; i < n; i++) cp = (cp << 6) | ((unsigned char)s[i] & 0x3F);
+    return cp;
+}
+
+// 码点 -> UTF-8 字符
+std::string utf8Encode(long long code)
+{
+    std::string out;
+    if (code < 0) code = (long long)(unsigned char)code;
+    if (code > 0x10FFFF) code = '?';
+    if (code < 0x80)
+        out.push_back((char)code);
+    else if (code < 0x800)
+    {
+        out.push_back((char)(0xC0 | (code >> 6)));
+        out.push_back((char)(0x80 | (code & 0x3F)));
+    }
+    else if (code < 0x10000)
+    {
+        out.push_back((char)(0xE0 | (code >> 12)));
+        out.push_back((char)(0x80 | ((code >> 6) & 0x3F)));
+        out.push_back((char)(0x80 | (code & 0x3F)));
+    }
+    else
+    {
+        out.push_back((char)(0xF0 | (code >> 18)));
+        out.push_back((char)(0x80 | ((code >> 12) & 0x3F)));
+        out.push_back((char)(0x80 | ((code >> 6) & 0x3F)));
+        out.push_back((char)(0x80 | (code & 0x3F)));
+    }
+    return out;
+}
+
+// UTF-8 <-> UTF-16/32 宽串：正则按「字符」匹配要用宽串
+std::wstring utf8ToW(const std::string &s)
+{
+    std::wstring out;
+    size_t i = 0;
+    while (i < s.size())
+    {
+        int n = utf8CharLen((unsigned char)s[i]);
+        if (n < 1) n = 1;
+        if (i + n > s.size()) n = (int)(s.size() - i);
+        long long cp = utf8Decode(s.substr(i, n));
+        i += n;
+        if (sizeof(wchar_t) == 2 && cp > 0xFFFF)
+        {
+            cp -= 0x10000;
+            out.push_back((wchar_t)(0xD800 + (cp >> 10)));
+            out.push_back((wchar_t)(0xDC00 + (cp & 0x3FF)));
+        }
+        else out.push_back((wchar_t)cp);
+    }
+    return out;
+}
+
+std::string wToUtf8(const std::wstring &s)
+{
+    std::string out;
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        unsigned int cp = (unsigned int)s[i];
+        if (sizeof(wchar_t) == 2 && cp >= 0xD800 && cp <= 0xDBFF && i + 1 < s.size())
+        {
+            unsigned int lo = (unsigned int)s[i + 1];
+            if (lo >= 0xDC00 && lo <= 0xDFFF)
+            {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                i++;
+            }
+        }
+        out += utf8Encode((long long)cp);
+    }
+    return out;
+}
+
+// ---------- 类型转换（统一入口，避免 std::get 抛异常）----------
+long long toInt(const Variant &v)
+{
+    switch (v.tag)
+    {
+        case Variant::TAG_INT: return std::get<long long>(v.data);
+        case Variant::TAG_FLOAT: return (long long)std::get<double>(v.data);   // 截断，和 C++ 一致
+        case Variant::TAG_CHR: return utf8Decode(std::get<std::string>(v.data));
+        case Variant::TAG_STR:
+        {
+            const std::string &s = std::get<std::string>(v.data);
+            if (s.empty()) return 0;
+            try { return std::stoll(s); } catch (...) { return 0; }
+        }
+        case Variant::TAG_ARRAY: return 0;
+        case Variant::TAG_NULL: return 0;
+        case Variant::TAG_DICT: return 0;
+        case Variant::TAG_FUNC: return 0;
+        case Variant::TAG_PTR: return 0;
+    }
+    return 0;
+}
+
+double toDouble(const Variant &v)
+{
+    switch (v.tag)
+    {
+        case Variant::TAG_INT: return (double)std::get<long long>(v.data);
+        case Variant::TAG_FLOAT: return std::get<double>(v.data);
+        case Variant::TAG_CHR: return (double)utf8Decode(std::get<std::string>(v.data));
+        case Variant::TAG_STR:
+        {
+            const std::string &s = std::get<std::string>(v.data);
+            if (s.empty()) return 0.0;
+            try { return std::stod(s); } catch (...) { return 0.0; }
+        }
+        case Variant::TAG_ARRAY: return 0.0;
+        case Variant::TAG_NULL: return 0.0;
+        case Variant::TAG_DICT: return 0.0;
+        case Variant::TAG_FUNC: return 0.0;
+        case Variant::TAG_PTR: return 0.0;
+    }
+    return 0.0;
+}
+
+// 只要有一边是浮点，就走浮点运算（和 C++ 的类型提升一致）
+bool anyFloat(const Variant &a, const Variant &b)
+{
+    return a.tag == Variant::TAG_FLOAT || b.tag == Variant::TAG_FLOAT;
+}
+
+// 字符串化对象时可能回调用户写的 toString()；用它挡住 toString 里再 print(this) 的递归
+bool g_inToStr = false;
+Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
+                     std::vector<Variant> &args, bool &found,
+                     const std::vector<Variant *> *argSlots);
+
+std::string toStr(const Variant &v)
+{
+    switch (v.tag)
+    {
+        case Variant::TAG_INT:
+            if (v.isBool)
+                return std::get<long long>(v.data) ? "true" : "false";
+            return std::to_string(std::get<long long>(v.data));
+        case Variant::TAG_FLOAT:
+        {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%.12g", std::get<double>(v.data));
+            return std::string(buf);
+        }
+        case Variant::TAG_CHR:
+            return std::get<std::string>(v.data);
+        case Variant::TAG_STR:
+            return std::get<std::string>(v.data);
+        case Variant::TAG_ARRAY:
+        {
+            std::string out = "[";
+            const ArrayT &arr = arrOf(v);
+            for (int i = 0; i < (int)arr.size(); i++)
+            {
+                if (i) out += ", ";
+                out += toStr(arr[i]);
+            }
+            out += "]";
+            return out;
+        }
+        case Variant::TAG_DICT:
+        {
+            std::string out = "{";
+            const DictT &d = dictOf(v);
+            bool first = true;
+            for (auto &k : dictKeysOrdered(d))
+            {
+                auto it = d.find(k);
+                if (it == d.end()) continue;
+                if (!first) out += ", ";
+                first = false;
+                out += k + ": " + toStr(it->second);
+            }
+            out += "}";
+            return out;
+        }
+        case Variant::TAG_NULL:
+            return "null";
+        case Variant::TAG_GEN:
+        {
+            // 生成器打成数组：打印/拼字符串本来就要全部值，这时候把它跑完
+            std::shared_ptr<GenState> gp = std::get<std::shared_ptr<GenState>>(v.data);
+            if (!gp) return "[]";
+            if (!g_exec) return "<gen " + gp->fname + ">";
+            std::string out = "[";
+            bool first = true;
+            while (genNext(gp))
+            {
+                if (!first) out += ", ";
+                first = false;
+                out += toStr(gp->value);
+            }
+            out += "]";
+            return out;
+        }
+        case Variant::TAG_FUNC:
+        {
+            const std::string &fname = std::get<std::string>(v.data);
+            if (fname.size() > 7 && fname.compare(0, 7, "@bound:") == 0)
+            {
+                auto it = g_boundMethods.find(fname);
+                if (it != g_boundMethods.end())
+                    return "<func " + it->second.m + " (bound)>";
+                return "<func (bound)>";
+            }
+            return "<func " + fname + ">";
+        }
+        case Variant::TAG_PTR:
+        {
+            const PtrT &p = std::get<PtrT>(v.data);
+            if (p.isNull) return "null";          // 空指针和 null 一样看待
+            std::string out = "<ptr " + p.name;
+            for (auto &k : p.path) out += "[" + toStr(k) + "]";
+            out += ">";
+            return out;
+        }
+        case Variant::TAG_OBJ:
+        {
+            const ObjT &o = std::get<ObjT>(v.data);
+            // 类里写了 func toString() -> str 就用它（print / str() / f"" / 拼字符串都吃）
+            if (g_exec && !g_inToStr)
+            {
+                Variant self = v;
+                std::vector<Variant> noArgs;
+                bool found = false;
+                g_inToStr = true;
+                Variant r = callMethodOn(o.type, "toString", &self, noArgs, found, nullptr);
+                g_inToStr = false;
+                if (found) return toStr(r);
+            }
+            std::string out = o.type + "{";
+            bool first = true;
+            for (auto &kv : o.fields)
+            {
+                if (!first) out += ", ";
+                first = false;
+                out += kv.first + ": " + toStr(kv.second);
+            }
+            out += "}";
+            return out;
+        }
+    }
+    return "";
+}
+
+bool isTruthy(const Variant &v)
+{
+    switch (v.tag)
+    {
+        case Variant::TAG_INT: return std::get<long long>(v.data) != 0;
+        case Variant::TAG_FLOAT: return std::get<double>(v.data) != 0.0;
+        case Variant::TAG_CHR: return !std::get<std::string>(v.data).empty() &&
+                                      utf8Decode(std::get<std::string>(v.data)) != 0;
+        case Variant::TAG_STR: return !std::get<std::string>(v.data).empty();
+        case Variant::TAG_ARRAY: return !arrOf(v).empty();
+        case Variant::TAG_DICT: return !dictOf(v).empty();
+        case Variant::TAG_NULL: return false;
+        case Variant::TAG_FUNC: return true;
+        case Variant::TAG_PTR: return !std::get<PtrT>(v.data).isNull;
+        case Variant::TAG_OBJ: return true;
+        case Variant::TAG_GEN: return true;
+    }
+    return false;
+}
+
+TokenType checkKeyword(const std::string &s)
+{
+    if (s == "let")    return TOK_LET;
+    if (s == "var")    return TOK_VAR;
+    if (s == "int")    return TOK_INT;
+    if (s == "bool")   return TOK_INT;      // bool 当 int 用：bool b = true
+    if (s == "float")  return TOK_FLOAT;
+    if (s == "chr")    return TOK_CHR;
+    if (s == "str")    return TOK_STR;
+    if (s == "string") return TOK_STR;   // 类型别名：string 和 str 完全等价
+    if (s == "array")  return TOK_ARRAY;
+    if (s == "print")  return TOK_PRINT;
+    if (s == "input")  return TOK_INPUT;
+    if (s == "if")     return TOK_IF;
+    if (s == "elif")   return TOK_ELIF;
+    if (s == "else")   return TOK_ELSE;
+    if (s == "pass")   return TOK_PASS;
+    if (s == "while")  return TOK_WHILE;
+    if (s == "do")     return TOK_DO;
+    if (s == "switch") return TOK_SWITCH;
+    if (s == "case")   return TOK_CASE;
+    if (s == "default") return TOK_DEFAULT;
+    if (s == "func")   return TOK_FUNC;
+    if (s == "return") return TOK_RETURN;
+    if (s == "break")  return TOK_BREAK;
+    if (s == "continue") return TOK_CONTINUE;
+    if (s == "for")    return TOK_FOR;
+    if (s == "foreach") return TOK_FOREACH;
+    if (s == "in")     return TOK_IN;
+    if (s == "null")   return TOK_NULL;
+    if (s == "global") return TOK_GLOBAL;
+    if (s == "fallthrough") return TOK_FALLTHROUGH;
+    if (s == "try")    return TOK_TRY;
+    if (s == "catch")  return TOK_CATCH;
+    if (s == "import") return TOK_IMPORT;
+    if (s == "namespace") return TOK_NAMESPACE;
+    if (s == "dict")   return TOK_DICT;
+    if (s == "void")   return TOK_VOID;
+    if (s == "ptr")    return TOK_PTR;
+    if (s == "const")  return TOK_CONST;
+    if (s == "struct") return TOK_STRUCT;
+    if (s == "class")  return TOK_CLASS;
+    if (s == "enum")   return TOK_ENUM;
+    if (s == "throw")  return TOK_THROW;
+    if (s == "finally") return TOK_FINALLY;
+    if (s == "is")     return TOK_IS;
+    return TOK_IDENT;
+}
+
+// 类型关键字：在 "名字." 这种形状里允许当模块名用（import lib/str.esc 之后 str.upper("x")）
+bool isTypeKwToken(TokenType t)
+{
+    return t == TOK_INT || t == TOK_FLOAT || t == TOK_CHR || t == TOK_STR ||
+           t == TOK_ARRAY || t == TOK_DICT || t == TOK_VOID || t == TOK_PTR;
+}
+
+// 处理字符串/字符里的转义：\n \t \r \0 \\ \' \" \a \b
+std::string processEscapes(const std::string &raw)
+{
+    std::string out;
+    for (size_t i = 0; i < raw.size(); i++)
+    {
+        if (raw[i] == '\\' && i + 1 < raw.size())
+        {
+            i++;
+            switch (raw[i])
+            {
+                case 'n':  out += '\n'; break;
+                case 't':  out += '\t'; break;
+                case 'r':  out += '\r'; break;
+                case '0':  out += '\0'; break;
+                case 'a':  out += '\a'; break;
+                case 'b':  out += '\b'; break;
+                case 'f':  out += '\f'; break;
+                case '\\': out += '\\'; break;
+                case '\'': out += '\''; break;
+                case '"':  out += '"';  break;
+                // \u4e2d（4 位十六进制码点）/ \x41（2 位十六进制字节）
+                case 'u':
+                {
+                    if (i + 4 < raw.size())
+                    {
+                        std::string hx = raw.substr(i + 1, 4);
+                        bool okHex = true;
+                        for (char c : hx) if (!isxdigit((unsigned char)c)) okHex = false;
+                        if (okHex)
+                        {
+                            out += utf8Encode((long long)std::stoul(hx, nullptr, 16));
+                            i += 4;
+                            break;
+                        }
+                    }
+                    out += "\\u";
+                    break;
+                }
+                case 'x':
+                {
+                    if (i + 2 < raw.size())
+                    {
+                        std::string hx = raw.substr(i + 1, 2);
+                        bool okHex = true;
+                        for (char c : hx) if (!isxdigit((unsigned char)c)) okHex = false;
+                        if (okHex)
+                        {
+                            out += (char)std::stoul(hx, nullptr, 16);
+                            i += 2;
+                            break;
+                        }
+                    }
+                    out += "\\x";
+                    break;
+                }
+                default:
+                    out += '\\';
+                    out += raw[i];
+                    break;
+            }
+        }
+        else
+        {
+            out += raw[i];
+        }
+    }
+    return out;
+}
+
+// ---------- 词法 ----------
+class Lexer {
+public:
+    std::string src;
+    int pos = 0;
+    int line = 1;
+    int col = 1;
+
+    // 缩进栈 / 行首标记 / 待发 token（NEWLINE、INDENT、DEDENT）
+    std::vector<int> indents{0};
+    bool atLineStart = true;
+    std::deque<Token> pending;
+    int bracketDepth = 0;   // 括号内换行不算语句结束
+    int braceDepth = 0;     // {} 块里不产生 INDENT / DEDENT（块内靠换行分句，不靠缩进）
+    bool rawOpNext = false; // 刚读到 operator：下一个符号整串原样当一个 token
+
+    // ---------- token 录制 / 回放（while 用） ----------
+    // recording 时，所有吐出去的 token 追加进 recFrames 里的每个缓冲
+    // （用「追加到所有帧」而不是只追加最上层，这样外层块的录制能完整包含嵌套 while 的 token）
+    bool recording = false;
+    std::vector<std::vector<Token> *> recFrames;
+
+    // 回放模式：不读 src，直接把 token 一个个吐出去（只存指针，避免每轮拷贝整个块）
+    bool replayMode = false;
+    size_t replayIdx = 0;
+    std::vector<Token> replayTokens;
+    const std::vector<Token> *replaySrc = nullptr;
+
+    Lexer(std::string s) : src(s) {}
+
+    // 位置保存/回滚：回放模式下必须回到 replayIdx 上，光改 pos 没用
+    int getPos() const { return replayMode ? (int)replayIdx : pos; }
+    void setPos(int p)
+    {
+        if (replayMode) replayIdx = (size_t)p;
+        else pos = p;
+    }
+
+    // 完整的词法状态快照（括号深度 / 缩进 / 待发队列都得一起回滚）
+    struct Snap
+    {
+        int pos;
+        size_t replayIdx;
+        int bracketDepth;
+        int braceDepth;
+        // 用 vector 而不是 deque：vector 默认构造不分配内存（deque 会分配 map + 一个块）。
+        // 回放模式下 pending 永远是空的，这时连这次分配都省掉。
+        std::vector<Token> pending;
+        bool atLineStart;
+        std::vector<int> indents;
+        int line;
+        int col;
+        bool rawOpNext;   // operator 后面等符号的状态也得能回滚，否则探测/回退会把它吃掉
+    };
+    Snap snapshot() const
+    {
+        Snap s;
+        s.pos = pos;
+        s.replayIdx = replayIdx;
+        s.bracketDepth = bracketDepth;
+        s.braceDepth = braceDepth;
+        s.line = line;
+        s.col = col;
+        s.rawOpNext = rawOpNext;
+        // 回放模式（循环体 / 条件的 token 回放）不碰源缓冲：pending 恒空、indents 恒 {0}、
+        // atLineStart 恒 false，所以这三样不用存，省掉每次快照的两笔内存分配
+        if (!replayMode)
+        {
+            s.pending.assign(pending.begin(), pending.end());
+            s.atLineStart = atLineStart;
+            s.indents = indents;
+        }
+        return s;
+    }
+    void restore(const Snap &s)
+    {
+        pos = s.pos;
+        replayIdx = s.replayIdx;
+        bracketDepth = s.bracketDepth;
+        braceDepth = s.braceDepth;
+        if (!replayMode)
+        {
+            pending.assign(s.pending.begin(), s.pending.end());
+            atLineStart = s.atLineStart;
+            indents = s.indents;
+        }
+        line = s.line;
+        col = s.col;
+        rawOpNext = s.rawOpNext;
+        g_tokLine = line;
+        g_tokCol = col;
+    }
+
+    char peek()
+    {
+        if (pos >= (int)src.size()) return '\0';
+        return src[pos];
+    }
+    char peekNext()
+    {
+        if (pos + 1 >= (int)src.size()) return '\0';
+        return src[pos + 1];
+    }
+    char advance()
+    {
+        char c = src[pos++];
+        if (c == '\n')
+        {
+            line++;
+            g_tokLine = line;
+            col = 1;
+            g_tokCol = col;
+        }
+        else
+        {
+            col++;
+            g_tokCol = col;
+        }
+        return c;
+    }
+    void skipLineComment()
+    {
+        while (peek() != '\n' && peek() != '\0') advance();
+    }
+
+    void skipBlockComment()
+    {
+        advance(); // '/'
+        advance(); // '*'
+        while (peek() != '\0' && !(peek() == '*' && peekNext() == '/'))
+            advance();
+        if (peek() == '\0')
+        {
+            perr("unclosed /* block comment\n");
+            return;
+        }
+        advance();
+        advance();
+    }
+
+    Token popPending()
+    {
+        Token t = pending.front();
+        pending.pop_front();
+        return t;
+    }
+
+    // 文件结束：把剩余 DEDENT 吐完，再给 EOF
+    Token endOfFile()
+    {
+        while (indents.size() > 1)
+        {
+            indents.pop_back();
+            pending.push_back(Token(TOK_DEDENT));
+        }
+        if (!pending.empty()) return popPending();
+        return Token(TOK_EOF);
+    }
+
+    Token readIdent()
+    {
+        int start = pos;
+        while (isalnum((unsigned char)peek()) || peek() == '_' || (unsigned char)peek() >= 0x80)
+            advance();
+        std::string name = src.substr(start, pos - start);
+        if (name == "true")  { Token t(TOK_NUMBER, 1.0, "true"); t.isFloatLit = false; return t; }
+        if (name == "false") { Token t(TOK_NUMBER, 0.0, "false"); t.isFloatLit = false; return t; }
+        TokenType t = checkKeyword(name);
+        // 类型关键字后面紧跟 '.'：那是模块命名空间（str.upper(...) / array.len(...)），
+        // 类型声明里不会出现 "str." 这种写法，所以这里放宽成普通标识符是安全的
+        if (isTypeKwToken(t) && peek() == '.') t = TOK_IDENT;
+        // operator 后面那个符号要原样读（哪怕组合还不认识），留给下一次取 token 时处理
+        rawOpNext = (name == "operator");
+        return Token(t, 0, name);
+    }
+
+    Token readNumber()
+    {
+        int start = pos;
+        // 0x / 0b 进制前缀
+        if (peek() == '0' && (peekNext() == 'x' || peekNext() == 'X' ||
+                              peekNext() == 'b' || peekNext() == 'B'))
+        {
+            advance();                  // 0
+            char base = advance();      // x / b
+            bool hex = (base == 'x' || base == 'X');
+            std::string digits;
+            while ((hex ? isxdigit((unsigned char)peek()) : (peek() == '0' || peek() == '1')) ||
+                   peek() == '_')
+            {
+                char d0 = advance();
+                if (d0 != '_') digits.push_back(d0);
+            }
+            long long v = 0;
+            for (char d : digits)
+            {
+                int dv = hex ? (isdigit((unsigned char)d) ? d - '0' : (tolower((unsigned char)d) - 'a' + 10)) : (d - '0');
+                v = v * (hex ? 16 : 2) + dv;
+            }
+            Token t(TOK_NUMBER, (double)v, src.substr(start, pos - start));
+            t.isFloatLit = false;
+            t.intVal = v;
+            t.hasInt = true;
+            return t;
+        }
+        bool isFloat = false;
+        while (isdigit(peek()) || peek() == '_') advance();
+        if (peek() == '.' && isdigit(peekNext()))
+        {
+            isFloat = true;
+            advance();
+            while (isdigit(peek()) || peek() == '_') advance();
+        }
+        // 科学计数法：1e3 / 1.5e-3 / 2E+8
+        char pn = peekNext();
+        bool expSigned = (pn == '+' || pn == '-');
+        bool hasExp = (peek() == 'e' || peek() == 'E') &&
+                      (isdigit((unsigned char)pn) ||
+                       (expSigned && pos + 2 < (int)src.size() &&
+                        isdigit((unsigned char)src[pos + 2])));
+        if (hasExp)
+        {
+            isFloat = true;
+            advance();                      // e
+            if (peek() == '+' || peek() == '-') advance();
+            while (isdigit(peek())) advance();
+        }
+        std::string numStr = src.substr(start, pos - start);
+        std::string clean;
+        for (char ch : numStr) if (ch != '_') clean += ch;
+        if (clean.empty() || clean == ".") clean = "0";
+        double v = std::stod(clean);
+        Token t(TOK_NUMBER, v, numStr);
+        t.isFloatLit = isFloat;
+        if (!isFloat)
+        {
+            // 整数按 64 位精确解析：9223372036854775807 走 double 会变成 2^63
+            errno = 0;
+            long long iv = std::strtoll(clean.c_str(), nullptr, 10);
+            if (errno == ERANGE)
+            {
+                perr("integer literal %s is out of 64-bit range\n", clean.c_str());
+                iv = (iv < 0) ? LLONG_MIN : LLONG_MAX;
+            }
+            t.intVal = iv;
+            t.hasInt = true;
+            t.numberVal = (double)iv;
+        }
+        return t;
+    }
+
+    // 从当前引号位置读到下一个引号，返回内容；pos 停在结束引号之后
+    // r"" 不处理转义，其余都处理
+    Token readQuoted(TokenType type)
+    {
+        advance(); // 吃掉 "
+        std::string raw;
+        while (peek() != '"' && peek() != '\0')
+        {
+            if (peek() == '\\' && peekNext() != '\0')
+            {
+                raw += advance(); // 反斜杠
+                raw += advance(); // 被转义的字符
+                continue;
+            }
+            raw += advance();
+        }
+        if (peek() == '"') advance();
+        else perr("unclosed string\n");
+
+        if (type == TOK_RSTRING)
+            return Token(type, 0, raw);
+        return Token(type, 0, processEscapes(raw));
+    }
+
+    // 'a' 字符字面量
+    Token readChar()
+    {
+        advance(); // 吃掉 '
+        std::string raw;
+        while (peek() != '\'' && peek() != '\0' && peek() != '\n')
+        {
+            if (peek() == '\\' && peekNext() != '\0')
+            {
+                raw += advance();
+                raw += advance();
+                continue;
+            }
+            raw += advance();
+        }
+        if (peek() == '\'') advance();
+        else perr("unclosed ' literal\n");
+
+        std::string text = processEscapes(raw);
+        if (utf8Len(text) != 1)
+        {
+            perr("char literal must contain exactly one character\n");
+            text = text.empty() ? std::string(1, '\0')
+                                : text.substr(0, utf8CharLen((unsigned char)text[0]));
+        }
+        return Token(TOK_CHAR, 0, text);
+    }
+
+    // 统一出口：回放模式直接吐录好的 token（录制由 Parser::advance 做）
+    Token nextToken()
+    {
+        if (replayMode)
+        {
+            const std::vector<Token> &toks = replaySrc ? *replaySrc : replayTokens;
+            return (replayIdx < toks.size()) ? toks[replayIdx++] : Token(TOK_EOF);
+        }
+        // Token 构造时取的是全局 g_tokLine / g_tokCol，而字符级 advance 只在换行时更新行号。
+        // 这里每次取 token 前先对齐到本 lexer 的真实位置：
+        // 否则 import 完另一个文件（另一份 lexer 把全局行号顶到那个文件末尾）之后，
+        // 主脚本同一行的报错会显示成被导入文件的行号。
+        g_tokLine = line;
+        g_tokCol = col;
+        return fetchToken();
+    }
+
+    Token fetchToken()
+    {
+        if (!pending.empty()) return popPending();
+
+        // ---------- 行首：缩进 / 空行 / 整行注释 ----------
+        while (atLineStart)
+        {
+            int col = 0;
+            while (true)
+            {
+                if (peek() == ' ')       { col += 1; advance(); }
+                else if (peek() == '\t') { col += 4; advance(); }
+                else break;
+            }
+
+            if (peek() == '\n') { advance(); continue; }   // 空行
+            if (peek() == '\r') { advance(); continue; }
+            if (peek() == '#') { skipLineComment(); continue; }
+            if (peek() == '/' && peekNext() == '/') { skipLineComment(); continue; }
+            if (peek() == '/' && peekNext() == '*') { skipBlockComment(); continue; }
+
+            if (peek() == '\0')
+            {
+                atLineStart = false;
+                return endOfFile();
+            }
+
+            atLineStart = false;
+
+            if (braceDepth > 0) break;   // {} 块内不生成缩进 token
+
+            if (col > indents.back())
+            {
+                indents.push_back(col);
+                return Token(TOK_INDENT);
+            }
+            if (col < indents.back())
+            {
+                while (indents.size() > 1 && col < indents.back())
+                {
+                    indents.pop_back();
+                    pending.push_back(Token(TOK_DEDENT));
+                }
+                if (!pending.empty()) return popPending();
+            }
+            break;
+        }
+
+        // ---------- 行内扫描：空白 / 换行 / 注释 ----------
+        while (true)
+        {
+            char cc = peek();
+            if (cc == '\0') return endOfFile();
+            if (cc == '\n')
+            {
+                advance();
+                if (bracketDepth == 0)
+                {
+                    atLineStart = true;
+                    return Token(TOK_NEWLINE);
+                }
+                continue;
+            }
+            if (cc == ' ' || cc == '\t' || cc == '\r') { advance(); continue; }
+            // 反斜杠续行：\ 后面直接换行，不产生 NEWLINE
+            if (cc == '\\' && (peekNext() == '\n' || peekNext() == '\r'))
+            {
+                advance();
+                if (peek() == '\r') advance();
+                if (peek() == '\n') advance();
+                continue;
+            }
+            if (cc == '#') { skipLineComment(); continue; }
+            if (cc == '/' && peekNext() == '/') { skipLineComment(); continue; }
+            if (cc == '/' && peekNext() == '*') { skipBlockComment(); continue; }
+            break;
+        }
+
+        char c = peek();
+
+        // r"..." / f"..." 前缀
+        if ((c == 'r' || c == 'f') && peekNext() == '"')
+        {
+            advance(); // 吃掉前缀字母
+            return readQuoted(c == 'r' ? TOK_RSTRING : TOK_FSTRING);
+        }
+        if (c == '"')
+            return readQuoted(TOK_STRING);
+        if (c == '\'')
+            return readChar();
+        if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80)
+            return readIdent();
+        if (isdigit(c) || (c == '.' && isdigit(peekNext())))
+            return readNumber();
+
+        // operator 后面那一个符号：整串原样吃进来（还没注册也认得）
+        if (rawOpNext && isUserOpChar(c))
+        {
+            rawOpNext = false;
+            std::string sym;
+            while (pos < (int)src.size() && isUserOpChar(peek()))
+            {
+                sym.push_back(peek());
+                advance();
+            }
+            return Token(TOK_USEROP, 0.0, sym);
+        }
+        rawOpNext = false;
+
+        // 已注册的自定义运算符：取最长匹配。必须排在标准 token 之前，
+        // 否则 <=> 会先被 <= 吃掉
+        if (!g_userOpSyms.empty() && isUserOpChar(c))
+        {
+            int savePos = pos, saveCol = col, saveLine = line;
+            std::string acc, best;
+            int bestPos = pos, bestCol = col, bestLine = line;
+            while (pos < (int)src.size() && isUserOpChar(peek()))
+            {
+                acc.push_back(peek());
+                advance();
+                if (g_userOpSyms.count(acc))
+                {
+                    best = acc;
+                    bestPos = pos; bestCol = col; bestLine = line;
+                }
+                if (!userOpHasPrefix(acc)) break;
+            }
+            if (!best.empty() && !isStdOpSym(best))
+            {
+                pos = bestPos; col = bestCol; line = bestLine;
+                return Token(TOK_USEROP, 0.0, best);
+            }
+            pos = savePos; col = saveCol; line = saveLine;   // 没命中（或本来就是标准符号）：照旧走标准规则
+        }
+
+        advance();
+        switch (c)
+        {
+            case '+':
+                if (peek() == '=') { advance(); return Token(TOK_PLUS_EQ); }
+                if (peek() == '+') { advance(); return Token(TOK_PLUSPLUS); }
+                return Token(TOK_PLUS);
+            case '-':
+                if (peek() == '=') { advance(); return Token(TOK_MINUS_EQ); }
+                if (peek() == '-') { advance(); return Token(TOK_MINUSMINUS); }
+                if (peek() == '>') { advance(); return Token(TOK_ARROW); }
+                return Token(TOK_MINUS);
+            case '*':
+                if (peek() == '=') { advance(); return Token(TOK_STAR_EQ); }
+                if (peek() == '*') { advance(); return Token(TOK_POW); }
+                return Token(TOK_STAR);
+            case '/':
+                if (peek() == '=') { advance(); return Token(TOK_SLASH_EQ); }
+                return Token(TOK_SLASH);
+            case '%':
+                if (peek() == '=') { advance(); return Token(TOK_PERCENT_EQ); }
+                return Token(TOK_PERCENT);
+            case '(': bracketDepth++; return Token(TOK_LPAREN);
+            case ')': if (bracketDepth > 0) bracketDepth--; return Token(TOK_RPAREN);
+            case '[': bracketDepth++; return Token(TOK_LBRACK);
+            case ']': if (bracketDepth > 0) bracketDepth--; return Token(TOK_RBRACK);
+            // 花括号既是语句块也是字面量：这里不压括号深度，
+            // 否则块里的换行会被当成「括号内换行」吞掉，两句会粘成一句
+            case '{': braceDepth++; return Token(TOK_LBRACE);
+            case '}': if (braceDepth > 0) braceDepth--; return Token(TOK_RBRACE);
+            case ',': return Token(TOK_COMMA);
+            case '.':
+                if (peek() == '.')
+                {
+                    advance();
+                    if (peek() == '.') { advance(); return Token(TOK_ELLIPSIS); }
+                    if (peek() == '=') { advance(); return Token(TOK_DOTDOTEQ); }
+                    return Token(TOK_DOTDOT);
+                }
+                return Token(TOK_DOT);
+            case ':': return Token(TOK_COLON);
+            case ';': return Token(TOK_SEMI);
+            case '&':
+                if (peek() == '&') { advance(); return Token(TOK_AND); }
+                return Token(TOK_BITAND);
+            case '|':
+                if (peek() == '|') { advance(); return Token(TOK_OR); }
+                return Token(TOK_BITOR);
+            case '!':
+                if (peek() == '=') { advance(); return Token(TOK_NEQ); }
+                if (peek() == '~') { advance(); return Token(TOK_NMATCH); }
+                return Token(TOK_NOT);
+            case '>':
+                if (peek() == '=') { advance(); return Token(TOK_GE); }
+                if (peek() == '>') { advance(); return Token(TOK_SHR); }
+                return Token(TOK_GT);
+            case '<':
+                if (peek() == '=') { advance(); return Token(TOK_LE); }
+                if (peek() == '<') { advance(); return Token(TOK_SHL); }
+                return Token(TOK_LT);
+            case '^':
+                return Token(TOK_XOR);
+            case '~':
+                return Token(TOK_TILDE);
+            case '?':
+                if (peek() == '?') { advance(); return Token(TOK_NULLCOALESCE); }
+                if (peek() == '.') { advance(); return Token(TOK_SAFEDOT); }
+                return Token(TOK_QUESTION);
+            case '=':
+                if (peek() == '=') { advance(); return Token(TOK_EQEQ); }
+                if (peek() == '>') { advance(); return Token(TOK_FATARROW); }
+                if (peek() == '~') { advance(); return Token(TOK_MATCH); }
+                return Token(TOK_EQ);
+            case '\\':
+                return Token(TOK_BACKSLASH);   // 路径分隔符（import lib\foo.esc 这种写法；续行在行内扫描那段已经处理）
+            default:
+                return Token(TOK_ERROR);
+        }
+    }
+};
+
+// ---------- f-string 展开 ----------
+// 真正定义放在 Parser 之后：{...} 里要递归调用解析器，支持表达式
+std::string resolveFString(const std::string &raw);
+
+// ---------- 普通字符串里的 ${expr} 插值 ----------
+// 定义同样放在 Parser 之后；其余字符原样，\${ 输出字面 ${
+std::string resolveDollarInterp(const std::string &raw);
+
+// 内置函数分派 / 按名调函数（callBuiltin 里 sorted(arr, cmp) 要用，得先声明）
+bool isFuncName(const std::string &nm);
+Variant callFuncByName(const std::string &nm, std::vector<Variant> &args, bool &found);
+
+// 比较器语义探测（bool 谓词 or 三路），定义在数组方法一节
+static bool cmpIsThreeWay(const std::string &fname, const ArrayT &arr);
+
+// ---------- 语法 ----------
+// 顶层运算符重载：operator+ (int a, int b) -> int { ... }
+// 符号 → 候选函数名（按元数分组：同一符号可以既有一元又有二元）
+std::map<std::string, std::vector<std::string>> g_userOps;
+
+// 实参能不能填进这个形参位置（类型写空 = 什么都收）
+static bool argFitsParam(const Variant &a, TokenType t, const std::string &ptd)
+{
+    if (!ptd.empty())
+    {
+        if (ptd == "int" || ptd == "bool") return a.tag == Variant::TAG_INT;
+        if (ptd == "float") return a.tag == Variant::TAG_FLOAT || a.tag == Variant::TAG_INT;
+        if (ptd == "str" || ptd == "string") return a.tag == Variant::TAG_STR;
+        if (ptd == "chr") return a.tag == Variant::TAG_CHR;
+        if (ptd == "array") return a.tag == Variant::TAG_ARRAY;
+        if (ptd == "dict") return a.tag == Variant::TAG_DICT;
+        if (a.tag != Variant::TAG_OBJ) return false;
+        return std::get<ObjT>(a.data).type == ptd;
+    }
+    switch (t)
+    {
+        case TOK_INT: return a.tag == Variant::TAG_INT;
+        case TOK_FLOAT: return a.tag == Variant::TAG_FLOAT || a.tag == Variant::TAG_INT;
+        case TOK_STR: return a.tag == Variant::TAG_STR;
+        case TOK_CHR: return a.tag == Variant::TAG_CHR;
+        case TOK_ARRAY: return a.tag == Variant::TAG_ARRAY;
+        case TOK_DICT: return a.tag == Variant::TAG_DICT;
+        case TOK_PTR: return a.tag == Variant::TAG_PTR;
+        default: return true;
+    }
+}
+
+// 正在执行的用户运算符符号：同名符号在它自己的函数体里不再重载，
+// 否则 operator+(int a, int b) { return a + b } 会无限递归
+static std::vector<std::string> g_userOpStack;
+
+// 按符号 + 参数个数找一个能接住这组实参的用户运算符，找到就调用
+static bool tryUserOp(const std::string &sym, std::vector<Variant> &args, Variant &out)
+{
+    if (!g_exec) return false;
+    for (auto &s : g_userOpStack)
+        if (s == sym) return false;          // 自己体内：退回内置语义
+    auto it = g_userOps.find(sym + "#" + std::to_string(args.size()));
+    if (it == g_userOps.end()) return false;
+    for (auto &fn : it->second)
+    {
+        size_t fi = funcs.size();
+        for (size_t i = 0; i < funcs.size(); i++)
+            if (funcs[i].name == fn) { fi = i; break; }
+        if (fi >= funcs.size()) continue;
+        const FuncDef &fd = funcs[fi];
+        if (fd.params.size() != args.size()) continue;
+        bool ok = true;
+        for (size_t i = 0; i < args.size(); i++)
+            if (!argFitsParam(args[i], fd.params[i].first, fd.paramTypeName[i])) { ok = false; break; }
+        if (!ok) continue;
+        bool found = false;
+        Variant r;
+        {
+            // 用个守卫：函数体里 throw 时也能把栈清干净
+            struct OpGuard
+            {
+                OpGuard() { g_userOpStack.push_back(std::string()); }
+                ~OpGuard() { g_userOpStack.pop_back(); }
+            } guard;
+            g_userOpStack.back() = sym;
+            r = callFuncByName(fn, args, found);
+        }
+        if (found) { out = r; return true; }
+    }
+    return false;
+}
+
+// 有没有这个符号的任何重载（“符号#元数” 打头）——下标/调用重载要先问一句，
+// 没有就别去碰求值路径，免得普通 a[i] / f(x) 被探一次
+static bool hasUserOp(const std::string &sym)
+{
+    std::string p = sym + "#";
+    for (auto &kv : g_userOps)
+        if (kv.first.compare(0, p.size(), p) == 0) return true;
+    return false;
+}
+
+// 运算符重载：类里写 func +(P o) 就能让 o1 + o2 走这个方法
+Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
+                     std::vector<Variant> &args, bool &found,
+                     const std::vector<Variant *> *argSlots);
+
+static bool tryOpOverload(const Variant &a, const Variant &b, const char *op, Variant &out)
+{
+    if (!g_exec) return false;
+    if (a.tag == Variant::TAG_OBJ)
+    {
+        Variant self = a;
+        std::vector<Variant> args{b};
+        bool found = false;
+        Variant r = callMethodOn(std::get<ObjT>(a.data).type, op, &self, args, found, nullptr);
+        if (found) { out = r; return true; }
+    }
+    if (b.tag == Variant::TAG_OBJ)
+    {
+        Variant self = b;
+        std::vector<Variant> args{a};
+        bool found = false;
+        Variant r = callMethodOn(std::get<ObjT>(b.data).type, op, &self, args, found, nullptr);
+        if (found) { out = r; return true; }
+    }
+    // 顶层 operator 定义（类方法没接住才走到这儿）
+    {
+        std::vector<Variant> args{a, b};
+        if (tryUserOp(op, args, out)) return true;
+    }
+    return false;
+}
+
+// 一元运算符：先试类里的 func -() / func ~() / func !()，再试顶层 operator-(a)
+static bool tryUnaryOp(const Variant &a, const char *op, Variant &out)
+{
+    if (!g_exec) return false;
+    if (a.tag == Variant::TAG_OBJ)
+    {
+        Variant self = a;
+        std::vector<Variant> noArgs;
+        bool found = false;
+        Variant r = callMethodOn(std::get<ObjT>(a.data).type, op, &self, noArgs, found, nullptr);
+        if (found) { out = r; return true; }
+    }
+    std::vector<Variant> args{a};
+    return tryUserOp(op, args, out);
+}
+
+// a[idx] / a(args...)：先试类里的 func [] / func ()，再试顶层 operator[] / operator()
+// （base 是被下标的对象，args 是下标或实参）
+static bool trySubscriptCall(const std::string &sym, const Variant &base,
+                             std::vector<Variant> &args, Variant &out)
+{
+    if (!g_exec) return false;
+    if (base.tag == Variant::TAG_OBJ)
+    {
+        Variant self = base;
+        bool found = false;
+        Variant r = callMethodOn(std::get<ObjT>(base.data).type, sym, &self, args, found, nullptr);
+        if (found) { out = r; return true; }
+    }
+    std::vector<Variant> oa;
+    oa.reserve(args.size() + 1);
+    oa.push_back(base);
+    for (auto &x : args) oa.push_back(x);
+    return tryUserOp(sym, oa, out);
+}
+
+// 二元算术（表达式和复合赋值共用同一套语义，保证 a += b 和 a = a + b 完全一致）
+// 整数溢出：结果按 C++ 规则回绕，同时报一条错（脚本继续跑，不静默变成负数）
+static long long wrapOverflow(long long r, const char *op)
+{
+    if (g_exec) perr("integer overflow in %s (wrapped to %lld)\n", op, r);
+    return r;
+}
+
+Variant opAdd(Variant a, Variant b)
+{
+    { Variant ov(0LL); if (tryOpOverload(a, b, "+", ov)) return ov; }
+    // 两个数组 -> 拼接成一个新数组（值语义，不会动原来的）
+    if (a.tag == Variant::TAG_ARRAY && b.tag == Variant::TAG_ARRAY)
+    {
+        ArrayT out = arrOf(a);
+        const ArrayT &bb = arrOf(b);
+        out.insert(out.end(), bb.begin(), bb.end());
+        return Variant(out);
+    }
+    // 任一是字符串 / 数组 -> 拼接
+    if (a.tag == Variant::TAG_STR || b.tag == Variant::TAG_STR ||
+        a.tag == Variant::TAG_ARRAY || b.tag == Variant::TAG_ARRAY)
+        return Variant(toStr(a) + toStr(b));
+    if (anyFloat(a, b)) return Variant(toDouble(a) + toDouble(b));
+    long long x = toInt(a), y = toInt(b), r;
+    if (__builtin_add_overflow(x, y, &r)) return Variant(wrapOverflow(r, "+"));
+    return Variant(r);
+}
+
+Variant opSub(Variant a, Variant b)
+{
+    { Variant ov(0LL); if (tryOpOverload(a, b, "-", ov)) return ov; }
+    if (anyFloat(a, b)) return Variant(toDouble(a) - toDouble(b));
+    long long x = toInt(a), y = toInt(b), r;
+    if (__builtin_sub_overflow(x, y, &r)) return Variant(wrapOverflow(r, "-"));
+    return Variant(r);
+}
+
+Variant opMul(Variant a, Variant b)
+{
+    { Variant ov(0LL); if (tryOpOverload(a, b, "*", ov)) return ov; }
+    // 字符串 * 整数 = 重复： "ab" * 3 / 3 * "ab"
+    bool aStr = (a.tag == Variant::TAG_STR || a.tag == Variant::TAG_CHR);
+    bool bStr = (b.tag == Variant::TAG_STR || b.tag == Variant::TAG_CHR);
+    bool aNum = (a.tag == Variant::TAG_INT || a.tag == Variant::TAG_FLOAT);
+    bool bNum = (b.tag == Variant::TAG_INT || b.tag == Variant::TAG_FLOAT);
+    if (aStr && bNum)
+    {
+        long long n = toInt(b);
+        if (n < 0) n = 0;
+        std::string out, unit = toStr(a);
+        if (unit.size() * (size_t)n > 64u * 1024u * 1024u) { if (g_exec) perr("string too long\n"); return Variant(std::string("")); }
+        for (long long i = 0; i < n; i++) out += unit;
+        return Variant(out);
+    }
+    if (bStr && aNum)
+    {
+        long long n = toInt(a);
+        if (n < 0) n = 0;
+        std::string out, unit = toStr(b);
+        if (unit.size() * (size_t)n > 64u * 1024u * 1024u) { if (g_exec) perr("string too long\n"); return Variant(std::string("")); }
+        for (long long i = 0; i < n; i++) out += unit;
+        return Variant(out);
+    }
+    if (anyFloat(a, b)) return Variant(toDouble(a) * toDouble(b));
+    long long x = toInt(a), y = toInt(b), r;
+    if (__builtin_mul_overflow(x, y, &r)) return Variant(wrapOverflow(r, "*"));
+    return Variant(r);
+}
+
+// ** 幂：两个整数且指数非负 -> 整数结果，其余走 double
+Variant opPow(Variant a, Variant b)
+{
+    { Variant ov(0LL); if (tryOpOverload(a, b, "**", ov)) return ov; }
+    if (!anyFloat(a, b) && toInt(b) >= 0 && toInt(b) <= 64)
+    {
+        long long base = toInt(a), e = toInt(b), r = 1;
+        for (long long i = 0; i < e; i++)
+        {
+            if (__builtin_mul_overflow(r, base, &r))
+            {
+                wrapOverflow(r, "**");
+                break;
+            }
+        }
+        return Variant(r);
+    }
+    return Variant(std::pow(toDouble(a), toDouble(b)));
+}
+
+// a ?? b：左侧是 null（或空指针）就取右侧
+Variant opNullCoalesce(Variant a, Variant b)
+{
+    bool isNull = (a.tag == Variant::TAG_NULL) ||
+                  (a.tag == Variant::TAG_PTR && std::get<PtrT>(a.data).isNull);
+    return isNull ? b : a;
+}
+
+Variant opDiv(Variant a, Variant b)
+{
+    { Variant ov(0LL); if (tryOpOverload(a, b, "/", ov)) return ov; }
+    double d = toDouble(b);
+    if (d == 0.0)
+    {
+        if (!g_exec) return Variant(0LL);   // 仅录制/解析阶段（变量尚未就绪）不报错
+        perr("divide by zero\n");
+        return Variant(0LL);
+    }
+    if (anyFloat(a, b)) return Variant(toDouble(a) / d);
+    return Variant(toInt(a) / toInt(b));   // 整除，向零截断
+}
+
+Variant opMod(Variant a, Variant b)
+{
+    { Variant ov(0LL); if (tryOpOverload(a, b, "%", ov)) return ov; }
+    double d = toDouble(b);
+    if (d == 0.0)
+    {
+        if (!g_exec) return Variant(0LL);
+        perr("modulo by zero\n");
+        return Variant(0LL);
+    }
+    if (anyFloat(a, b)) return Variant(std::fmod(toDouble(a), d));
+    return Variant(toInt(a) % toInt(b));
+}
+
+Variant makeChr(Variant v);   // 定义在后面
+
+// 负下标：a[-1] 取最后一个
+long long normIdx(long long i, long long n)
+{
+    return (i < 0) ? i + n : i;
+}
+
+// 取「容器 + 键」指向的元素引用：数组按整数下标，字典按字符串键
+// forWrite=true 时字典缺键会直接建出来
+Variant *elemRef(Variant *slot, const Variant &key, bool forWrite)
+{
+    if (!slot) return nullptr;
+    if (slot->tag == Variant::TAG_ARRAY)
+    {
+        ArrayT &a = arrOf(*slot);
+        long long i = normIdx(toInt(key), (long long)a.size());
+        if (i < 0 || i >= (long long)a.size()) return nullptr;
+        return &a[i];
+    }
+    if (slot->tag == Variant::TAG_DICT)
+    {
+        DictT &d = dictOf(*slot);
+        std::string k = toStr(key);
+        if (forWrite) return &d[k];
+        auto it = d.find(k);
+        if (it == d.end()) return nullptr;
+        return &it->second;
+    }
+    if (slot->tag == Variant::TAG_OBJ)
+    {
+        const std::string &cls = std::get<ObjT>(slot->data).type;
+        std::string k = toStr(key);
+        if (!fieldAccessible(cls, k))
+        {
+            if (g_exec) perr("%s.%s is private\n", cls.c_str(), k.c_str());
+            return nullptr;
+        }
+        // static 字段：读写都落到类级共享槽
+        const StructDef *sd = findStruct(cls);
+        if (sd)
+        {
+            for (size_t i = 0; i < sd->fields.size(); i++)
+                if (sd->fields[i].first == k && i < sd->fieldStatic.size() && sd->fieldStatic[i])
+                    return &g_statics[cls + "." + k];
+        }
+        DictT &f = std::get<ObjT>(slot->data).fields;
+        if (forWrite) return &f[k];
+        auto it = f.find(k);
+        if (it == f.end()) return nullptr;
+        return &it->second;
+    }
+    return nullptr;
+}
+
+// ---------- 指针 ----------
+// 找到名字所在的栈帧：-1 = 全局 scope，>=0 = frames 的下标，-2 = 没定义
+int findFrameOfVar(const std::string &name)
+{
+    if (g_globalDecls.count(name)) return -3;   // global 名下：住在跨文件共享表 g_shared 里
+    for (int f = (int)frames.size() - 1; f >= 0; f--)
+        for (auto &x : frames[f])
+            if (x.name == name) return f;
+    for (auto &x : scope)
+        if (x.name == name) return -1;
+    return -2;
+}
+
+PtrT makePtrTo(const std::string &name, std::vector<Variant> path)
+{
+    PtrT p;
+    p.isNull = false;
+    p.frame = findFrameOfVar(name);
+    p.name = name;
+    p.path = std::move(path);
+    return p;
+}
+
+// &this字段[i]：指向值内部元素（容器共享，写回得住）
+PtrT makeSlotPtr(const Variant &base, std::vector<Variant> path)
+{
+    PtrT p;
+    p.isNull = false;
+    p.frame = -2;
+    p.holder = std::make_shared<Variant>(base);
+    p.path = std::move(path);
+    return p;
+}
+
+// 解出指针指向的那个槽；写字典缺键时（forWrite）会顺手建键
+Variant *ptrSlot(const PtrT &p, bool forWrite)
+{
+    if (p.isNull) return nullptr;
+    Variant *slot = nullptr;
+    if (p.holder) slot = p.holder.get();          // 值槽：直接盯着持有的那份值
+    else if (p.frame >= 0)
+    {
+        if (p.frame >= (int)frames.size()) return nullptr;   // 指到的帧已经出栈了
+        for (auto &x : frames[p.frame])
+            if (x.name == p.name) { slot = varSlot(x); break; }
+    }
+    else if (p.frame == -3)
+    {
+        auto it = g_shared.find(p.name);          // global 名下的变量
+        if (it != g_shared.end()) slot = varSlot(it->second);
+    }
+    else if (p.frame == -1)
+    {
+        for (auto &x : scope)
+            if (x.name == p.name) { slot = varSlot(x); break; }
+    }
+    if (!slot) return nullptr;
+    for (size_t k = 0; k < p.path.size(); k++)
+    {
+        bool last = (k + 1 == p.path.size());
+        Variant *nx = elemRef(slot, p.path[k], forWrite && last);
+        if (!nx) return nullptr;
+        slot = nx;
+    }
+    return slot;
+}
+
+// *p 取值
+Variant ptrRead(const Variant &pv, bool report)
+{
+    if (pv.tag != Variant::TAG_PTR)
+    {
+        if (report && g_exec) perr("deref needs a pointer\n");
+        return Variant::makeNull();
+    }
+    const PtrT &p = std::get<PtrT>(pv.data);
+    if (p.isNull)
+    {
+        if (report && g_exec) perr("null pointer dereference\n");
+        return Variant::makeNull();
+    }
+    Variant *slot = ptrSlot(p, false);
+    if (!slot)
+    {
+        if (report && g_exec) perr("dangling pointer %s\n", p.name.c_str());
+        return Variant::makeNull();
+    }
+    return *slot;
+}
+
+// operator[] 返回 ptr 时，读位置把指针当槽用（自动 *）
+// 读不到不吭声：字典缺键的写回要等 ptrWrite 去建键
+static Variant slotValue(const Variant &v)
+{
+    if (v.tag != Variant::TAG_PTR) return v;
+    return ptrRead(v, false);
+}
+
+// *p = v 写值
+bool ptrWrite(const Variant &pv, Variant v, bool report)
+{
+    if (pv.tag != Variant::TAG_PTR)
+    {
+        if (report && g_exec) perr("deref needs a pointer\n");
+        return false;
+    }
+    const PtrT &p = std::get<PtrT>(pv.data);
+    if (p.isNull)
+    {
+        if (report && g_exec) perr("null pointer dereference\n");
+        return false;
+    }
+    Variant *slot = ptrSlot(p, true);
+    if (!slot)
+    {
+        if (report && g_exec) perr("dangling pointer %s\n", p.name.c_str());
+        return false;
+    }
+    *slot = (slot->tag == Variant::TAG_CHR) ? makeChr(v) : v;
+    return true;
+}
+Variant elemCopyKey(Variant *slot, const Variant &key, const std::string &name);
+
+// 按同样的规则写回
+bool elemWriteKey(Variant *slot, const Variant &key, Variant val);
+
+// for / foreach 用的小工具
+// 按声明的类型把值转一下（没写类型就原样保留）
+Variant typedByDecl(TokenType t, Variant v)
+{
+    if (t == TOK_INT)   return Variant(toInt(v));
+    if (t == TOK_FLOAT) return Variant(toDouble(v));
+    if (t == TOK_STR)   return Variant(toStr(v));
+    if (t == TOK_CHR)   return makeChr(v);
+    if (t == TOK_DICT)  return (v.tag == Variant::TAG_DICT) ? v : Variant::makeDict(DictT{});
+    if (t == TOK_PTR)   return (v.tag == Variant::TAG_PTR) ? v : Variant::makeNullPtr();
+    if (t == TOK_VOID)  return Variant::makeNull();
+    return v;
+}
+
+// ---------- 字符（chr）相关 ----------
+// chr 存的是「一个字符」的 UTF-8 串：'a' 是 1 字节，'中' 是 3 字节。
+// 取第 i 个字符：单字节和多字节都返回 chr
+Variant utf8AtVariant(const std::string &s, long long i)
+{
+    size_t pos = utf8Offset(s, i);
+    if (pos == (size_t)-1) return Variant(0LL);
+    return Variant::makeChar(s.substr(pos, utf8CharLen((unsigned char)s[pos])));
+}
+
+// 把第 i 个字符替换成 repl（repl 只取第一个字符）
+bool utf8Set(std::string &s, long long i, const std::string &repl)
+{
+    size_t pos = utf8Offset(s, i);
+    if (pos == (size_t)-1) return false;
+    s.replace(pos, utf8CharLen((unsigned char)s[pos]), repl);
+    return true;
+}
+
+// 把值当成一个字符（字符串）用：写字符串元素时用
+std::string toCharString(Variant v)
+{
+    if (v.tag == Variant::TAG_CHR) return std::get<std::string>(v.data);
+    if (v.tag == Variant::TAG_STR)
+    {
+        const std::string &s = std::get<std::string>(v.data);
+        if (s.empty()) return std::string();
+        return s.substr(0, utf8CharLen((unsigned char)s[0]));
+    }
+    return utf8Encode(toInt(v));
+}
+
+// 把一段 token 当表达式求值（默认参数、f-string 之类的「延迟求值」用）
+Variant evalTokenExpr(const std::vector<Token> &toks, bool &ok);
+
+// 按参数表建一帧：默认值 / 可变参数打包 / lambda 捕获的变量垫在后面（参数优先）
+// given 非空时表示「哪些实参真的给了」（命名实参允许中间空着，走默认值）
+std::vector<Var> buildFrame(const FuncDef &def, const std::vector<Variant> &args,
+                            const std::vector<char> *given = nullptr)
+{
+    std::vector<Var> fr;
+    size_t fixedNp = def.varargs ? (def.params.size() ? def.params.size() - 1 : 0) : def.params.size();
+    auto hasArg = [&](size_t k) {
+        if (given) return k < given->size() && (*given)[k];
+        return k < args.size();
+    };
+    for (size_t k = 0; k < fixedNp; k++)
+    {
+        Variant av(0LL);
+        if (hasArg(k)) av = args[k];
+        else if (k < def.hasDefault.size() && def.hasDefault[k])
+        {
+            // 默认值在「已经填好前面参数」的帧里现场算，所以能写 int b = a * 2
+            if (k < def.defaultToks.size() && !def.defaultToks[k].empty())
+            {
+                frames.push_back(fr);
+                frameLevel.push_back(false);
+                bool ok = false;
+                av = evalTokenExpr(def.defaultToks[k], ok);
+                frames.pop_back();
+                frameLevel.pop_back();
+            }
+            else av = def.defaults[k];
+        }
+        fr.push_back(makeVar(def.params[k].second, typedByDecl(def.params[k].first, av)));
+    }
+    if (def.varargs && !def.params.empty())
+    {
+        ArrayT rest;
+        for (size_t k = fixedNp; k < args.size(); k++)
+        {
+            if (given && !(k < given->size() && (*given)[k])) continue;
+            rest.push_back(args[k]);
+        }
+        fr.push_back(makeVar(def.params.back().second, Variant(rest)));
+    }
+    // 闭包：引用捕获的走盒子（和外层是同一份），其余老路径按值塞进来
+    for (auto &kv : def.capBox)
+    {
+        Var v;
+        v.name = kv.first;
+        v.box = kv.second;
+        fr.push_back(std::move(v));
+    }
+    for (auto &kv : def.captured)
+        if (def.capBox.find(kv.first) == def.capBox.end())
+            fr.push_back(makeVar(kv.first, kv.second));
+    return fr;
+}
+
+// ---------- 下标统一读写（数组 / 字典 / 字符串通吃）----------
+Variant elemCopyKey(Variant *slot, const Variant &key, const std::string &name)
+{
+    if (!slot) return Variant(0LL);
+    if (slot->tag == Variant::TAG_ARRAY)
+    {
+        ArrayT &a = arrOf(*slot);
+        long long i = normIdx(toInt(key), (long long)a.size());
+        if (i < 0 || i >= (long long)a.size())
+        {
+            if (g_exec) perr("index %lld out of range (size %d)\n", toInt(key), (int)a.size());
+            return Variant(0LL);
+        }
+        return a[i];
+    }
+    if (slot->tag == Variant::TAG_DICT)
+    {
+        Variant *p = elemRef(slot, key, false);
+        return p ? *p : Variant::makeNull();
+    }
+    if (slot->tag == Variant::TAG_OBJ)
+    {
+        Variant *p = elemRef(slot, key, false);
+        return p ? *p : Variant::makeNull();
+    }
+    if (slot->tag == Variant::TAG_STR)
+    {
+        std::string &s = std::get<std::string>(slot->data);
+        long long i = normIdx(toInt(key), (long long)utf8Len(s));
+        if (i < 0 || i >= (long long)utf8Len(s))
+        {
+            if (g_exec) perr("index %lld out of range (size %d)\n", toInt(key), utf8Len(s));
+            return Variant(0LL);
+        }
+        return utf8AtVariant(s, i);
+    }
+    if (g_exec) perr("%s is not indexable\n", name.c_str());
+    return Variant(0LL);
+}
+
+bool elemWriteKey(Variant *slot, const Variant &key, Variant val)
+{
+    if (!slot) return false;
+    if (slot->tag == Variant::TAG_ARRAY)
+    {
+        ArrayT &a = arrOf(*slot);
+        long long i = normIdx(toInt(key), (long long)a.size());
+        if (i < 0 || i >= (long long)a.size()) return false;
+        a[i] = std::move(val);
+        return true;
+    }
+    if (slot->tag == Variant::TAG_DICT)
+    {
+        dictOf(*slot)[toStr(key)] = std::move(val);
+        return true;
+    }
+    if (slot->tag == Variant::TAG_OBJ)
+    {
+        std::get<ObjT>(slot->data).fields[toStr(key)] = std::move(val);
+        return true;
+    }
+    if (slot->tag == Variant::TAG_STR)
+        return utf8Set(std::get<std::string>(slot->data), normIdx(toInt(key), (long long)utf8Len(std::get<std::string>(slot->data))), toCharString(val));
+    return false;
+}
+
+// 把任意值当成一个字符：数字 -> 码点，字符串 -> 首字符，chr -> 原样
+Variant makeChr(Variant v)
+{
+    if (v.tag == Variant::TAG_CHR) return v;
+    if (v.tag == Variant::TAG_ARRAY)
+    {
+        if (g_exec) perr("cannot convert array to chr\n");
+        return Variant::makeChar(std::string(1, '\0'));
+    }
+    if (v.tag == Variant::TAG_STR)
+        return Variant::makeChar(toCharString(v));
+    return Variant::makeChar(utf8Encode(toInt(v)));
+}
+
+// ---------- 字符串 / 通用内建 ----------
+bool isBuiltinName(const std::string &n)
+{
+    return n == "len" || n == "substr" || n == "upper" || n == "lower" ||
+           n == "split" || n == "join" || n == "find" || n == "trim" || n == "replace" ||
+           n == "writeFile" || n == "appendFile" || n == "readText" || n == "import" ||
+           n == "exit" || n == "type" || n == "typeof" || n == "format" ||
+           n == "getenv" || n == "readDir" || n == "exists" || n == "fileSize" ||
+           n == "removeFile" || n == "renameFile" || n == "mkdir" ||
+           n == "now" || n == "nowMs" || n == "timeParts" || n == "sleep" ||
+           n == "makeTime" || n == "cwd" || n == "isDir" || n == "isFile" || n == "ord" ||
+           n == "abs" || n == "min" || n == "max" || n == "pow" || n == "floor" ||
+           n == "ceil" || n == "round" || n == "sqrt" || n == "assert" || n == "panic" ||
+           n == "range" || n == "enumerate" || n == "zip" || n == "sorted" ||
+           n == "rand" || n == "randInt" || n == "lastError" || n == "stackTrace" ||
+           n == "reMatch" || n == "reFullMatch" || n == "reFind" || n == "reFindAll" ||
+           n == "reReplace" || n == "reReplaceFirst" || n == "reSplit" || n == "reGroups";
+}
+
+// str / int / float / chr 在语法里是关键字，但别名解析后要能当函数调，单独列出来
+bool isCastName(const std::string &n)
+{
+    return n == "str" || n == "int" || n == "float" || n == "chr";
+}
+
+// 按字符取子串：从 start 开始取 count 个字符（count < 0 表示到结尾）
+std::string utf8Substr(const std::string &s, long long start, long long count)
+{
+    long long n = utf8Len(s);
+    if (start < 0) start = 0;
+    if (start >= n) return "";
+    long long end = (count < 0) ? n : start + count;
+    if (end > n) end = n;
+    if (end <= start) return "";
+    size_t a = utf8Offset(s, start);
+    if (a == (size_t)-1) return "";
+    size_t b = (end >= n) ? s.size() : utf8Offset(s, end);
+    if (b == (size_t)-1) b = s.size();
+    return s.substr(a, b - a);
+}
+
+bool isBlankChar(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// a[st:en]：end 不含，负值从尾部算（Python 风格），越界自动夹紧
+// 实现放在 Parser 之后（要 utf8Substr）
+
+// switch 的 case 比较：数字之间按数值，字符串之间按文本
+// 能按数值比大小的类型；指针 / 字典 / 函数只按文本比，
+// 否则指针和 null 都会被 toInt 成 0，`p == null` 就永远成立了
+bool isNumericKind(const Variant &v)
+{
+    return v.tag == Variant::TAG_INT || v.tag == Variant::TAG_FLOAT ||
+           v.tag == Variant::TAG_CHR || v.tag == Variant::TAG_NULL;
+}
+
+bool eqVariant(Variant a, Variant b)
+{
+    { Variant ov(0LL); if (tryOpOverload(a, b, "==", ov)) return toInt(ov) != 0; }
+    // null 只等于 null（空指针也算）：不再和 0 / "" 混为一谈
+    bool aNull = (a.tag == Variant::TAG_NULL) ||
+                 (a.tag == Variant::TAG_PTR && std::get<PtrT>(a.data).isNull);
+    bool bNull = (b.tag == Variant::TAG_NULL) ||
+                 (b.tag == Variant::TAG_PTR && std::get<PtrT>(b.data).isNull);
+    if (aNull || bNull) return aNull && bNull;
+    bool numeric = isNumericKind(a) && isNumericKind(b);
+    if (numeric)
+    {
+        if (a.tag == Variant::TAG_FLOAT || b.tag == Variant::TAG_FLOAT)
+            return toDouble(a) == toDouble(b);
+        return toInt(a) == toInt(b);
+    }
+    return toStr(a) == toStr(b);
+}
+
+// 排序用的大小比较：数字之间按数值，其余按文本
+bool variantLess(const Variant &a, const Variant &b)
+{
+    { Variant ov(0LL); if (tryOpOverload(a, b, "<", ov)) return toInt(ov) != 0; }
+    bool numeric = isNumericKind(a) && isNumericKind(b);
+    if (numeric)
+    {
+        if (a.tag == Variant::TAG_FLOAT || b.tag == Variant::TAG_FLOAT)
+            return toDouble(a) < toDouble(b);
+        return toInt(a) < toInt(b);
+    }
+    return toStr(a) < toStr(b);
+}
+
+// ---------- 文件读写（脚本里能直接用）----------
+// 打包模式：--build 时把脚本 import 的 .esc 库也编进 exe，exe 目录里没有 lib\ 也能跑
+static std::string pathBaseName(const std::string &p)
+{
+    size_t s = p.find_last_of("\\/");
+    return (s == std::string::npos) ? p : p.substr(s + 1);
+}
+
+#ifdef ESC_EMBED_LIBS
+extern const char *g_embedLibs[][2];
+
+static bool findEmbeddedLib(const std::string &path, std::string &out)
+{
+    std::string base = pathBaseName(path);
+    for (int i = 0; g_embedLibs[i][0] != nullptr; i++)
+        if (base == std::string(g_embedLibs[i][0]))
+        {
+            out = std::string(g_embedLibs[i][1]);
+            return true;
+        }
+    return false;
+}
+#endif
+
+bool loadSourceFile(const std::string &path, std::string &out)
+{
+    std::ifstream f(ioPath(path));
+    if (!f.is_open())
+    {
+#ifdef ESC_EMBED_LIBS
+        // 磁盘上没有这个 .esc，就用编进 exe 的那份
+        if (path.size() > 4 && path.compare(path.size() - 4, 4, ".esc") == 0 &&
+            findEmbeddedLib(path, out))
+            return true;
+#endif
+        return false;
+    }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    if (out.size() >= 3 && (unsigned char)out[0] == 0xEF &&
+        (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF)
+        out.erase(0, 3);
+    return true;
+}
+
+bool saveTextFile(const std::string &path, const std::string &text, bool append)
+{
+    std::ofstream f(ioPath(path), append ? (std::ios::out | std::ios::app) : std::ios::out);
+    if (!f.is_open()) return false;
+    f << text;
+    f.close();
+    return true;
+}
+
+// 在「当前作用域」里跑一个文件（import / include 用），定义在 Parser 之后
+void runFileInCurrentScope(const std::string &path);
+// import "x.esc" as ns：把模块的变量/函数收进一个字典，不污染当前作用域
+void importAsNamespace(const std::string &path, const std::string &alias, bool injectScope = false);
+std::string dirOfPath(const std::string &p);
+bool isAbsPath(const std::string &p);
+bool resolveImportPath(const std::string &path, std::string &src, std::string &real);
+static std::string moduleBaseName(const std::string &path);
+extern int g_importDepth;
+extern std::string g_scriptDir;
+
+// format("%d-%s", 5, "x")：%d/%i/%s/%f/%x/%X/%o/%c/%%，
+// 支持宽度和精度：%5.2f、%-8s、%05d、%.3s
+Variant fmtArgs(std::vector<Variant> &args)
+{
+    if (args.empty()) return Variant(std::string(""));
+    std::string f = toStr(args[0]);
+    std::string out;
+    size_t ai = 1;                       // 从第二个参数开始取
+    size_t seq = 0;                      // {} 顺序占位符用到第几个
+    for (size_t i = 0; i < f.size(); i++)
+    {
+        // {} / {0} / {{ / }} 风格的占位符
+        if (f[i] == '{')
+        {
+            if (i + 1 < f.size() && f[i + 1] == '{') { out += '{'; i++; continue; }
+            size_t j = i + 1;
+            std::string num;
+            while (j < f.size() && isdigit((unsigned char)f[j])) num += f[j++];
+            if (j < f.size() && f[j] == '}')
+            {
+                size_t k = num.empty() ? seq++ : (size_t)atoi(num.c_str());
+                out += (k + 1 < args.size()) ? toStr(args[k + 1]) : std::string("{}");
+                i = j;
+                continue;
+            }
+            out += '{';
+            continue;
+        }
+        if (f[i] == '}')
+        {
+            if (i + 1 < f.size() && f[i + 1] == '}') { out += '}'; i++; continue; }
+            out += '}';
+            continue;
+        }
+        if (f[i] != '%') { out += f[i]; continue; }
+        if (i + 1 >= f.size()) { out += '%'; break; }
+        if (f[i + 1] == '%') { out += '%'; i++; continue; }
+
+        size_t j = i + 1;
+        std::string flags;
+        while (j < f.size() && (f[j] == '-' || f[j] == '0' || f[j] == '+' || f[j] == ' '))
+        { flags += f[j]; j++; }
+        std::string widthStr, precStr;
+        while (j < f.size() && isdigit((unsigned char)f[j])) widthStr += f[j++];
+        bool hasPrec = false;
+        if (j < f.size() && f[j] == '.')
+        {
+            hasPrec = true;
+            j++;
+            while (j < f.size() && isdigit((unsigned char)f[j])) precStr += f[j++];
+        }
+        if (j >= f.size()) { out += f.substr(i); break; }
+
+        char conv = f[j];
+        Variant a = (ai < args.size()) ? args[ai] : Variant(0LL);
+        if (ai < args.size()) ai++;
+
+        std::string piece;
+        char buf[512];
+        switch (conv)
+        {
+        case 'd': case 'i': snprintf(buf, sizeof(buf), "%lld", (long long)toInt(a)); piece = buf; break;
+        case 'u': snprintf(buf, sizeof(buf), "%llu", (unsigned long long)(long long)toInt(a)); piece = buf; break;
+        case 'x': snprintf(buf, sizeof(buf), "%llx", (long long)toInt(a)); piece = buf; break;
+        case 'X': snprintf(buf, sizeof(buf), "%llX", (long long)toInt(a)); piece = buf; break;
+        case 'o': snprintf(buf, sizeof(buf), "%llo", (long long)toInt(a)); piece = buf; break;
+        case 'f':
+        {
+            std::string pf = "%." + (hasPrec ? precStr : std::string("6")) + "f";
+            snprintf(buf, sizeof(buf), pf.c_str(), toDouble(a));
+            piece = buf;
+            break;
+        }
+        case 's': piece = toStr(a); break;
+        case 'c': piece = std::string(1, (char)toInt(a)); break;
+        default: piece = std::string(1, conv); break;
+        }
+
+        if (conv == 's' && hasPrec && !precStr.empty())
+        {
+            size_t lim = (size_t)atoi(precStr.c_str());
+            if (piece.size() > lim) piece = piece.substr(0, lim);
+        }
+        int w = widthStr.empty() ? 0 : atoi(widthStr.c_str());
+        if (w > (int)piece.size())
+        {
+            bool left = flags.find('-') != std::string::npos;
+            std::string pad((size_t)(w - piece.size()),
+                            (flags.find('0') != std::string::npos && !left) ? '0' : ' ');
+            piece = left ? piece + pad : pad + piece;
+        }
+        out += piece;
+        i = j;
+    }
+    return Variant(out);
+}
+
+Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
+{
+    if (fn == "format") return fmtArgs(args);
+
+    // 类型转换也能被别名调到（str/int/float/chr 在语法里是关键字，这里补一份同名实现）
+    if (fn == "str" || fn == "int" || fn == "float" || fn == "chr")
+    {
+        Variant a = args.empty() ? Variant(0LL) : args[0];
+        if (fn == "str")   return Variant(toStr(a));
+        if (fn == "int")   return Variant(toInt(a));
+        if (fn == "float") return Variant(toDouble(a));
+        return makeChr(a);
+    }
+
+    // ---------- 环境 / 目录 / 时间 ----------
+    if (fn == "getenv")
+    {
+        if (args.empty()) return Variant(std::string(""));
+        std::string name = toStr(args[0]);
+        const char *v = std::getenv(ioPath(name).c_str());   // 环境变量名可能含中文
+        if (!v) return (args.size() >= 2) ? args[1] : Variant(std::string(""));
+        return Variant(ansiToUtf8(std::string(v)));          // 值是 ANSI，转成 UTF-8 才不乱码
+    }
+    if (fn == "readDir")
+    {
+        ArrayT out;
+        if (args.empty()) return Variant(out);
+        std::string p = toStr(args[0]);
+        DIR *d = opendir(ioPath(p).c_str());
+        if (!d)
+        {
+            if (g_exec) perr("cannot open dir %s\n", p.c_str());
+            return Variant(out);
+        }
+        struct dirent *e;
+        while ((e = readdir(d)))
+        {
+            std::string n = ansiToUtf8(e->d_name);   // 目录项名是 ANSI，转成 UTF-8 再交给脚本
+            if (n == "." || n == "..") continue;
+            out.push_back(Variant(n));
+        }
+        closedir(d);
+        return Variant(out);
+    }
+    if (fn == "exists")
+    {
+        if (args.empty()) return Variant(0LL);
+        struct stat st;
+        return Variant::makeBool(stat(ioPath(toStr(args[0])).c_str(), &st) == 0);
+    }
+    if (fn == "fileSize")
+    {
+        if (args.empty()) return Variant(-1LL);
+        struct stat st;
+        if (stat(ioPath(toStr(args[0])).c_str(), &st) != 0) return Variant(-1LL);
+        return Variant((long long)st.st_size);
+    }
+    if (fn == "removeFile")
+    {
+        if (args.empty()) return Variant(0LL);
+        return Variant::makeBool(std::remove(ioPath(toStr(args[0])).c_str()) == 0);
+    }
+    if (fn == "renameFile")
+    {
+        if (args.size() < 2) return Variant(0LL);
+        return Variant::makeBool(std::rename(ioPath(toStr(args[0])).c_str(), ioPath(toStr(args[1])).c_str()) == 0);
+    }
+    if (fn == "mkdir")
+    {
+        if (args.empty()) return Variant(0LL);
+#ifdef _WIN32
+        return Variant::makeBool(_mkdir(ioPath(toStr(args[0])).c_str()) == 0);
+#else
+        return Variant::makeBool(mkdir(toStr(args[0]).c_str(), 0755) == 0);
+#endif
+    }
+    if (fn == "now")
+    {
+        return Variant((long long)time(nullptr));
+    }
+    if (fn == "nowMs")
+    {
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+        return Variant((long long)ms);
+    }
+    if (fn == "timeParts")
+    {
+        // timeParts([ts]) → {年, 月, 日, 时, 分, 秒, 星期}（本地时区，星期 0=周日）
+        long long ts = args.empty() ? (long long)time(nullptr) : (long long)toInt(args[0]);
+        time_t t = (time_t)ts;
+        struct tm *lt = localtime(&t);
+        ArrayT out;
+        if (lt)
+        {
+            out.push_back(Variant((long long)(lt->tm_year + 1900)));
+            out.push_back(Variant((long long)(lt->tm_mon + 1)));
+            out.push_back(Variant((long long)lt->tm_mday));
+            out.push_back(Variant((long long)lt->tm_hour));
+            out.push_back(Variant((long long)lt->tm_min));
+            out.push_back(Variant((long long)lt->tm_sec));
+            out.push_back(Variant((long long)lt->tm_wday));
+        }
+        return Variant(out);
+    }
+    if (fn == "sleep")
+    {
+        if (!args.empty())
+        {
+            double s = toDouble(args[0]);
+            if (s > 0) std::this_thread::sleep_for(std::chrono::duration<double>(s));
+        }
+        return Variant(0LL);
+    }
+    if (fn == "makeTime")
+    {
+        // makeTime(年, 月, 日 [, 时, 分, 秒]) → 本地时区的秒级时间戳
+        if (args.size() < 3) return Variant(0LL);
+        struct tm t;
+        memset(&t, 0, sizeof(t));
+        t.tm_year = (int)toInt(args[0]) - 1900;
+        t.tm_mon = (int)toInt(args[1]) - 1;
+        t.tm_mday = (int)toInt(args[2]);
+        t.tm_hour = args.size() > 3 ? (int)toInt(args[3]) : 0;
+        t.tm_min = args.size() > 4 ? (int)toInt(args[4]) : 0;
+        t.tm_sec = args.size() > 5 ? (int)toInt(args[5]) : 0;
+        t.tm_isdst = -1;
+        time_t ts = mktime(&t);
+        return Variant((long long)ts);
+    }
+    if (fn == "cwd")
+    {
+        char buf[4096];
+#ifdef _WIN32
+        if (_getcwd(buf, sizeof(buf) - 1)) return Variant(ansiToUtf8(std::string(buf)));
+#else
+        if (getcwd(buf, sizeof(buf) - 1)) return Variant(std::string(buf));
+#endif
+        return Variant(std::string(""));
+    }
+    if (fn == "isDir" || fn == "isFile")
+    {
+        struct stat st;
+        if (args.empty() || stat(ioPath(toStr(args[0])).c_str(), &st) != 0) return Variant(0LL);
+        if (fn == "isDir") return Variant::makeBool(S_ISDIR(st.st_mode));
+        return Variant::makeBool(S_ISREG(st.st_mode));
+    }
+    if (fn == "ord")
+    {
+        if (args.empty()) return Variant(0LL);
+        std::string s = toStr(args[0]);
+        if (s.empty()) return Variant(0LL);
+        unsigned char c0 = (unsigned char)s[0];
+        long long cp = c0;
+        if ((c0 & 0xE0) == 0xC0 && s.size() >= 2)
+            cp = (long long)(c0 & 0x1F) * 64 + ((unsigned char)s[1] & 0x3F);
+        else if ((c0 & 0xF0) == 0xE0 && s.size() >= 3)
+            cp = (long long)(c0 & 0x0F) * 4096 + (long long)((unsigned char)s[1] & 0x3F) * 64 + ((unsigned char)s[2] & 0x3F);
+        else if ((c0 & 0xF8) == 0xF0 && s.size() >= 4)
+            cp = (long long)(c0 & 0x07) * 262144 + (long long)((unsigned char)s[1] & 0x3F) * 4096 +
+                 (long long)((unsigned char)s[2] & 0x3F) * 64 + ((unsigned char)s[3] & 0x3F);
+        return Variant(cp);
+    }
+    // exit(0)：直接结束程序，返回码给系统；在 try 块里则变成异常，catch 能接住
+    if (fn == "exit")
+    {
+        int code = args.empty() ? 0 : (int)toInt(args[0]);
+        if (!g_exec) return Variant(0LL);   // 录制 / 重扫块尾：只吃语法，别真退
+        std::cout.flush();
+        if (g_tryDepth > 0 && g_throwErrors)
+        {
+            EvalError ex;
+            ex.msg = "exit(" + std::to_string(code) + ")";
+            ex.fromExit = true;
+            ex.exitCode = code;
+            ex.stack = stackText();
+            ex.line = g_errLine;
+            throw ex;
+        }
+        throw ExitSignal{code};
+    }
+    // ---------- 数学 / 断言 / 迭代器 ----------
+    if (fn == "abs")
+    {
+        if (args.empty()) return Variant(0LL);
+        if (args[0].tag == Variant::TAG_FLOAT) return Variant(std::fabs(toDouble(args[0])));
+        return Variant((long long)(toInt(args[0]) < 0 ? -toInt(args[0]) : toInt(args[0])));
+    }
+    if (fn == "min" || fn == "max")
+    {
+        ArrayT vals;
+        if (args.size() == 1 && args[0].tag == Variant::TAG_ARRAY)
+            vals = arrOf(args[0]);
+        else
+            vals = args;
+        if (vals.empty()) return Variant::makeNull();
+        bool wantMax = (fn == "max");
+        Variant best = vals[0];
+        for (size_t i = 1; i < vals.size(); i++)
+        {
+            bool better = wantMax ? variantLess(best, vals[i]) : variantLess(vals[i], best);
+            if (better) best = vals[i];
+        }
+        return best;
+    }
+    if (fn == "pow")
+    {
+        if (args.size() < 2) return Variant(0LL);
+        return opPow(args[0], args[1]);
+    }
+    if (fn == "sqrt")
+    {
+        if (args.empty()) return Variant(0.0);
+        double v = toDouble(args[0]);
+        if (v < 0)
+        {
+            if (g_exec) perr("sqrt needs a non-negative number\n");
+            return Variant(0.0);
+        }
+        return Variant(std::sqrt(v));
+    }
+    if (fn == "floor" || fn == "ceil" || fn == "round")
+    {
+        if (args.empty()) return Variant(0LL);
+        double v = toDouble(args[0]);
+        if (fn == "floor") return Variant((long long)std::floor(v));
+        if (fn == "ceil") return Variant((long long)std::ceil(v));
+        return Variant((long long)std::llround(v));
+    }
+    if (fn == "rand")
+    {
+        static bool seeded = false;
+        if (!seeded) { std::srand((unsigned)std::time(nullptr)); seeded = true; }
+        return Variant((double)std::rand() / (double)RAND_MAX);
+    }
+    if (fn == "randInt")
+    {
+        static bool seeded2 = false;
+        if (!seeded2) { std::srand((unsigned)std::time(nullptr)); seeded2 = true; }
+        long long lo = args.size() >= 1 ? toInt(args[0]) : 0;
+        long long hi = args.size() >= 2 ? toInt(args[1]) : 100;
+        if (hi < lo) std::swap(lo, hi);
+        long long span = hi - lo + 1;
+        return Variant(lo + (long long)(std::rand() % span));
+    }
+    if (fn == "assert")
+    {
+        if (args.empty()) return Variant(0LL);
+        if (!isTruthy(args[0]))
+        {
+            std::string msg = (args.size() >= 2) ? toStr(args[1]) : std::string("assertion failed");
+            if (g_exec) perr("assert failed: %s\n", msg.c_str());
+            return Variant(0LL);
+        }
+        return Variant(1LL);
+    }
+    if (fn == "panic")
+    {
+        std::string msg = args.empty() ? std::string("panic") : toStr(args[0]);
+        if (g_exec) perr("panic: %s\n", msg.c_str());
+        return Variant(0LL);
+    }
+    // 结构化异常：最近一次被 catch 住的异常 / 当前调用栈
+    if (fn == "lastError" || fn == "errorInfo")
+    {
+        DictT d;
+        d["type"] = Variant(g_lastErrType.empty() ? std::string("null") : g_lastErrType);
+        d["message"] = Variant(g_lastErrMsg);
+        d["line"] = Variant((long long)g_lastErrLine);
+        d["stack"] = Variant(g_lastErrStack);
+        return Variant::makeDict(std::move(d));
+    }
+    if (fn == "stackTrace")
+    {
+        ArrayT a;
+        for (int i = (int)g_callStack.size() - 1; i >= 0; i--)
+        {
+            DictT d;
+            d["func"] = Variant(g_callStack[i].func);
+            d["line"] = Variant((long long)g_callStack[i].line);
+            a.push_back(Variant::makeDict(std::move(d)));
+        }
+        return Variant(a);
+    }
+    // ---------- 正则（ECMAScript 语法，按字符匹配，中文当一个字符）----------
+    if (fn == "reMatch" || fn == "reFullMatch" || fn == "reFind" || fn == "reFindAll" ||
+        fn == "reReplace" || fn == "reReplaceFirst" || fn == "reSplit" || fn == "reGroups")
+    {
+        if (args.size() < 2)
+        {
+            if (g_exec) perr("%s needs (text, pattern)\n", fn.c_str());
+            return Variant(0LL);
+        }
+        std::string text = toStr(args[0]);
+        std::string pat = toStr(args[1]);
+        std::wstring wtext = utf8ToW(text);
+        std::wstring wpat = utf8ToW(pat);
+        std::wregex re;
+        try { re = std::wregex(wpat); }
+        catch (const std::regex_error &e)
+        {
+            if (g_exec) perr("bad regex '%s': %s\n", pat.c_str(), e.what());
+            return Variant(0LL);
+        }
+        if (fn == "reMatch")     return Variant::makeBool(std::regex_search(wtext, re));
+        if (fn == "reFullMatch") return Variant::makeBool(std::regex_match(wtext, re));
+        if (fn == "reFind")
+        {
+            std::wsmatch m;
+            if (std::regex_search(wtext, m, re)) return Variant(wToUtf8(m.str(0)));
+            return Variant(std::string(""));
+        }
+        if (fn == "reFindAll")
+        {
+            ArrayT out;
+            auto begin = std::wsregex_iterator(wtext.begin(), wtext.end(), re);
+            auto end = std::wsregex_iterator();
+            for (auto it = begin; it != end; ++it)
+            {
+                out.push_back(Variant(wToUtf8(it->str(0))));
+                if (out.size() > 1000000u) break;
+            }
+            return Variant(out);
+        }
+        if (fn == "reGroups")
+        {
+            std::wsmatch m;
+            ArrayT out;
+            if (std::regex_search(wtext, m, re))
+                for (size_t i = 1; i < m.size(); i++)
+                    out.push_back(Variant(wToUtf8(m.str(i))));
+            return Variant(out);
+        }
+        if (fn == "reReplace" || fn == "reReplaceFirst")
+        {
+            std::string rep = (args.size() >= 3) ? toStr(args[2]) : std::string("");
+            std::wstring wrep = utf8ToW(rep);
+            // $1 / $2 反向引用交给 std::regex_replace；replaceFirst 只换第一个
+            if (fn == "reReplaceFirst")
+            {
+                std::wsmatch m;
+                if (!std::regex_search(wtext, m, re)) return Variant(text);
+                std::wstring wout = m.prefix().str() + m.format(wrep) + m.suffix().str();
+                return Variant(wToUtf8(wout));
+            }
+            return Variant(wToUtf8(std::regex_replace(wtext, re, wrep)));
+        }
+        // reSplit
+        {
+            ArrayT out;
+            std::wstring rest = wtext;
+            std::wsmatch m;
+            while (std::regex_search(rest, m, re))
+            {
+                out.push_back(Variant(wToUtf8(m.prefix().str())));
+                std::wstring m0 = m.str(0);
+                rest = m.suffix().str();
+                if (m0.empty())   // 空匹配：吃掉一个字符防止死循环
+                {
+                    if (rest.empty()) break;
+                    rest = rest.substr(1);
+                }
+                if (out.size() > 1000000u) break;
+            }
+            out.push_back(Variant(wToUtf8(rest)));
+            return Variant(out);
+        }
+    }
+    if (fn == "range")
+    {
+        // range(n) / range(a, b[, step])：右开区间，和 0..n 一致
+        long long a0 = 0, b0 = 0, step = 1;
+        if (args.size() == 1) { b0 = toInt(args[0]); }
+        else if (args.size() >= 2) { a0 = toInt(args[0]); b0 = toInt(args[1]); }
+        if (args.size() >= 3)
+        {
+            step = toInt(args[2]);
+            if (step == 0)
+            {
+                if (g_exec) perr("range step must not be 0\n");
+                step = 1;
+            }
+        }
+        ArrayT out;
+        if (step > 0)
+            for (long long i = a0; i < b0; i += step) { out.push_back(Variant(i)); if (out.size() > 1000000u) break; }
+        else
+            for (long long i = a0; i > b0; i += step) { out.push_back(Variant(i)); if (out.size() > 1000000u) break; }
+        return Variant(out);
+    }
+    if (fn == "enumerate")
+    {
+        if (args.empty()) return Variant(ArrayT{});
+        ArrayT out;
+        if (args[0].tag == Variant::TAG_ARRAY)
+        {
+            ArrayT &a = arrOf(args[0]);
+            for (size_t i = 0; i < a.size(); i++)
+            {
+                ArrayT pair{Variant((long long)i), a[i]};
+                out.push_back(Variant(pair));
+            }
+        }
+        else if (args[0].tag == Variant::TAG_STR)
+        {
+            std::string s = std::get<std::string>(args[0].data);
+            for (int i = 0; i < utf8Len(s); i++)
+            {
+                ArrayT pair{Variant((long long)i), utf8AtVariant(s, i)};
+                out.push_back(Variant(pair));
+            }
+        }
+        return Variant(out);
+    }
+    if (fn == "zip")
+    {
+        ArrayT out;
+        if (args.size() < 2) return Variant(out);
+        size_t n = (size_t)-1;
+        for (auto &x : args)
+        {
+            if (x.tag == Variant::TAG_ARRAY)
+                n = std::min(n, arrOf(x).size());
+            else
+                n = 0;
+        }
+        for (size_t i = 0; i < n; i++)
+        {
+            ArrayT row;
+            for (auto &x : args) row.push_back(arrOf(x)[i]);
+            out.push_back(Variant(row));
+        }
+        return Variant(out);
+    }
+    if (fn == "sorted")
+    {
+        if (args.empty()) return Variant(ArrayT{});
+        if (args[0].tag != Variant::TAG_ARRAY) return Variant(ArrayT{args[0]});
+        ArrayT out = arrOf(args[0]);
+        // 第二参：函数 = 比较器（bool 谓词或三路都认），真值 = 降序
+        if (args.size() >= 2 && args[1].tag == Variant::TAG_FUNC)
+        {
+            std::string fname = std::get<std::string>(args[1].data);
+            if (!isFuncName(fname)) return Variant(out);
+            bool three = cmpIsThreeWay(fname, out);
+            std::stable_sort(out.begin(), out.end(), [&](const Variant &x, const Variant &y) {
+                std::vector<Variant> ca{x, y};
+                bool found = false;
+                Variant r = callFuncByName(fname, ca, found);
+                if (!found) return false;
+                if (three) return toInt(r) < 0;
+                return isTruthy(r);
+            });
+            return Variant(out);
+        }
+        bool desc = (args.size() >= 2) && isTruthy(args[1]);
+        std::stable_sort(out.begin(), out.end(), [desc](const Variant &x, const Variant &y) {
+            return desc ? variantLess(y, x) : variantLess(x, y);
+        });
+        return Variant(out);
+    }
+    if (fn == "type" || fn == "typeof")
+    {
+        // type(x) / typeof(x)：返回类型名，写库的时候用来分派
+        if (args.empty()) return Variant(std::string("null"));
+        switch (args[0].tag)
+        {
+        case Variant::TAG_INT: return Variant(std::string("int"));
+        case Variant::TAG_FLOAT: return Variant(std::string("float"));
+        case Variant::TAG_CHR: return Variant(std::string("chr"));
+        case Variant::TAG_STR: return Variant(std::string("str"));
+        case Variant::TAG_ARRAY: return Variant(std::string("array"));
+        case Variant::TAG_DICT: return Variant(std::string("dict"));
+        case Variant::TAG_FUNC: return Variant(std::string("func"));
+        case Variant::TAG_PTR: return Variant(std::string("ptr"));
+        case Variant::TAG_OBJ: return Variant(std::get<ObjT>(args[0].data).type);   // 返回类名
+        case Variant::TAG_GEN: return Variant(std::string("gen"));
+        default: return Variant(std::string("null"));
+        }
+    }
+    if (fn == "writeFile" || fn == "appendFile")
+    {
+        if (args.size() < 2)
+        {
+            if (g_exec) perr("%s needs (path, text)\n", fn.c_str());
+            return Variant(0LL);
+        }
+        std::string path = toStr(args[0]);
+        std::string text = toStr(args[1]);
+        bool ok = saveTextFile(path, text, fn == "appendFile");
+        if (!ok && g_exec) perr("cannot write %s\n", path.c_str());
+        return Variant::makeBool(ok);
+    }
+    if (fn == "readText")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("readText needs (path)\n");
+            return Variant(std::string(""));
+        }
+        std::string path = toStr(args[0]), text;
+        if (!loadSourceFile(path, text))
+        {
+            if (g_exec) perr("cannot read %s\n", path.c_str());
+            return Variant(std::string(""));
+        }
+        return Variant(text);
+    }
+    if (fn == "import")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("import needs (path)\n");
+            return Variant(0LL);
+        }
+        std::string path = toStr(args[0]);
+        if (!g_exec) { if (g_checkMode) runFileInCurrentScope(path); return Variant(0LL); }
+        runFileInCurrentScope(path);
+        return Variant(0LL);
+    }
+    if (fn == "len")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("len needs (x)\n");
+            return Variant(0LL);
+        }
+        if (args[0].tag == Variant::TAG_ARRAY) return Variant((long long)arrOf(args[0]).size());
+        if (args[0].tag == Variant::TAG_STR) return Variant((long long)utf8Len(std::get<std::string>(args[0].data)));
+        return Variant(1LL);   // chr / 数字都算 1 个
+    }
+    if (fn == "substr")
+    {
+        if (args.size() < 2)
+        {
+            if (g_exec) perr("substr needs (string, start [, count])\n");
+            return Variant(std::string(""));
+        }
+        long long st = toInt(args[1]);
+        long long cnt = (args.size() >= 3) ? toInt(args[2]) : -1;
+        return Variant(utf8Substr(toStr(args[0]), st, cnt));
+    }
+    if (fn == "upper" || fn == "lower")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("%s needs (string)\n", fn.c_str());
+            return Variant(std::string(""));
+        }
+        std::string s = toStr(args[0]);
+        bool up = (fn == "upper");
+        for (auto &c : s)
+        {
+            if (up && c >= 'a' && c <= 'z')      c = (char)(c - 32);
+            else if (!up && c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        }
+        return Variant(s);
+    }
+    if (fn == "split")
+    {
+        if (args.size() < 2)
+        {
+            if (g_exec) perr("split needs (string, sep)\n");
+            return Variant(ArrayT());
+        }
+        std::string s = toStr(args[0]), sep = toStr(args[1]);
+        if (sep.empty())
+        {
+            if (g_exec) perr("split sep cannot be empty\n");
+            return Variant(ArrayT());
+        }
+        ArrayT out;
+        size_t pos = 0, f;
+        while ((f = s.find(sep, pos)) != std::string::npos)
+        {
+            out.push_back(Variant(s.substr(pos, f - pos)));
+            pos = f + sep.size();
+        }
+        out.push_back(Variant(s.substr(pos)));
+        return Variant(out);
+    }
+    if (fn == "join")
+    {
+        if (args.size() < 2 || args[0].tag != Variant::TAG_ARRAY)
+        {
+            if (g_exec) perr("join needs (array, sep)\n");
+            return Variant(std::string(""));
+        }
+        std::string sep = toStr(args[1]), out;
+        const ArrayT &a = arrOf(args[0]);
+        for (size_t i = 0; i < a.size(); i++)
+        {
+            if (i) out += sep;
+            out += toStr(a[i]);
+        }
+        return Variant(out);
+    }
+    if (fn == "find")
+    {
+        if (args.size() < 2)
+        {
+            if (g_exec) perr("find needs (string, sub)\n");
+            return Variant(-1LL);
+        }
+        std::string s = toStr(args[0]), sub = toStr(args[1]);
+        size_t p = s.find(sub);
+        if (p == std::string::npos) return Variant(-1LL);
+        return Variant((long long)utf8Len(s.substr(0, p)));   // 返回的是字符下标
+    }
+    if (fn == "trim")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("trim needs (string)\n");
+            return Variant(std::string(""));
+        }
+        std::string s = toStr(args[0]);
+        size_t a = 0, b = s.size();
+        while (a < b && isBlankChar(s[a])) a++;
+        while (b > a && isBlankChar(s[b - 1])) b--;
+        return Variant(s.substr(a, b - a));
+    }
+    if (fn == "replace")
+    {
+        if (args.size() < 3)
+        {
+            if (g_exec) perr("replace needs (string, from, to)\n");
+            return Variant(std::string(""));
+        }
+        std::string s = toStr(args[0]), from = toStr(args[1]), to = toStr(args[2]);
+        if (from.empty()) return Variant(s);
+        std::string out;
+        size_t pos = 0, f;
+        while ((f = s.find(from, pos)) != std::string::npos)
+        {
+            out += s.substr(pos, f - pos);
+            out += to;
+            pos = f + from.size();
+        }
+        out += s.substr(pos);
+        return Variant(out);
+    }
+    return Variant(0LL);
+}
+
+// 取容器的第 i 个元素：数组 -> 元素，字符串 -> 字符
+bool elemAt(const Variant &c, int i, Variant &out)
+{
+    if (c.tag == Variant::TAG_ARRAY)
+    {
+        const ArrayT &a = arrOf(c);
+        if (i < 0 || i >= (int)a.size()) return false;
+        out = a[i];
+        return true;
+    }
+    if (c.tag == Variant::TAG_STR)
+    {
+        const std::string &s = std::get<std::string>(c.data);
+        if (i < 0 || i >= utf8Len(s)) return false;
+        out = utf8AtVariant(s, i);
+        return true;
+    }
+    if (c.tag == Variant::TAG_DICT)
+    {
+        // 遍历字典给的是键（按 key 排序，稳定）
+        const DictT &d = dictOf(c);
+        if (i < 0 || i >= (int)d.size()) return false;
+        auto it = d.begin();
+        std::advance(it, i);
+        out = Variant(it->first);
+        return true;
+    }
+    return false;
+}
+
+// foreach 取一对：数组/字符串给 (下标, 元素)；字典给 (键, 值)
+// 单变量形式（wantPair=false）时：数组给元素、字典给键
+void foreachPair(const Variant &c, int i, bool wantPair, Variant &idx, Variant &elem)
+{
+    idx = Variant((long long)i);
+    elem = Variant(0LL);
+    if (c.tag == Variant::TAG_DICT)
+    {
+        const DictT &d = dictOf(c);
+        std::vector<std::string> ks = dictKeysOrdered(d);
+        if (i < 0 || i >= (int)ks.size()) return;
+        idx = Variant(ks[i]);
+        auto it = d.find(ks[i]);
+        elem = wantPair ? (it == d.end() ? Variant(0LL) : it->second) : Variant(ks[i]);
+        return;
+    }
+    elemAt(c, i, elem);
+}
+
+// 读一个元素（数组元素 / 字符串字符），越界或类型不对都报错，返回 0
+Variant elemCopy(Variant &c, long long i, const std::string &name)
+{
+    if (c.tag == Variant::TAG_ARRAY)
+    {
+        ArrayT &arr = arrOf(c);
+        if (i < 0 || i >= (long long)arr.size())
+        {
+            if (g_exec) perr("index %lld out of range (size %d)\n", i, (int)arr.size());
+            return Variant(0LL);
+        }
+        return arr[i];
+    }
+    if (c.tag == Variant::TAG_STR)
+    {
+        std::string &s = std::get<std::string>(c.data);
+        if (i < 0 || i >= (long long)utf8Len(s))
+        {
+            if (g_exec) perr("index %lld out of range (size %d)\n", i, utf8Len(s));
+            return Variant(0LL);
+        }
+        return utf8AtVariant(s, i);
+    }
+    perr("%s is not an array or string\n", name.c_str());
+    return Variant(0LL);
+}
+
+// 下面几个定义在 Parser 之后（要用到 execTokenBlock）
+Variant callFuncByName(const std::string &nm, std::vector<Variant> &args, bool &found);
+
+// 在 cls（含父类链）上调方法 m；selfSlot 指向对象本身，方法里改 this 会写回 *selfSlot
+Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
+                     std::vector<Variant> &args, bool &found,
+                     const std::vector<Variant *> *argSlots = nullptr);
+Variant callStaticMethod(const std::string &cls, const std::string &m,
+                         std::vector<Variant> &args, bool &found,
+                         const std::vector<Variant *> *argSlots = nullptr);
+Variant applyArrayMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
+Variant applyStrMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
+Variant applyDictMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
+bool isFuncName(const std::string &nm);
+
+class Parser {
+public:
+    Lexer &lex;
+    Token current;
+
+    Parser(Lexer &l) : lex(l) { advance(); }
+
+    // 注意：录制在「换掉当前 token」时做，这样录到的正好是真正被消费掉的 token，
+    // 不会把最后一个前视 token（语句后紧跟的下一句开头）录进去
+    void advance()
+    {
+        g_errLine = current.line;
+        g_errCol = current.col;
+        Token old = current;
+        current = lex.nextToken();
+        if (lex.recording && old.type != TOK_EOF && old.type != TOK_ERROR)
+            for (auto f : lex.recFrames) f->push_back(old);
+    }
+
+    Variant parseTernary();
+    Variant parseCoalesce();
+    Variant parseExpr();
+    Variant parsePrimary();   // 单元 + 下标
+    Variant parseAtom();      // 最基础的单元
+    Variant parsePower();
+    Variant parseMul();
+    Variant parseAdd();
+    Variant parseShift();
+    Variant parseCompare();
+    Variant parseBitXor();
+    Variant parseBitAnd();
+    Variant parseBitOr();
+    Variant parseLogicAnd();
+    Variant parseLogicOr();
+
+    bool isDictAhead();
+    bool isLoopLabelAhead();
+    bool parseLoopElse(std::vector<Token> &elseToks);   // while/for 后面的可选 else，录下来
+    bool tryStructInit(Variant &out);                   // Point(1, 2)
+    bool tryStaticCall(Variant &out);                   // Counter.make(3)：类名上的 static func
+    std::string scanClassPath();                        // geo.Vec / a.b.C：贪心吃 ident(.ident)*，取最长的类名前缀
+    bool peekIsIf();                                    // 看下一个 token 是不是 if（不消耗、不污染录制）
+    void parseStruct(bool isClass = false);             // struct Point { ... } / class Dog : Animal { ... }
+    void parseStructEx(bool isClass, bool isAbstract, bool isInterface);   // abstract class / interface
+    void parseMethodDef(StructDef &sd, bool isPrivate = false, bool isStatic = false,
+                        const std::string &forcedName = "");  // class 里的 func
+    bool trySuperCall(Variant &out);                    // super.m(...)
+    Variant sliceValue(const Variant &c, Variant st, bool hasSt, Variant en, bool hasEn, std::string &err);
+    void recoverToEOL();                                // 出错后把这一行剩下的 token 吃掉，避免连环报错
+    void parseTry();
+    void parseImport();
+    void parseNamespace();
+    void skipTypeArgs();   // 跳过 <T> / <K, V>（泛型标注，纯文档）
+    std::vector<std::string> collectTypeParams();   // func f<T, U>：把 T/U 收集起来
+    std::string parseTypeDesc();                    // 把当前类型写法读成字符串：T / array<T> / int
+    Variant parseLambda();
+    bool tryAssign();
+    bool tryMultiAssign();      // a, b = 1, 2
+    bool tryDerefAssign();
+    void parseStmt();
+    void parseOperatorDef();   // operator+ (int a, int b) -> int { ... }：顶层运算符重载
+    void parseProgram();
+    void prescanFuncs();               // 先扫一遍登记所有 func 签名，支持前向引用 / 互相递归
+    bool prescanned = false;
+
+    void parseIf(bool alreadyTaken = false);
+    void parseWhile();
+    void parseDo();
+    void parseFor();    void parseSwitch();
+    Variant parseMatch();               // match x { 1: ...; default: ... } 当表达式用
+    void parseYield();                  // yield 值
+    void parseFunc();
+    bool tryBuiltin(Variant &out);          // len / substr / upper ... 这些内建
+    Variant parseArrowFunc();               // (x) => x * 2
+    bool tryCallFunc(Variant &out);         // 调用用户定义的 func
+    Variant invokeFuncValue(const Variant &fv, bool &ok);   // 函数值调用：g(1)（g 是 lambda / 函数名）
+    Variant parsePostfix(Variant v, Variant *root = nullptr);   // 值后面接 [i] / .method(...)
+    Variant parseMethodCall(Variant *slot, Variant *root = nullptr); // 已吃掉 '.' 后面那串，按左值调用方法
+    Variant *peekArgSlot();           // 当前实参若是单个变量（后面紧跟 , 或 )），返回它的槽
+    void parseSuite(bool exec);       // ':' 后面的语句块
+    void parseBraceSuite(bool exec);  // '{ ... }' 语句块
+    void parseBraceBody(bool exec, bool newScope = true);   // 已吃掉 '{' 之后的块体，负责吃掉 '}'
+    void execTokenBlock(const std::vector<Token> &toks);   // 把录好的 token 重放执行一遍
+    void execTokenBlockWith(Lexer &sub);                   // 同上，但复用外面准备好的回放 Lexer（热循环用）
+    void skipSeparators();            // 吃掉 NEWLINE / ';'
+    void skipNewlines();              // 只吃掉 NEWLINE（字面量跨行用）
+
+    // 配合 lex.pos 回滚：把录制缓冲截回标记点，避免重读的 token 被记两遍
+    std::vector<size_t> recSizes;
+    void markRecord() { recSizes.clear(); for (auto f : lex.recFrames) recSizes.push_back(f->size()); }
+    void rollbackRecord()
+    {
+        if (lex.recFrames.size() != recSizes.size()) return;
+        for (size_t i = 0; i < recSizes.size(); i++) lex.recFrames[i]->resize(recSizes[i]);
+    }
+};
+
+// 判断当前是不是「键 后面跟 :」——是就当字典字面量解析
+bool Parser::isDictAhead()
+{
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+    advance();
+    // 键是数字时（{1: "a"}）再往后看一个 token 才是 ':'
+    if (current.type == TOK_NUMBER) advance();
+    bool colon = (current.type == TOK_COLON);
+    lex.restore(snap);
+    current = saveTok;
+    rollbackRecord();
+    return colon;
+}
+
+// 匿名函数：func(x) -> int { ... }，返回一个「函数值」
+Variant Parser::parseLambda()
+{
+    advance();   // 吃掉 func
+    FuncDef fd;
+    static int lamSeq = 0;
+    char nm[64];
+    snprintf(nm, sizeof(nm), "__lambda%d", lamSeq++);
+    fd.name = nm;
+
+    if (current.type == TOK_LPAREN)
+    {
+        advance();
+        while (current.type != TOK_RPAREN && current.type != TOK_EOF)
+        {
+            TokenType t = TOK_IDENT;
+            if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+                current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+            {
+                t = current.type;
+                advance();
+            }
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a param name in lambda\n");
+                break;
+            }
+            fd.params.push_back({t, current.strVal});
+            fd.byRef.push_back(false);
+            advance();
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
+        }
+        if (current.type == TOK_RPAREN) advance();
+        else perr("lambda params missing )\n");
+    }
+
+    if (current.type == TOK_ARROW)
+    {
+        advance();
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR ||
+            current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR ||
+            current.type == TOK_VOID || current.type == TOK_FUNC)
+        {
+            fd.retType = current.type;
+            if (current.type == TOK_INT && current.strVal == "bool") fd.retTypeName = "bool";   // -> bool：返回 true/false
+            advance();
+            skipTypeArgs();
+        }
+        else perr("need a type after -> in lambda\n");
+    }
+
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' for lambda body\n");
+        return Variant(0LL);
+    }
+    advance();
+
+    bool savedExec = g_exec;
+    bool savedRec = lex.recording;
+    g_curDefers = &fd.defers; g_curStatics = &fd.statics;
+    g_exec = false;
+    lex.recFrames.push_back(&fd.body);
+    lex.recording = true;
+    g_funcDepth++;
+    g_loopDepth++;
+    g_switchDepth++;
+    parseBraceBody(false, false);
+    g_switchDepth--;
+    g_loopDepth--;
+    g_funcDepth--;
+    lex.recFrames.pop_back();
+    lex.recording = savedRec;
+    g_curDefers = nullptr;
+    g_exec = savedExec;
+
+    // 闭包：把定义时看得见的局部变量搬到共享盒子里（引用捕获，内层优先；
+    // 全局变量不捕获，随时读到的都是最新的）
+    if (g_exec)
+    {
+        auto capOne = [&](Var &x) {
+            if (fd.capBox.find(x.name) != fd.capBox.end()) return;
+            if (!x.box) x.box = std::make_shared<Variant>(x.val);
+            fd.capBox[x.name] = x.box;
+        };
+        for (int f = (int)frames.size() - 1; f >= 0; f--)
+            for (auto &x : frames[f]) capOne(x);
+        // 顶层循环体里声明的变量也捕获：循环每轮会给它们换新盒子，
+        // 这样循环里创建的闭包各自记住当轮的值
+        for (auto &x : scope) capOne(x);
+    }
+
+    funcs.push_back(fd);
+    return Variant::makeFunc(fd.name);
+}
+
+// 箭头函数：(x) => x * 2 / (a, b) => { ... } / x => x + 1
+Variant Parser::parseArrowFunc()
+{
+    FuncDef fd;
+    static int arrowSeq = 0;
+    char nm[64];
+    snprintf(nm, sizeof(nm), "__arrow%d", arrowSeq++);
+    fd.name = nm;
+
+    // 跳过可选的参数类型注解：int x / str s / Vec v（两个标识符连写）
+    auto skipTypeAnno = [&]()
+    {
+        if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_CHR ||
+            current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
+            current.type == TOK_PTR || current.type == TOK_VOID)
+        {
+            advance();
+            return;
+        }
+        if (current.type == TOK_IDENT)
+        {
+            Lexer::Snap s0 = lex.snapshot();
+            Token t0 = current;
+            markRecord();
+            advance();
+            bool twoIdents = (current.type == TOK_IDENT);
+            lex.restore(s0);
+            current = t0;
+            rollbackRecord();
+            if (twoIdents) advance();       // 前一个标识符是类型名
+        }
+    };
+
+    if (current.type == TOK_LPAREN)
+    {
+        advance();
+        while (current.type != TOK_RPAREN && current.type != TOK_EOF && current.type != TOK_FATARROW)
+        {
+            skipTypeAnno();
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a param name in arrow func\n");
+                break;
+            }
+            fd.params.push_back({TOK_IDENT, current.strVal});
+            fd.byRef.push_back(false);
+            advance();
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
+        }
+        if (current.type == TOK_RPAREN) advance();
+        else if (g_exec) perr("arrow params missing )\n");
+    }
+    else if (current.type == TOK_IDENT)
+    {
+        fd.params.push_back({TOK_IDENT, current.strVal});
+        fd.byRef.push_back(false);
+        advance();
+    }
+    else
+    {
+        perr("need a param name before =>\n");
+        return Variant(0LL);
+    }
+
+    if (current.type != TOK_FATARROW)
+    {
+        if (g_exec) perr("need => in arrow func\n");
+        return Variant(0LL);
+    }
+    advance();
+
+    bool savedExec = g_exec;
+    bool savedRec = lex.recording;
+
+    if (current.type == TOK_LBRACE)
+    {
+        advance();
+        g_exec = false;
+        g_curDefers = &fd.defers; g_curStatics = &fd.statics;
+        lex.recFrames.push_back(&fd.body);
+        lex.recording = true;
+        g_funcDepth++;
+        g_loopDepth++;
+        g_switchDepth++;
+        parseBraceBody(false, false);
+        g_switchDepth--;
+        g_loopDepth--;
+        g_funcDepth--;
+        lex.recFrames.pop_back();
+        lex.recording = savedRec;
+        g_curDefers = nullptr; g_curStatics = nullptr;
+        g_exec = savedExec;
+    }
+    else if (current.type == TOK_PRINT || current.type == TOK_INPUT)
+    {
+        // 语句型表达式体：print(x) / input(提示) —— 直接当 body 的一条语句
+        g_exec = false;
+        lex.recFrames.push_back(&fd.body);
+        lex.recording = true;
+        g_funcDepth++;
+        g_loopDepth++;
+        g_switchDepth++;
+        parseStmt();
+        g_switchDepth--;
+        g_loopDepth--;
+        g_funcDepth--;
+        lex.recFrames.pop_back();
+        lex.recording = savedRec;
+        g_exec = savedExec;
+    }
+    else
+    {
+        // 表达式体：自动包一层 return
+        std::vector<Token> exprToks;
+        g_exec = false;
+        lex.recFrames.push_back(&exprToks);
+        lex.recording = true;
+        parseExpr();
+        lex.recording = savedRec;
+        lex.recFrames.pop_back();
+        g_exec = savedExec;
+        fd.body.push_back(Token(TOK_RETURN));
+        for (auto &t : exprToks) fd.body.push_back(t);
+        fd.body.push_back(Token(TOK_NEWLINE));
+    }
+
+    if (g_exec)
+    {
+        auto capOne = [&](Var &x) {
+            if (fd.capBox.find(x.name) != fd.capBox.end()) return;
+            if (!x.box) x.box = std::make_shared<Variant>(x.val);
+            fd.capBox[x.name] = x.box;
+        };
+        for (int f = (int)frames.size() - 1; f >= 0; f--)
+            for (auto &x : frames[f]) capOne(x);
+        for (auto &x : scope) capOne(x);
+    }
+
+    funcs.push_back(fd);
+    return Variant::makeFunc(fd.name);
+}
+
+// 判断当前是不是「标签名 : 循环」的写法
+bool Parser::isLoopLabelAhead()
+{
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+    advance();
+    bool ok = false;
+    if (current.type == TOK_COLON)
+    {
+        advance();
+        ok = (current.type == TOK_WHILE || current.type == TOK_FOR ||
+              current.type == TOK_FOREACH || current.type == TOK_DO);
+    }
+    lex.restore(snap);
+    current = saveTok;
+    rollbackRecord();
+    return ok;
+}
+
+// 把剩下的 token 一路吃到与当前 '{' 配对的 '}' 之后（try 里出错后用）
+void skipToBraceEnd(Parser &p)
+{
+    int depth = 1;
+    while (p.current.type != TOK_EOF)
+    {
+        if (p.current.type == TOK_LBRACE) depth++;
+        else if (p.current.type == TOK_RBRACE)
+        {
+            depth--;
+            if (depth == 0) { p.advance(); return; }
+        }
+        p.advance();
+    }
+}
+
+// try { ... } catch e { ... }  /  try { ... } catch (e) { ... }
+void Parser::parseTry()
+{
+    bool outer = g_exec;
+    advance();   // 吃掉 try
+
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' after try\n");
+        return;
+    }
+    advance();
+
+    // 记下块开头：出异常时从这里重扫，保证能准确停在 try 块尾
+    Lexer::Snap trySnap = lex.snapshot();
+    Token tryTok = current;
+
+    bool ok = true;
+    bool wasExit = false;          // 这次异常是 exit 变的（catch 没接住就继续退出）
+    int exitCode = 0;
+    Variant errVal(0LL);
+    size_t frameDepthBefore = frames.size();
+    size_t stackDepthBefore = g_callStack.size();   // 异常把函数帧掀了，调用栈也要一起回滚
+    FlowState savedFlow = g_flow;
+    bool savedThrow = g_throwErrors;
+    bool savedExecIn = g_exec;
+
+    if (outer)
+    {
+        g_throwErrors = true;
+        g_tryDepth++;
+    }
+
+    try
+    {
+        frames.push_back({});
+        frameLevel.push_back(true);
+        g_exec = outer;
+        while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+        {
+            if (current.type == TOK_NEWLINE || current.type == TOK_SEMI)
+            {
+                advance();
+                continue;
+            }
+            g_exec = outer && g_flow == FLOW_NORMAL;
+            parseStmt();
+        }
+        if (current.type == TOK_RBRACE) advance();
+    }
+    catch (const EvalError &e)
+    {
+        ok = false;
+        // throw 过来的：拿到原值（可以是 dict / 对象）；运行期错误：拿到错误文本
+        if (e.fromThrow && g_throwHasVal) errVal = g_throwVal;
+        else if (e.fromExit) errVal = Variant((long long)e.exitCode);
+        else errVal = Variant(e.msg);
+        wasExit = e.fromExit;
+        exitCode = e.exitCode;
+        g_lastErrMsg = e.msg;
+        g_lastErrStack = e.stack.empty() ? stackText() : e.stack;
+        g_lastErrLine = e.line ? e.line : g_errLine;
+        g_lastErrType = e.fromExit ? "int" : variantTypeName(errVal);
+        // 出错点可能停在嵌套块里：回到 try 块开头，不执行地重扫到块尾
+        // 重扫期间静默：语法还是错的（比如 x = 后面空着），不该再抛一次把 catch 冲掉
+        lex.restore(trySnap);
+        current = tryTok;
+        rollbackRecord();
+        bool se2 = g_exec;
+        bool sThrow = g_throwErrors;
+        int  sDepth = g_tryDepth;
+        bool sSup = g_suppressErr;
+        g_exec = false;
+        g_throwErrors = false;
+        g_tryDepth = 0;
+        g_suppressErr = true;
+        while (current.type != TOK_EOF)
+        {
+            if (current.type == TOK_RBRACE) { advance(); break; }
+            if (current.type == TOK_NEWLINE || current.type == TOK_SEMI) { advance(); continue; }
+            parseStmt();
+        }
+        g_suppressErr = sSup;
+        g_throwErrors = sThrow;
+        g_tryDepth = sDepth;
+        g_exec = se2;
+        g_flow = savedFlow;
+    }
+
+    if (outer)
+    {
+        g_tryDepth--;
+        g_throwErrors = savedThrow;
+    }
+    while (frames.size() > frameDepthBefore)
+    {
+        frames.pop_back();
+        frameLevel.pop_back();
+    }
+    if (g_callStack.size() > stackDepthBefore) g_callStack.resize(stackDepthBefore);
+    g_exec = savedExecIn;
+
+    // ---------- catch（可以写多个，按异常类型从上往下匹配）----------
+    bool hasCatch = (current.type == TOK_CATCH);
+    if (!hasCatch)
+    {
+        if (current.type != TOK_FINALLY)
+        {
+            perr("need 'catch' or 'finally' after try block\n");
+            return;
+        }
+    }
+
+    bool caught = false;
+    while (current.type == TOK_CATCH)
+    {
+        advance();
+        std::string ev;
+        TokenType et = TOK_EOF;          // 异常的期望类型（str / int / 类名 ...）
+        std::string ecls;
+        if (current.type == TOK_LPAREN)
+        {
+            advance();
+            // catch (e) / catch (str e) / catch (MyError e)
+            if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_STR ||
+                current.type == TOK_CHR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
+                current.type == TOK_PTR)
+            {
+                et = current.type;
+                advance();
+            }
+            else if (current.type == TOK_IDENT)
+            {
+                // 类型名可以是 geo.Vec / a.b.C 这种全名
+                std::string cls = scanClassPath();
+                if (!cls.empty())
+                {
+                    ecls = cls;
+                    if (current.type == TOK_IDENT) { ev = current.strVal; advance(); }   // catch (Point p)
+                }
+                else
+                {
+                    // 两个标识符连写 = 类名 + 变量名
+                    Lexer::Snap s0 = lex.snapshot();
+                    Token t0 = current;
+                    markRecord();
+                    std::string first = current.strVal;
+                    advance();
+                    bool two = (current.type == TOK_IDENT);
+                    lex.restore(s0);
+                    current = t0;
+                    rollbackRecord();
+                    if (two) { ecls = first; advance(); }
+                }
+            }
+            if (current.type == TOK_IDENT && ev.empty()) { ev = current.strVal; advance(); }
+            if (current.type == TOK_RPAREN) advance();
+            else perr("catch missing )\n");
+        }
+        else if (current.type == TOK_IDENT)
+        {
+            ev = current.strVal;
+            advance();
+        }
+        if (current.type != TOK_LBRACE)
+        {
+            perr("need '{' after catch\n");
+            return;
+        }
+        advance();
+
+        bool match = false;
+        if (!ok)
+        {
+            if (!ecls.empty())
+                match = (errVal.tag == Variant::TAG_OBJ &&
+                         isA(std::get<ObjT>(errVal.data).type, ecls));
+            else if (et != TOK_EOF)
+            {
+                switch (et)
+                {
+                    case TOK_INT:   match = (errVal.tag == Variant::TAG_INT); break;
+                    case TOK_FLOAT: match = (errVal.tag == Variant::TAG_FLOAT); break;
+                    case TOK_STR:   match = (errVal.tag == Variant::TAG_STR); break;
+                    case TOK_CHR:   match = (errVal.tag == Variant::TAG_CHR); break;
+                    case TOK_ARRAY: match = (errVal.tag == Variant::TAG_ARRAY); break;
+                    case TOK_DICT:  match = (errVal.tag == Variant::TAG_DICT); break;
+                    case TOK_PTR:   match = (errVal.tag == Variant::TAG_PTR); break;
+                    default:        match = true; break;
+                }
+            }
+            else match = true;       // catch (e)：兜底
+        }
+
+        bool take = (!ok && !caught && match);
+        if (take)
+        {
+            caught = true;
+            g_lastErrType = ecls.empty() ? variantTypeName(errVal) : ecls;
+            if (outer && !ev.empty()) setVar(ev, errVal);
+        }
+        parseBraceBody(outer && take, true);
+
+        if (ok) g_exec = outer;
+    }
+
+    // ---------- finally ----------
+    if (current.type == TOK_FINALLY)
+    {
+        advance();
+        if (current.type != TOK_LBRACE)
+        {
+            perr("need '{' after finally\n");
+            return;
+        }
+        advance();
+        bool savedExecF = g_exec;
+        FlowState flowBefore = g_flow;
+        if (outer) g_exec = true;       // finally 一定跑，不管上面成没成
+        g_flow = FLOW_NORMAL;           // try 里的 return/break 先存着
+        parseBraceBody(outer, true);
+        if (g_flow == FLOW_NORMAL) g_flow = flowBefore;   // finally 自己没 return/break 就还原
+        g_exec = savedExecF;
+    }
+
+    // 没有 catch 接住：finally 跑完了继续往外抛
+    if (!ok && !caught && g_exec)
+    {
+        if (wasExit) throw ExitSignal{exitCode};   // exit 没被接住：照原样退出
+        EvalError ex;
+        ex.fromExit = false;
+        if (g_throwHasVal)
+        {
+            ex.fromThrow = true;
+            int ln = g_lastErrLine ? g_lastErrLine : g_errLine;
+            ex.msg = "line " + std::to_string(ln) + ": thrown: " + throwText(errVal);
+        }
+        else ex.msg = g_lastErrMsg.empty() ? toStr(errVal) : g_lastErrMsg;
+        ex.stack = g_lastErrStack;
+        ex.line = g_lastErrLine;
+        throw ex;
+    }
+}
+
+// import "other.esc"：读进来，在当前作用域里执行
+bool loadSourceFile(const std::string &path, std::string &out);
+int g_importDepth = 0;
+// 当前正在执行的那个脚本所在目录，import 的相对路径按它找
+std::string g_scriptDir;
+
+std::string dirOfPath(const std::string &p)
+{
+    size_t s = p.find_last_of("\\/");
+    return (s == std::string::npos) ? std::string("") : p.substr(0, s + 1);
+}
+
+bool isAbsPath(const std::string &p)
+{
+    if (p.size() > 1 && p[1] == ':') return true;
+    return !p.empty() && (p[0] == '/' || p[0] == '\\');
+}
+
+// 跳过 <T> / <K, V>：泛型标注只是文档，值都是 Variant，不做类型约束
+void Parser::skipTypeArgs()
+{
+    if (current.type != TOK_LT) return;
+    int depth = 0;
+    while (current.type != TOK_EOF)
+    {
+        if (current.type == TOK_LT) depth++;
+        else if (current.type == TOK_GT)
+        {
+            depth--;
+            if (depth <= 0) { advance(); return; }
+        }
+        else if (current.type == TOK_GE)     // >= 当成 > 收尾（少见但别卡死）
+        {
+            depth -= 2;
+            if (depth <= 0) { advance(); return; }
+        }
+        advance();
+    }
+}
+
+// func f<T, U>：把尖括号里的类型参数名收集出来（不收集的话 <T> 只是被跳过）
+std::vector<std::string> Parser::collectTypeParams()
+{
+    std::vector<std::string> out;
+    if (current.type != TOK_LT) return out;
+    advance();
+    int depth = 1;
+    while (current.type != TOK_EOF && depth > 0)
+    {
+        if (current.type == TOK_LT) depth++;
+        else if (current.type == TOK_GT)
+        {
+            depth--;
+            if (depth == 0) { advance(); break; }
+        }
+        else if (current.type == TOK_GE)
+        {
+            depth -= 2;
+            if (depth <= 0) { advance(); break; }
+        }
+        else if (depth == 1 && current.type == TOK_IDENT)
+            out.push_back(current.strVal);
+        advance();
+    }
+    return out;
+}
+
+// 把当前写着的类型读成一个描述串：int / str / T / array<T> / dict<str, T> / Point
+std::string Parser::parseTypeDesc()
+{
+    std::string base;
+    if (current.type == TOK_INT) base = "int";
+    else if (current.type == TOK_FLOAT) base = "float";
+    else if (current.type == TOK_CHR) base = "chr";
+    else if (current.type == TOK_STR) base = "str";
+    else if (current.type == TOK_ARRAY) base = "array";
+    else if (current.type == TOK_DICT) base = "dict";
+    else if (current.type == TOK_PTR) base = "ptr";
+    else if (current.type == TOK_LET || current.type == TOK_VAR) base = "";
+    else if (current.type == TOK_VOID) base = "void";
+    else if (current.type == TOK_IDENT) base = current.strVal;   // 类名 / 泛型参数名
+    else { base = ""; }
+
+    if (!base.empty()) advance();
+    else if (current.type != TOK_EOF) advance();
+
+    if (current.type != TOK_LT) return base;
+
+    std::vector<std::string> inner;
+    std::string cur;
+    advance();
+    int depth = 1;
+    while (current.type != TOK_EOF && depth > 0)
+    {
+        if (current.type == TOK_LT) { depth++; cur += "<"; }
+        else if (current.type == TOK_GT)
+        {
+            depth--;
+            if (depth == 0) { advance(); break; }
+            cur += ">";
+        }
+        else if (current.type == TOK_GE)
+        {
+            depth -= 2;
+            if (depth <= 0) { advance(); break; }
+            cur += ">";
+        }
+        else if (current.type == TOK_COMMA) { inner.push_back(cur); cur.clear(); }
+        else if (current.type == TOK_IDENT) cur += current.strVal;
+        else if (current.type == TOK_INT) cur += "int";
+        else if (current.type == TOK_FLOAT) cur += "float";
+        else if (current.type == TOK_CHR) cur += "chr";
+        else if (current.type == TOK_STR) cur += "str";
+        else if (current.type == TOK_ARRAY) cur += "array";
+        else if (current.type == TOK_DICT) cur += "dict";
+        advance();
+    }
+    if (!cur.empty()) inner.push_back(cur);
+
+    std::string out = base + "<";
+    for (size_t i = 0; i < inner.size(); i++)
+    {
+        if (i) out += ",";
+        out += inner[i];
+    }
+    out += ">";
+    return out;
+}
+
+void Parser::parseImport()
+{
+
+    advance();   // 吃掉 import
+    std::string path;
+    if (current.type == TOK_STRING || current.type == TOK_RSTRING)
+    {
+        path = current.strVal;
+        advance();
+    }
+    else
+    {
+        // import math.esc / import lib/json.esc / import ../a.esc：允许不带引号
+        std::string acc;
+        while (current.type != TOK_NEWLINE && current.type != TOK_SEMI &&
+               current.type != TOK_EOF && current.type != TOK_RBRACE)
+        {
+            if (current.type == TOK_IDENT && current.strVal == "as") break;
+            if (current.type == TOK_DOT) acc += ".";
+            else if (current.type == TOK_DOTDOT) acc += "..";
+            else if (current.type == TOK_SLASH) acc += "/";
+            else if (current.type == TOK_BACKSLASH) acc += "\\";   // Windows 习惯写法也认
+            else if (current.type == TOK_IDENT) acc += current.strVal;
+            else if (!current.strVal.empty()) acc += current.strVal;   // 关键字也当路径片段：lib/str.esc 里的 str
+            else if (current.type == TOK_NUMBER)
+            {
+                char buf[64];
+                if (current.isFloatLit) snprintf(buf, sizeof(buf), "%g", current.numberVal);
+                else snprintf(buf, sizeof(buf), "%lld", (long long)(current.hasInt ? current.intVal : (long long)current.numberVal));
+                acc += buf;
+            }
+            else break;
+            advance();
+        }
+        path = acc;
+        if (path.empty())
+        {
+            perr("need a file path after import\n");
+            return;
+        }
+    }
+
+    // import "x.esc" as ns：模块命名空间
+    std::string alias;
+    if (current.type == TOK_IDENT && current.strVal == "as")
+    {
+        advance();
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a namespace name after 'as'\n");
+            return;
+        }
+        alias = current.strVal;
+        advance();
+    }
+
+    if (!g_exec)
+    {
+        // --check 下也要顺着 import 把模块解析一遍（只吃语法，不执行）
+        if (g_checkMode && !path.empty()) runFileInCurrentScope(path);
+        return;   // 没命中的分支里不执行
+    }
+    // 不带 as：按文件名自动挂一个命名空间，同时把成员并进当前作用域（老行为）
+    // 于是 import time 之后，既可以直接 sleep()，也能写 time.sleep()
+    if (!alias.empty())
+    {
+        importAsNamespace(path, alias);
+        return;
+    }
+    std::string autoNs = moduleBaseName(path);
+    // 模块名是关键字时一般不能当命名空间；但类型关键字（str/int/array/dict...）放宽，
+    // 词法层已经允许 "str." 当成员访问，所以 import lib/str.esc 之后 str.upper(...) 能用
+    TokenType at = autoNs.empty() ? TOK_IDENT : checkKeyword(autoNs);
+    if (autoNs.empty() || (at != TOK_IDENT && !isTypeKwToken(at))) runFileInCurrentScope(path);
+    else importAsNamespace(path, autoNs, true);
+}
+
+// 找到 import 的真实路径：先按当前工作目录，再按脚本所在目录
+// 库搜索路径：import "math.esc" 这种只给文件名的写法，依次搜
+//   1) 当前脚本目录  2) 脚本目录/lib  3) exe 目录/lib  4) $ESC_LIB
+static std::string exeDirPath()
+{
+    char buf[4096];
+#ifdef _WIN32
+    unsigned long n = GetModuleFileNameA(nullptr, buf, sizeof(buf) - 1);
+#else
+    long n = (long)readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+#endif
+    if (n <= 0) return std::string(".");
+    buf[n] = 0;
+    std::string p = ansiToUtf8(std::string(buf));   // GetModuleFileNameA 给的是 ANSI，内部统一 UTF-8
+    size_t s = p.find_last_of("/\\");
+    return (s == std::string::npos) ? std::string(".") : p.substr(0, s + 1);
+}
+
+// import 的搜索根目录：脚本所在目录及往上几级、exe 目录及上一级、环境变量 ESC_LIB
+static std::vector<std::string> importSearchRoots()
+{
+    std::vector<std::string> roots;
+    auto pushRoot = [&roots](const std::string &d)
+    {
+        if (d.empty()) return;
+        std::string x = d;
+        if (x.back() != '/' && x.back() != '\\') x += "/";
+        for (size_t i = 0; i < roots.size(); i++)
+            if (roots[i] == x) return;
+        roots.push_back(x);
+    };
+    if (!g_scriptDir.empty())
+    {
+        std::string d = g_scriptDir;
+        for (int lv = 0; lv < 4 && !d.empty(); lv++)
+        {
+            pushRoot(d);
+            std::string t = d;
+            if (!t.empty() && (t.back() == '/' || t.back() == '\\')) t.pop_back();
+            size_t s = t.find_last_of("/\\");
+            if (s == std::string::npos) break;
+            d = t.substr(0, s + 1);
+            if (d.size() <= 3) { pushRoot(d); break; }   // 到盘根（E:/）就停
+        }
+    }
+    std::string ed = exeDirPath();
+    pushRoot(ed);
+    {
+        std::string up = ed;
+        while (!up.empty() && (up.back() == '/' || up.back() == '\\')) up.pop_back();
+        size_t s = up.find_last_of("/\\");
+        if (s != std::string::npos) pushRoot(up.substr(0, s + 1));
+    }
+    const char *el = getenv("ESC_LIB");
+    if (el && el[0]) pushRoot(ansiToUtf8(el));
+    return roots;
+}
+
+// 路径最后一段有没有扩展名："rand" 没有，"rand.esc" 有
+static bool pathHasExt(const std::string &p)
+{
+    size_t s = p.find_last_of("/\\");
+    std::string base = (s == std::string::npos) ? p : p.substr(s + 1);
+    size_t dot = base.find_last_of('.');
+    return dot != std::string::npos && dot > 0;
+}
+
+// 找到 import 的真实路径。
+//   相对路径依次按「原样（当前工作目录）→ 脚本目录及往上几级 → exe 目录及上一级 → ESC_LIB」找；
+//   没写扩展名自动补 .esc；
+//   只给名字（不带目录）时还会去各根目录下的 lib/ 找，所以 import rand 和 import "rand.esc" 都能命中 lib/rand.esc。
+bool resolveImportPath(const std::string &path, std::string &src, std::string &real)
+{
+    real = path;
+    if (path.empty()) return false;
+
+    bool hasExt = pathHasExt(path);
+    bool hasSep = path.find('/') != std::string::npos || path.find('\\') != std::string::npos;
+
+    std::vector<std::string> cands;
+    auto addCand = [&cands](const std::string &c)
+    {
+        if (c.empty()) return;
+        for (size_t i = 0; i < cands.size(); i++)
+            if (cands[i] == c) return;
+        cands.push_back(c);
+    };
+    auto addFor = [&](const std::string &root)
+    {
+        addCand(root + path);
+        if (!hasExt) addCand(root + path + ".esc");
+        if (!hasSep)
+        {
+            addCand(root + "lib/" + path);
+            if (!hasExt) addCand(root + "lib/" + path + ".esc");
+        }
+    };
+
+    addFor("");                                  // 相对当前工作目录，保持老行为
+    std::vector<std::string> roots = importSearchRoots();
+    for (size_t i = 0; i < roots.size(); i++) addFor(roots[i]);
+
+    for (size_t i = 0; i < cands.size(); i++)
+        if (loadSourceFile(cands[i], src)) { real = cands[i]; return true; }
+    return false;
+}
+
+// 把相对路径折成绝对路径，用来做 import 去重的 key
+std::string canonicalPath(const std::string &p)
+{
+    char buf[4096];
+    if (_fullpath(buf, p.c_str(), sizeof(buf) - 1)) return std::string(buf);
+    return p;
+}
+
+// import 去重：同一文件只解析执行一次；换别名时复用变量、只重做函数别名
+static std::set<std::string> g_importedNoAlias;
+
+struct ModCacheT {
+    DictT vars;                            // 模块顶层变量（不含函数名条目）
+    std::vector<std::string> funcNames;    // 模块里定义的函数原始名
+    std::shared_ptr<DictT> modScope;       // 函数体读模块常量用
+};
+static std::map<std::string, ModCacheT> g_modCache;
+
+// 按原始名找当前 funcs 里的下标（-1 = 没有）
+static size_t findFuncIndex(const std::string &nm)
+{
+    for (size_t i = 0; i < funcs.size(); i++)
+        if (funcs[i].name == nm) return i;
+    return funcs.size();
+}
+
+// 两个函数签名是否相同（同名 + 参数个数 + 参数声明类型）
+static bool sameSig(const FuncDef &a, const FuncDef &b)
+{
+    if (a.name != b.name) return false;
+    if (a.params.size() != b.params.size()) return false;
+    for (size_t k = 0; k < a.params.size(); k++)
+        if (a.params[k].first != b.params[k].first) return false;
+    return true;
+}
+
+// 实参和声明的匹配分：-1 = 不兼容，越大越匹配
+static int argScore(const FuncDef &fd, std::vector<Variant> &args)
+{
+    size_t np = fd.params.size();
+    size_t fixedNp = fd.varargs ? (np > 0 ? np - 1 : 0) : np;
+    if (fd.varargs)
+    {
+        if (args.size() < fixedNp) return -1;    // 固定参数要给够
+    }
+    else
+    {
+        if (args.size() > np) return -1;
+        for (size_t k = args.size(); k < np; k++)
+            if (k >= fd.hasDefault.size() || !fd.hasDefault[k]) return -1;
+    }
+
+    int score = 0;
+    for (size_t k = 0; k < args.size() && k < fixedNp; k++)
+    {
+        TokenType t = fd.params[k].first;
+        const Variant &a = args[k];
+        if (a.tag == Variant::TAG_NULL) continue;    // null 谁都能接
+        switch (t)
+        {
+        case TOK_INT:
+            if (a.tag == Variant::TAG_INT) score += 4;
+            else if (a.tag == Variant::TAG_FLOAT) score += 1;
+            else return -1;
+            break;
+        case TOK_FLOAT:
+            if (a.tag == Variant::TAG_FLOAT) score += 3;
+            else if (a.tag == Variant::TAG_INT) score += 2;
+            else return -1;
+            break;
+        case TOK_STR:
+            if (a.tag == Variant::TAG_STR) score += 4;
+            else return -1;
+            break;
+        case TOK_CHR:
+            if (a.tag == Variant::TAG_CHR) score += 4;
+            else if (a.tag == Variant::TAG_STR) score += 1;
+            else return -1;
+            break;
+        case TOK_ARRAY:
+            if (a.tag != Variant::TAG_ARRAY) return -1;
+            score += 4;
+            break;
+        case TOK_DICT:
+            if (a.tag != Variant::TAG_DICT) return -1;
+            score += 4;
+            break;
+        case TOK_PTR:
+            if (a.tag != Variant::TAG_PTR) return -1;
+            score += 4;
+            break;
+        default:
+            break;    // 没写类型 / 写的是类名：不挑
+        }
+    }
+    if (fd.varargs) score -= 1;   // 能匹配时让定长重载优先
+    return score;
+}
+
+// 同名多个重载里挑一个最匹配的；一个都不兼容时退回第一个
+static size_t chooseOverload(const std::string &baseName, std::vector<Variant> &args, size_t fallback)
+{
+    size_t best = funcs.size();
+    int bestScore = -1;
+    for (size_t i = 0; i < funcs.size(); i++)
+    {
+        if (funcs[i].name != baseName) continue;
+        int s = argScore(funcs[i], args);
+        if (s > bestScore) { bestScore = s; best = i; }
+    }
+    if (best == funcs.size()) return fallback;
+    return best;
+}
+
+// 带模块上下文的函数查找：模块自己的函数优先，其次模块作用域里登记的，最后全局原名
+static size_t findFuncIndexCtx(const std::string &nm)
+{
+    if (!g_curModKey.empty())
+    {
+        size_t i = findFuncIndex(g_curModKey + "#" + nm);
+        if (i < funcs.size()) return i;
+    }
+    if (!g_modScope.empty() && g_modScope.back())
+    {
+        auto it = g_modScope.back()->find(nm);
+        if (it != g_modScope.back()->end() && it->second.tag == Variant::TAG_FUNC)
+        {
+            size_t i = findFuncIndex(std::get<std::string>(it->second.data));
+            if (i < funcs.size()) return i;
+        }
+    }
+    return findFuncIndex(nm);
+}
+
+// 取路径的文件名主干（去目录、去 .esc），用作自动命名空间名；名字不合法就返回空
+static std::string moduleBaseName(const std::string &path)
+{
+    size_t s = path.find_last_of("/\\");
+    std::string base = (s == std::string::npos) ? path : path.substr(s + 1);
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, ".esc") == 0)
+        base = base.substr(0, base.size() - 4);
+    if (base.empty()) return "";
+    for (size_t i = 0; i < base.size(); i++)
+    {
+        char c = base[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return "";
+    }
+    if (base[0] >= '0' && base[0] <= '9') return "";
+    return base;
+}
+
+// 把已经缓存过的模块按原名并进当前作用域（等价于 runFileInCurrentScope 的注入效果）
+static void injectModuleIntoScope(const std::string &key)
+{
+    auto it = g_modCache.find(key);
+    if (it == g_modCache.end()) return;
+    ModCacheT &mc = it->second;
+    bool filtered = moduleHasExports(key);   // 模块写了 export 才过滤，否则保持老行为
+    for (auto &kv : mc.vars)
+    {
+        if (kv.first.empty()) continue;
+        if (filtered && !moduleExportsName(key, kv.first)) continue;
+        setVar(kv.first, kv.second);
+    }
+    for (size_t i = 0; i < mc.funcNames.size(); i++)
+    {
+        if (filtered && !moduleExportsName(key, mc.funcNames[i])) continue;
+        size_t src = findFuncIndex(key + "#" + mc.funcNames[i]);
+        if (src >= funcs.size()) continue;
+        FuncDef fd = funcs[src];
+        fd.name = mc.funcNames[i];
+        bool dup = false;
+        for (size_t j = 0; j < funcs.size(); j++)
+            if (funcs[j].name == fd.name && sameSig(funcs[j], fd)) { dup = true; break; }
+        if (!dup) funcs.push_back(fd);
+    }
+}
+void importAsNamespace(const std::string &path, const std::string &alias, bool injectScope)
+{
+    if (g_importDepth > 8)
+    {
+        perr("import too deep (%s)\n", path.c_str());
+        return;
+    }
+    std::string src, real;
+    if (!resolveImportPath(path, src, real))
+    {
+        perr("cannot open %s for import\n", path.c_str());
+        return;
+    }
+
+    std::string key = canonicalPath(real);
+    ModCacheT *mc = nullptr;
+    auto itc = g_modCache.find(key);
+
+    if (itc != g_modCache.end())
+    {
+        mc = &itc->second;   // 已经解析过，不再跑模块顶层
+    }
+    else
+    {
+        size_t funcCountBefore = funcs.size();
+
+        // 用一层临时作用域跑模块顶层，声明都落在这层，跑完收走
+        frames.push_back({});
+        frameLevel.push_back(true);
+
+        g_importDepth++;
+        int savedErrLine = g_errLine;
+        int savedErrCol = g_errCol;
+        std::string savedDir = g_scriptDir;
+        std::string savedModKey = g_curModKey;
+        g_scriptDir = dirOfPath(real);
+        g_curModKey = key;
+        Lexer sub(src);
+        Parser ip(sub);
+        ip.parseProgram();
+        g_curModKey = savedModKey;
+        g_scriptDir = savedDir;
+        g_errLine = savedErrLine;
+        g_errCol = savedErrCol;
+        g_importDepth--;
+
+        ModCacheT nc;
+        for (auto &v : frames.back()) nc.vars[v.name] = varValue(v);
+        frames.pop_back();
+        frameLevel.pop_back();
+
+        // 模块顶层变量留一份给函数用：函数体里读模块常量不再是 undefined
+        nc.modScope = std::make_shared<DictT>(nc.vars);
+
+        std::string prefix = key + "#";
+        for (size_t i = funcCountBefore; i < funcs.size(); i++)
+        {
+            std::string fn = funcs[i].name;
+            if (fn.compare(0, prefix.size(), prefix) != 0) continue;   // 嵌套 import 带进来的别的模块函数，不碰
+            funcs[i].modScope = nc.modScope;
+            fn = fn.substr(prefix.size());
+            nc.funcNames.push_back(fn);
+            // 模块自己的函数登记进模块作用域，模块内部调用（含递归）能找到自己那份
+            (*nc.modScope)[fn] = Variant::makeFunc(key + "#" + fn);
+        }
+        g_modCache[key] = nc;
+        mc = &g_modCache[key];
+    }
+
+    // 按别名挂函数：模块函数名唯一（key#name），两个模块同名函数不会互相覆盖
+    // 模块写了 export 的话，命名空间里也只挂导出的那几个
+    bool filteredNs = moduleHasExports(key);
+    DictT ns;
+    for (auto &kv : mc->vars)
+        if (!filteredNs || moduleExportsName(key, kv.first)) ns[kv.first] = kv.second;
+    for (auto &fn : mc->funcNames)
+    {
+        if (filteredNs && !moduleExportsName(key, fn)) continue;
+        std::string target = key + "#" + fn;
+        if (findFuncIndex(target) >= funcs.size()) continue;
+        ns[fn] = Variant::makeFunc(target);
+    }
+    setVar(alias, Variant::makeDict(ns));
+    if (injectScope) injectModuleIntoScope(key);
+}
+
+// namespace a.b：把段拼回 "a.b"
+static std::string joinDots(const std::vector<std::string> &segs)
+{
+    std::string r;
+    for (size_t i = 0; i < segs.size(); i++) { if (i) r += "."; r += segs[i]; }
+    return r;
+}
+
+// namespace 名字 { ... }：块内的 func 和变量都收进一个 dict，外面用 名字.xxx 访问。
+// 块内的函数/变量登记名带 "名字." 前缀，函数读自己命名空间的常量靠 modScope。
+void Parser::parseNamespace()
+{
+    advance();   // 吃掉 namespace
+    if (current.type != TOK_IDENT)
+    {
+        perr("need a namespace name after namespace\n");
+        return;
+    }
+    std::string nm = current.strVal;
+    advance();
+    std::vector<std::string> segs{ nm };
+    while (current.type == TOK_DOT)          // namespace a.b { ... }：支持点号写法
+    {
+        Lexer::Snap s2 = lex.snapshot();
+        Token t2 = current;
+        advance();
+        if (current.type != TOK_IDENT) { lex.restore(s2); current = t2; break; }
+        segs.push_back(current.strVal);
+        advance();
+    }
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' after namespace name\n");
+        return;
+    }
+
+    auto savedDict = g_nsDict;
+    std::string savedPrefix = g_nsPrefix;
+
+    // 多段时建一条 dict 链（a -> b -> ...），最内层挂点内容
+    std::vector<std::shared_ptr<DictT>> chain;
+    for (size_t i = 0; i < segs.size(); i++)
+    {
+        auto d = std::make_shared<DictT>();
+        chain.push_back(d);
+        if (i > 0) (*chain[i - 1])[segs[i]] = Variant::makeDictShared(d);
+    }
+    auto dict = chain.back();
+
+    g_nsDict = dict;
+    g_nsPrefix = savedPrefix + joinDots(segs) + ".";
+    g_modScope.push_back(dict);     // 块内的裸名先在本命名空间里找
+
+    advance();   // 吃掉 '{'
+    while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+    {
+        if (current.type == TOK_NEWLINE || current.type == TOK_SEMI || current.type == TOK_DEDENT)
+        {
+            advance();
+            continue;
+        }
+        parseStmt();
+    }
+    if (current.type == TOK_RBRACE) advance();
+
+    g_modScope.pop_back();
+    g_nsDict = savedDict;
+    g_nsPrefix = savedPrefix;
+
+    if (g_exec)
+    {
+        // 嵌套命名空间：挂到外层命名空间的导出表里；最外层就正常声明成变量
+        if (savedDict) (*savedDict)[segs[0]] = Variant::makeDictShared(chain[0]);
+        else setVar(segs[0], Variant::makeDictShared(chain[0]));
+    }
+}
+
+void runFileInCurrentScope(const std::string &path)
+{
+    if (g_importDepth > 8)
+    {
+        perr("import too deep (%s)\n", path.c_str());
+        return;
+    }
+    std::string src, real;
+    if (!resolveImportPath(path, src, real))
+    {
+        perr("cannot open %s for import\n", path.c_str());
+        return;
+    }
+    std::string ck = canonicalPath(real);
+    if (g_importedNoAlias.count(ck)) return;   // 同一个文件只跑一次
+    g_importedNoAlias.insert(ck);
+
+    g_importDepth++;
+    int savedErrLine = g_errLine;
+    int savedErrCol = g_errCol;
+    std::string savedDir = g_scriptDir;
+    g_scriptDir = dirOfPath(real);   // 嵌套 import 按被导入文件所在目录找
+    Lexer sub(src);
+    Parser ip(sub);
+    ip.parseProgram();
+    g_scriptDir = savedDir;
+    g_errLine = savedErrLine;
+    g_errCol = savedErrCol;
+    g_importDepth--;
+}
+
+Variant Parser::parseAtom()
+{
+    // 一元 ! + - ~：先给用户 operator 定义一个机会，没有定义才走内置语义
+    if (current.type == TOK_NOT)
+    {
+        advance();
+        Variant v = parsePrimary();
+        if (g_exec)
+        {
+            Variant ov;
+            if (tryUnaryOp(v, "!", ov)) return ov;
+        }
+        return Variant::makeBool(!isTruthy(v));
+    }
+    if (current.type == TOK_PLUS)
+    {
+        advance();
+        Variant v = parsePrimary();
+        if (g_exec)
+        {
+            Variant ov;
+            if (tryUnaryOp(v, "+", ov)) return ov;
+        }
+        return v;
+    }
+    if (current.type == TOK_MINUS)
+    {
+        advance();
+        Variant v = parsePrimary();
+        if (g_exec)
+        {
+            Variant ov;
+            if (tryUnaryOp(v, "-", ov)) return ov;
+        }
+        if (v.tag == Variant::TAG_FLOAT) return Variant(-toDouble(v));
+        return Variant(-toInt(v));
+    }
+    if (current.type == TOK_TILDE)
+    {
+        advance();
+        Variant v = parsePrimary();
+        if (g_exec)
+        {
+            Variant ov;
+            if (tryUnaryOp(v, "~", ov)) return ov;
+        }
+        return Variant(~toInt(v));
+    }
+    // &x / &arr[i] / &d["k"]：取地址
+    if (current.type == TOK_BITAND)
+    {
+        advance();
+        if (current.type != TOK_IDENT)
+        {
+            perr("& needs a variable\n");
+            return Variant::makeNullPtr();
+        }
+        std::string nm = current.strVal;
+        advance();
+        std::vector<Variant> path;
+        while (current.type == TOK_LBRACK || current.type == TOK_DOT)
+        {
+            if (current.type == TOK_DOT)
+            {
+                advance();
+                if (current.type != TOK_IDENT)
+                {
+                    perr("need a field name after '.' in &\n");
+                    return Variant::makeNullPtr();
+                }
+                path.push_back(Variant(current.strVal));
+                advance();
+                continue;
+            }
+            advance();
+            Variant k = parseExpr();
+            if (current.type != TOK_RBRACK)
+            {
+                perr("missing ] after &\n");
+                return Variant::makeNullPtr();
+            }
+            advance();
+            path.push_back(k);
+        }
+        if (g_exec)
+        {
+            int fr = findFrameOfVar(nm);
+            // 方法里的局部变量 / 参数优先，其次才是 this 的字段（和 d[i] 的解析顺序一致）
+            bool isLocal = (fr >= 0 && fr == (int)frames.size() - 1);
+            if (!isLocal && !g_curClass.empty() && classHasField(g_curClass, nm))
+            {
+                if (path.empty())
+                {
+                    // 整个字段是值拷贝，指过去写不回来，干脆不让指
+                    perr("&%s: only container elements can be pointed to (&%s[0] / &%s[\"k\"])\n",
+                         nm.c_str(), nm.c_str(), nm.c_str());
+                    return Variant::makeNullPtr();
+                }
+                Variant *th = getVar("this");
+                if (th)
+                {
+                    std::vector<Variant> full;
+                    full.reserve(path.size() + 1);
+                    full.push_back(Variant(nm));
+                    for (auto &k : path) full.push_back(k);
+                    return Variant(makeSlotPtr(*th, std::move(full)));
+                }
+            }
+            if (fr == -2)
+            {
+                perr("&%s: undefined var\n", nm.c_str());
+                return Variant::makeNullPtr();
+            }
+            // 取变量里的容器元素（&arr[i] / &d["k"] / &obj.arr[i]）：用 holder 指那份值。
+            // array / dict 内部是共享的，写元素照样同步回原变量；
+            // 而且函数帧出栈后指针依然有效（operator[] 返回 ptr 靠的就是这条）。
+            if (!path.empty())
+            {
+                Variant *vs = getVar(nm);
+                if (vs && (vs->tag == Variant::TAG_ARRAY || vs->tag == Variant::TAG_DICT ||
+                           (vs->tag == Variant::TAG_OBJ && path.size() >= 2)))
+                    return Variant(makeSlotPtr(*vs, std::move(path)));
+            }
+        }
+        return Variant(makePtrTo(nm, std::move(path)));
+    }
+    // *p：解引用取值
+    if (current.type == TOK_STAR)
+    {
+        advance();
+        Variant pv = parsePrimary();
+        return ptrRead(pv, true);
+    }
+    // null 字面量
+    if (current.type == TOK_NULL)
+    {
+        advance();
+        return Variant::makeNull();
+    }
+    // 匿名函数：func(x) { ... } 或 func(x) -> int { ... }，当回调传给 .map / .filter
+    if (current.type == TOK_FUNC)
+        return parseLambda();
+
+    // input()  -> 返回字符串（Python 语义）
+    if (current.type == TOK_INPUT)
+    {
+        advance();
+        if (current.type != TOK_LPAREN)
+        {
+            perr("input need ()\n");
+            return Variant(std::string(""));
+        }
+        advance();
+
+        std::string prompt;
+        if (current.type == TOK_STRING || current.type == TOK_RSTRING)
+        {
+            prompt = current.strVal;
+            advance();
+        }
+        else if (current.type == TOK_FSTRING)
+        {
+            prompt = resolveFString(current.strVal);
+            advance();
+        }
+
+        if (current.type != TOK_RPAREN)
+        {
+            perr("input accept at most one prompt string\n");
+            return Variant(std::string(""));
+        }
+        advance();
+
+        if (!g_exec)
+            return Variant(std::string(""));   // 没命中的分支里不读输入
+
+        if (!prompt.empty())
+        {
+            std::cout << prompt;
+            std::cout.flush();
+        }
+        std::string line;
+        if (!std::getline(std::cin, line))
+            line = "";
+        return Variant(line);
+    }
+
+    // 类型转换内建：int(x) / float(x) / str(x) / chr(x)
+    if (current.type == TOK_INT || current.type == TOK_FLOAT ||
+        current.type == TOK_STR || current.type == TOK_CHR)
+    {
+        TokenType t = current.type;
+        Lexer::Snap snap = lex.snapshot();
+        Token saveTok = current;
+        markRecord();
+        advance();
+        if (current.type == TOK_LPAREN)
+        {
+            advance();
+            Variant v = parseExpr();
+            if (current.type != TOK_RPAREN) printf("missing )\n");
+            else advance();
+            if (t == TOK_INT) return Variant(toInt(v));
+            if (t == TOK_FLOAT) return Variant(toDouble(v));
+            if (t == TOK_STR) return Variant(toStr(v));
+            return makeChr(v);   // chr(x)：数字按码点、字符串取首字符
+        }
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+    }
+
+    if (current.type == TOK_CHAR)
+    {
+        std::string s = current.strVal;
+        advance();
+        return Variant::makeChar(s.empty() ? std::string(1, '\0') : s);
+    }
+    if (current.type == TOK_STRING || current.type == TOK_RSTRING)
+    {
+        bool isRaw = (current.type == TOK_RSTRING);
+        std::string s = current.strVal;
+        advance();
+        if (!isRaw && s.find("${") != std::string::npos) s = resolveDollarInterp(s);
+        return Variant(s);
+    }
+    if (current.type == TOK_FSTRING)
+    {
+        std::string s = resolveFString(current.strVal);
+        advance();
+        return Variant(s);
+    }
+    if (current.type == TOK_NUMBER)
+    {
+        // true / false 字面量：值还是 1/0，但带上 bool 标记（打印成 true/false）
+        if (current.strVal == "true" || current.strVal == "false")
+        {
+            bool bv = (current.strVal == "true");
+            advance();
+            return Variant::makeBool(bv);
+        }
+        if (current.isFloatLit)
+        {
+            double v = current.numberVal;
+            advance();
+            return Variant(v);
+        }
+        long long v = current.hasInt ? current.intVal : (long long)current.numberVal;
+        advance();
+        return Variant(v);
+    }
+    if (current.type == TOK_IDENT)
+    {
+        std::string n = current.strVal;
+        advance();
+        Variant *p = getVar(n);
+        return p ? *p : Variant(0LL);
+    }
+    if (current.type == TOK_LPAREN)
+    {
+        advance();
+        Variant v = parseExpr();
+        if (current.type != TOK_RPAREN) printf("missing )\n");
+        else advance();
+        return v;
+    }
+    if (current.type == TOK_LBRACE)
+    {
+        advance();
+        skipNewlines();   // 字面量可以跨行写
+        // 空 {}：既是空数组也是空字典，按数组算
+        if (current.type == TOK_RBRACE) { advance(); return Variant(ArrayT{}); }
+
+        // {"a": 1, "b": 2} / {name: 1} / {1: "a"} —— 字典字面量
+        if (isDictAhead())
+        {
+            DictT d;
+            bool hasStrKey = false, hasNumKey = false;
+            while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+            {
+                skipNewlines();
+                std::string key;
+                if (current.type == TOK_STRING) { key = current.strVal; advance(); hasStrKey = true; }
+                else if (current.type == TOK_IDENT) { key = current.strVal; advance(); hasStrKey = true; }
+                else if (current.type == TOK_NUMBER)
+                {
+                    // 数字键统一按字符串存：d[1] 和 d["1"] 是同一个键
+                    if (current.isFloatLit) key = toStr(Variant(current.numberVal));
+                    else key = toStr(Variant(current.hasInt ? current.intVal : (long long)current.numberVal));
+                    advance();
+                    hasNumKey = true;
+                }
+                else
+                {
+                    perr("dict key must be a string, name or number\n");
+                    break;
+                }
+                if (current.type != TOK_COLON)
+                {
+                    perr("need ':' after dict key\n");
+                    break;
+                }
+                advance();
+                d[key] = parseExpr();
+                skipNewlines();
+                if (current.type == TOK_COMMA) { advance(); continue; }
+                break;
+            }
+            skipNewlines();
+            if (current.type == TOK_RBRACE) advance();
+            else perr("missing } in dict literal\n");
+            d.keyKind = (hasStrKey && hasNumKey) ? 2 : (hasNumKey ? 1 : 0);
+            return Variant::makeDict(std::move(d));
+        }
+
+        ArrayT arr;
+        while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+        {
+            skipNewlines();
+            if (current.type == TOK_RBRACE) break;
+            arr.push_back(parseExpr());
+            skipNewlines();
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
+        }
+        skipNewlines();
+        if (current.type == TOK_RBRACE) advance();
+        else perr("missing }\n");
+        return Variant(arr);
+    }
+
+    if (current.type == TOK_PLUSPLUS || current.type == TOK_MINUSMINUS)
+    {
+        perr("need a variable after '++' / '--'\n");
+        recoverToEOL();
+    }
+    else
+    {
+        perr("unexpected token\n");
+        recoverToEOL();
+    }
+    advance();
+    return Variant(0LL);
+}
+
+// 出错之后把本行剩下的 token 吃掉，避免一条错误引发一串连带报错
+void Parser::recoverToEOL()
+{
+    while (current.type != TOK_EOF && current.type != TOK_NEWLINE &&
+           current.type != TOK_SEMI && current.type != TOK_RBRACE &&
+           current.type != TOK_DEDENT && current.type != TOK_ELSE &&
+           current.type != TOK_ELIF)
+        advance();
+}
+
+// Counter.make(3)：类名上的 static func（不建对象，this 不可用）
+// 也支持 geo.Vec.make(3) 这种带命名空间的全名
+std::string Parser::scanClassPath()
+{
+    if (current.type != TOK_IDENT) return "";
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    std::vector<size_t> savedRec = recSizes;   // 嵌套调用：探测期用完要把录入游标还原回去
+    markRecord();
+
+    // 贪心吃完 ident(.ident)*，再从最长前缀往回找第一个能被 findStruct 命中的
+    std::vector<std::string> segs{ current.strVal };
+    advance();
+    while (current.type == TOK_DOT)
+    {
+        Lexer::Snap s2 = lex.snapshot();
+        Token t2 = current;
+        advance();
+        if (current.type != TOK_IDENT) { lex.restore(s2); current = t2; break; }
+        segs.push_back(current.strVal);
+        advance();
+    }
+    std::string acc;
+    int best = 0;
+    for (size_t i = 0; i < segs.size(); i++)
+    {
+        acc = acc.empty() ? segs[i] : acc + "." + segs[i];
+        if (findStruct(acc)) best = (int)i + 1;
+    }
+
+    lex.restore(snap);
+    current = saveTok;
+    rollbackRecord();
+    recSizes = savedRec;
+    if (best == 0) return "";
+
+    // 真实前进 best 段（这一段正常录制 token）
+    std::string out = current.strVal;
+    advance();
+    for (int i = 1; i < best; i++)
+    {
+        advance();                       // '.'
+        out += "." + current.strVal;
+        advance();
+    }
+    return out;
+}
+
+bool Parser::tryStaticCall(Variant &out)
+{
+    if (current.type != TOK_IDENT) return false;
+
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+    std::string cls = scanClassPath();          // Counter / geo.Vec / a.b.C
+
+    const StructDef *fs = cls.empty() ? nullptr : findStruct(cls);
+    if (!fs || current.type != TOK_DOT)
+    {
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        return false;
+    }
+    cls = fs->name;                  // 用全名去定位类
+    advance();                       // 吃掉 '.'
+    if (current.type != TOK_IDENT)
+    {
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        return false;
+    }
+    std::string mname = current.strVal;
+    advance();
+    if (current.type != TOK_LPAREN)     // C.field 之类的走原来的字段分支
+    {
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        return false;
+    }
+    advance();
+
+    std::vector<Variant> args;
+    std::vector<Variant *> argSlots;    // 引用参数要能写回
+    if (current.type != TOK_RPAREN)
+    {
+        argSlots.push_back(peekArgSlot());
+        args.push_back(parseExpr());
+        while (current.type == TOK_COMMA)
+        {
+            advance();
+            argSlots.push_back(peekArgSlot());
+            args.push_back(parseExpr());
+        }
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else if (g_exec) perr("missing ) in %s.%s(...)\n", cls.c_str(), mname.c_str());
+
+    out = Variant(0LL);
+    if (!g_exec) return true;           // 录制阶段只吃语法
+
+    bool found = false;
+    out = callStaticMethod(cls, mname, args, found, &argSlots);
+    if (!found && g_exec)
+        perr("%s has no static method %s\n", cls.c_str(), mname.c_str());
+    return true;
+}
+
+// Point(1, 2)：结构体构造（也支持 namespace 里的全名 geo.Vec(1, 2)）
+bool Parser::tryStructInit(Variant &out)
+{
+    if (current.type != TOK_IDENT) return false;
+
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+
+    // 先把 ident(.ident)* 拼成可能的全名，只有拼出来的确实是类名才吃下去
+    std::string nm = scanClassPath();          // Point / geo.Vec / a.b.C
+
+    const StructDef *found = nm.empty() ? nullptr : findStruct(nm);
+    if (!found || current.type != TOK_LPAREN)
+    {
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        return false;               // 不是构造，是个同名变量
+    }
+    StructDef sd = *found;          // 拷一份，防止中途 structs 变长
+    nm = sd.name;                   // 用全名（错误消息 / 对象类型名）
+
+    // abstract class / interface 不能实例化（抽象方法没实现）
+    if (g_exec && (sd.isAbstract || sd.isInterface))
+    {
+        bool stillAbstract = sd.isAbstract || sd.isInterface;
+        for (auto &m : sd.methods) if (m.isAbstract) stillAbstract = true;
+        if (stillAbstract)
+        {
+            perr("%s is abstract, cannot instantiate\n", nm.c_str());
+        }
+    }
+
+    advance();   // 吃掉 '('
+
+    std::vector<Variant> args;
+    if (current.type != TOK_RPAREN)
+    {
+        args.push_back(parseExpr());
+        while (current.type == TOK_COMMA)
+        {
+            advance();
+            args.push_back(parseExpr());
+        }
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else if (g_exec) perr("missing ) in %s(...)\n", nm.c_str());
+
+    std::vector<std::string> fnames;
+    std::vector<TokenType> ftypes;
+    std::vector<bool> fHasDef;
+    std::vector<Variant> fDefs;
+    collectFields(sd.name, fnames, ftypes, fHasDef, fDefs);
+
+    bool hasInit = (findMethod(sd.name, "init") != nullptr);
+    if (!hasInit && args.size() > fnames.size() && g_exec)
+        perr("%s has only %d fields, got %d\n", nm.c_str(), (int)fnames.size(), (int)args.size());
+
+    ObjT o;
+    o.type = sd.name;
+    for (size_t i = 0; i < fnames.size(); i++)
+    {
+        if (i < args.size())          o.fields[fnames[i]] = typedByDecl(ftypes[i], args[i]);
+        else if (fHasDef[i])          o.fields[fnames[i]] = deepCopy(fDefs[i]);   // 每个实例各一份初值
+        else                          o.fields[fnames[i]] = typedByDecl(ftypes[i], Variant(0LL));
+    }
+
+    // 有 init 就走 init：它负责把参数塞进字段
+    if (hasInit && g_exec)
+    {
+        Variant self(o);
+        bool found = false;
+        callMethodOn(sd.name, "init", &self, args, found);
+        if (self.tag == Variant::TAG_OBJ) o = std::get<ObjT>(self.data);
+    }
+    out = Variant(o);
+    return true;
+}
+
+void Parser::parseStruct(bool isClass)
+{
+    parseStructEx(isClass, false, false);
+}
+
+// abstract class X : Base / interface I : J
+void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface)
+{
+    advance();   // 吃掉 struct / class / interface
+    if (current.type != TOK_IDENT)
+    {
+        perr("need a %s name\n", isInterface ? "interface" : (isClass ? "class" : "struct"));
+        return;
+    }
+    StructDef sd;
+    sd.name = current.strVal;
+    sd.isClass = isClass;
+    sd.isAbstract = isAbstract || isInterface;
+    sd.isInterface = isInterface;
+    advance();
+
+    // class Dog : Animal, Pet / interface A : B, C（多继承）
+    if ((isClass || isInterface) && current.type == TOK_COLON)
+    {
+        advance();
+        for (;;)
+        {
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a base class name after ':'\n");
+                return;
+            }
+            std::string bnm = current.strVal;
+            advance();
+            if (!findStruct(bnm)) perr("unknown base class %s\n", bnm.c_str());
+            else if (bnm == sd.name) perr("%s cannot extend itself\n", bnm.c_str());
+            else if (std::find(sd.bases.begin(), sd.bases.end(), bnm) == sd.bases.end())
+                sd.bases.push_back(bnm);
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
+        }
+        if (!sd.bases.empty()) sd.base = sd.bases[0];
+    }
+
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' after %s %s\n", isClass ? "class" : "struct", sd.name.c_str());
+        return;
+    }
+    advance();
+
+    std::vector<std::pair<std::string, Variant>> seenFields;   // 已算好的字段（默认值可以互相引用）
+    while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+    {
+        if (current.type == TOK_NEWLINE || current.type == TOK_SEMI || current.type == TOK_COMMA)
+        {
+            advance();
+            continue;
+        }
+        // 修饰符：private / protected / public / static（可以连着写）
+        bool fPriv = false, fStatic = false;
+        while (current.type == TOK_IDENT &&
+               (current.strVal == "private" || current.strVal == "public" ||
+                current.strVal == "protected" || current.strVal == "static"))
+        {
+            if (current.strVal == "private" || current.strVal == "protected") fPriv = true;
+            else if (current.strVal == "static") fStatic = true;
+            advance();
+        }
+        // 构造函数：init func(参数) { ... }（名字写在 func 前面；老的 func init(...) 也照样能用）
+        if (current.type == TOK_IDENT && current.strVal == "init")
+        {
+            Lexer::Snap cs = lex.snapshot();
+            Token ct = current;
+            markRecord();
+            advance();
+            bool isCtor = (current.type == TOK_FUNC);
+            lex.restore(cs);
+            current = ct;
+            rollbackRecord();
+            if (isCtor)
+            {
+                advance();    // 吃掉 init
+                parseMethodDef(sd, fPriv, fStatic, "init");
+                continue;
+            }
+        }
+        // 方法：func name(...) -> type { ... }
+        if (current.type == TOK_FUNC)
+        {
+            parseMethodDef(sd, fPriv, fStatic);
+            continue;
+        }
+        TokenType ft = TOK_IDENT;
+        if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_CHR ||
+            current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
+            current.type == TOK_PTR)
+        {
+            ft = current.type;
+            advance();
+        }
+        else if (current.type == TOK_IDENT)
+        {
+            // Point a / Line l：字段类型是另一个结构体，两个标识符连写
+            Lexer::Snap s0 = lex.snapshot();
+            Token t0 = current;
+            markRecord();
+            advance();
+            bool twoIdents = (current.type == TOK_IDENT);
+            lex.restore(s0);
+            current = t0;
+            rollbackRecord();
+            if (twoIdents) advance();      // 吃掉类型名，字段按值原样存
+        }
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a field name in %s %s\n", isClass ? "class" : "struct", sd.name.c_str());
+            advance();
+            continue;
+        }
+        sd.fields.push_back({current.strVal, ft});
+        sd.fieldPrivate.push_back(fPriv);
+        sd.fieldStatic.push_back(fStatic);
+        advance();
+        // 字段默认值：int age = 3（可以引用同类前面已经算好的字段，如 int b = a * 3）
+        bool hasDef = false;
+        Variant defV(0LL);
+        if (current.type == TOK_EQ)
+        {
+            advance();
+            bool savedG = g_exec;
+            g_exec = true;
+            frames.push_back({});
+            frameLevel.push_back(false);
+            for (auto &sf : seenFields)
+            {
+                Var sv;
+                sv.name = sf.first;
+                sv.val = sf.second;
+                frames.back().push_back(sv);
+            }
+            defV = typedByDecl(ft, parseExpr());
+            frames.pop_back();
+            frameLevel.pop_back();
+            g_exec = savedG;
+            hasDef = true;
+        }
+        seenFields.push_back({sd.fields.back().first, defV});
+        sd.fieldHasDefault.push_back(hasDef);
+        sd.fieldDefaults.push_back(defV);
+    }
+    if (current.type == TOK_RBRACE) advance();
+
+    // namespace 里的类/结构体登记成全名（geo.Vec）：外面只能写 geo.Vec，不污染全局
+    if (!g_nsPrefix.empty())
+    {
+        sd.name = g_nsPrefix + sd.name;
+        for (auto &b : sd.bases)
+        {
+            const StructDef *bp = findStruct(b);
+            if (bp) b = bp->name;
+        }
+        if (!sd.base.empty())
+        {
+            const StructDef *bp = findStruct(sd.base);
+            if (bp) sd.base = bp->name;
+        }
+    }
+
+    // 同名重复定义：后一个覆盖前一个
+    sd.modKey = g_curModKey;                            // 记下来源模块：没 export 出去的类模块外看不见
+    size_t idx = structs.size();
+    for (size_t i = 0; i < structs.size(); i++)
+        if (structs[i].name == sd.name) { idx = i; break; }
+    if (idx == structs.size()) structs.push_back(sd);
+    else structs[idx] = sd;
+    noteExportName(sd.name);
+
+    // interface / abstract 类：没实现完的抽象方法留在自己身上，继续传给子类
+    if (sd.isAbstract || sd.isInterface) structs[idx].isAbstract = true;
+    else
+    {
+        // 具体类：父类链上的抽象方法必须都实现（含在自己祖先里实现的）
+        auto implAny = [&](const std::string &from, const std::string &mnm, size_t argc) -> bool
+        {
+            std::vector<const StructDef *> ch = baseChainOf(from);
+            for (size_t ci = 0; ci < ch.size(); ci++)
+            {
+                for (auto &m : ch[ci]->methods)
+                    if (m.name == mnm && m.params.size() == argc && !m.isAbstract) return true;
+            }
+            return false;
+        };
+        std::vector<std::string> missing;
+        std::vector<const StructDef *> chain = baseChainOf(sd.name);
+        for (size_t ci = 1; ci < chain.size(); ci++)   // 跳过自己
+        {
+            const StructDef *bs = chain[ci];
+            for (auto &bm : bs->methods)
+            {
+                if (!bm.isAbstract) continue;
+                if (!implAny(sd.name, bm.name, bm.params.size()) &&
+                    std::find(missing.begin(), missing.end(), bm.name) == missing.end())
+                    missing.push_back(bm.name);
+            }
+        }
+        if (!missing.empty())
+        {
+            std::string lst;
+            for (size_t i = 0; i < missing.size(); i++) lst += (i ? ", " : "") + missing[i];
+            perr("%s must implement abstract method(s): %s\n", sd.name.c_str(), lst.c_str());
+            structs[idx].isAbstract = true;   // 没实现完，还是抽象的
+        }
+    }
+
+    // 预初始化 static 字段：没构造过对象也能用 类名.字段 读
+    for (size_t k = 0; k < sd.fields.size(); k++)
+    {
+        if (k >= sd.fieldStatic.size() || !sd.fieldStatic[k]) continue;
+        std::string key = sd.name + "." + sd.fields[k].first;
+        if (g_statics.find(key) != g_statics.end()) continue;
+        Variant dv(0LL);
+        if (k < sd.fieldHasDefault.size() && sd.fieldHasDefault[k]) dv = deepCopy(sd.fieldDefaults[k]);
+        else
+        {
+            TokenType ft = sd.fields[k].second;
+            if (ft == TOK_FLOAT) dv = Variant(0.0);
+            else if (ft == TOK_STR) dv = Variant(std::string(""));
+            else if (ft == TOK_CHR) dv = Variant::makeChar(std::string(""));
+            else if (ft == TOK_ARRAY) dv = Variant(ArrayT{});
+            else if (ft == TOK_DICT) dv = Variant::makeDict(DictT{});
+            else if (ft == TOK_PTR) dv = Variant::makeNullPtr();
+        }
+        g_statics[key] = dv;
+    }
+}
+
+// 运算符 token 当方法名：func +(P o) / func ==(P o)
+static std::string opTokenName(TokenType t)
+{
+    switch (t)
+    {
+        case TOK_PLUS: return "+";
+        case TOK_MINUS: return "-";
+        case TOK_STAR: return "*";
+        case TOK_SLASH: return "/";
+        case TOK_PERCENT: return "%";
+        case TOK_EQEQ: return "==";
+        case TOK_NEQ: return "!=";
+        case TOK_LT: return "<";
+        case TOK_LE: return "<=";
+        case TOK_GT: return ">";
+        case TOK_GE: return ">=";
+        case TOK_BITAND: return "&";
+        case TOK_BITOR: return "|";
+        case TOK_XOR: return "^";
+        case TOK_SHL: return "<<";
+        case TOK_SHR: return ">>";
+        case TOK_TILDE: return "~";
+        case TOK_NOT: return "!";
+        case TOK_POW: return "**";
+        case TOK_NULLCOALESCE: return "??";
+        default: return "";
+    }
+}
+
+// 关键字 token 当方法名：func str() / func int()
+static std::string kwTokenName(TokenType t)
+{
+    switch (t)
+    {
+        case TOK_STR: return "str";
+        case TOK_INT: return "int";
+        case TOK_FLOAT: return "float";
+        case TOK_CHR: return "chr";
+        case TOK_ARRAY: return "array";
+        case TOK_DICT: return "dict";
+        case TOK_PTR: return "ptr";
+        case TOK_IN: return "in";
+        case TOK_IS: return "is";
+        case TOK_NULL: return "null";
+        default: return "";
+    }
+}
+
+// class 体里的 func：和 parseFunc 一个套路，只是把 body 挂在类上，不注册进全局 funcs
+void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const std::string &forcedName)
+{
+    advance();   // 吃掉 func
+    MethodDef md;
+    md.isPrivate = isPrivate;
+    md.isStatic = isStatic;
+    if (!forcedName.empty())
+    {
+        md.name = forcedName;      // init func(参数)：名字写在 func 前面了，这里不再读
+    }
+    else if (current.type == TOK_IDENT)
+    {
+        md.name = current.strVal;
+        advance();
+
+        // func get y() / func set y(v)：属性访问器，注册成名为 y 的方法
+        if ((md.name == "get" || md.name == "set") && current.type == TOK_IDENT)
+        {
+            std::string kind = md.name;
+            std::string prop = current.strVal;
+            advance();
+            if (current.type == TOK_LPAREN)
+            {
+                md.name = prop;
+                md.isGetter = (kind == "get");
+                md.isSetter = (kind == "set");
+            }
+            else
+            {
+                perr("need '(' after %s %s\n", kind.c_str(), prop.c_str());
+                return;
+            }
+        }
+    }
+    else
+    {
+        bool ateSym = false;
+        // func [](int i) / func ()(int x)：下标和调用运算符（左操作数是 this）
+        if (current.type == TOK_LBRACK)
+        {
+            advance();
+            if (current.type != TOK_RBRACK)
+            {
+                perr("need ']' after '[' in operator\n");
+                return;
+            }
+            advance();
+            md.name = "[]";
+            ateSym = true;
+        }
+        else if (current.type == TOK_LPAREN)
+        {
+            advance();
+            if (current.type != TOK_RPAREN)
+            {
+                perr("need ')' after '(' in operator\n");
+                return;
+            }
+            advance();
+            md.name = "()";
+            ateSym = true;
+        }
+        if (!ateSym)
+        {
+            std::string opn = opTokenName(current.type);
+            if (opn.empty()) opn = kwTokenName(current.type);
+            if (opn.empty())
+            {
+                perr("need a method name after func (token type %d)\n", (int)current.type);
+                return;
+            }
+            md.name = opn;      // func +(P o)：运算符重载
+            advance();
+        }
+    }
+
+    if (current.type != TOK_LPAREN)
+    {
+        perr("need '(' after method name\n");
+        return;
+    }
+    advance();
+
+    while (current.type != TOK_RPAREN)
+    {
+        TokenType t = TOK_IDENT;
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR ||
+            current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+        {
+            t = current.type;
+            advance();
+            skipTypeArgs();
+        }
+        else if (current.type == TOK_IDENT)
+        {
+            // Point a：两个标识符连写，前一个是类名
+            Lexer::Snap s0 = lex.snapshot();
+            Token t0 = current;
+            markRecord();
+            advance();
+            bool twoIdents = (current.type == TOK_IDENT);
+            lex.restore(s0);
+            current = t0;
+            rollbackRecord();
+            if (twoIdents) advance();
+        }
+        bool mByRef = false;
+        if (current.type == TOK_BITAND) { mByRef = true; advance(); }    // int &v
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a param name in method %s\n", md.name.c_str());
+            return;
+        }
+        std::string pname = current.strVal;
+        advance();
+
+        bool hasDef = false;
+        Variant defV(0LL);
+        std::vector<Token> mdtoks;
+        if (current.type == TOK_EQ)
+        {
+            advance();
+            bool savedG = g_exec;
+            bool savedRec = lex.recording;
+            g_exec = false;
+            lex.recFrames.push_back(&mdtoks);
+            lex.recording = true;
+            parseExpr();
+            lex.recording = savedRec;
+            lex.recFrames.pop_back();
+            g_exec = savedG;
+            hasDef = true;
+        }
+        md.params.push_back({t, pname});
+        md.byRef.push_back(mByRef);
+        md.hasDefault.push_back(hasDef);
+        md.defaults.push_back(defV);
+        md.defaultToks.push_back(mdtoks);
+        if (current.type == TOK_COMMA) advance();
+        else break;
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else perr("method params missing )\n");
+
+    if (current.type == TOK_ARROW)
+    {
+        advance();
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR ||
+            current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR ||
+            current.type == TOK_VOID || current.type == TOK_FUNC)
+        {
+            md.retType = current.type;
+            if (current.type == TOK_INT && current.strVal == "bool") md.retTypeName = "bool";   // -> bool：返回 true/false
+            advance();
+        }
+        else if (current.type == TOK_IDENT)     // -> Counter / -> geo.Vec：返回一个类/结构体
+        {
+            std::string cls = scanClassPath();
+            if (cls.empty()) { cls = current.strVal; advance(); }
+            md.retTypeName = cls;
+        }
+        else
+        {
+            perr("need a type after ->\n");
+            return;
+        }
+    }
+
+    if (current.type != TOK_LBRACE)
+    {
+        // 抽象方法：func area() -> int（没有 {} 体）
+        if (sd.isAbstract || sd.isInterface)
+        {
+            md.isAbstract = true;
+            sd.methods.push_back(md);
+            return;
+        }
+        perr("need '{' for method body\n");
+        return;
+    }
+    advance();
+
+    // 先登记再录体：这样方法体内的 this.other() 能找到兄弟方法
+    sd.methods.push_back(md);
+    size_t mi = sd.methods.size() - 1;
+
+    bool savedExec = g_exec;
+    bool savedRec = lex.recording;
+    std::string savedClass = g_curClass;
+    g_exec = false;
+    g_curClass = sd.name;      // 录制期让 super 能认出「我在哪个类里」
+    g_curDefers = &sd.methods[mi].defers; g_curStatics = &sd.methods[mi].statics;
+    lex.recFrames.push_back(&sd.methods[mi].body);
+    lex.recording = true;
+    g_funcDepth++;      // 体内 return 合法
+    g_loopDepth++;      // 定义阶段不追究 break 的位置
+    g_switchDepth++;
+    parseBraceBody(false, false);
+    g_switchDepth--;
+    g_loopDepth--;
+    g_funcDepth--;
+    lex.recFrames.pop_back();
+    lex.recording = savedRec;
+    g_curDefers = nullptr;
+    g_curStatics = nullptr;
+    for (auto &sv : sd.methods[mi].statics) sv.key = sd.name + "::" + md.name + "::" + sv.name;
+    g_curClass = savedClass;
+    g_exec = savedExec;
+}
+
+// super.m(...)：current 是 "super"
+bool Parser::trySuperCall(Variant &out)
+{
+    if (g_curClass.empty()) return false;     // 不在方法里：只是个叫 super 的变量
+
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+    advance();
+    if (current.type != TOK_DOT)               // 没有 .method：当普通变量
+    {
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        return false;
+    }
+    advance();
+    if (current.type != TOK_IDENT)
+    {
+        perr("need a method name after super.\n");
+        return true;
+    }
+    std::string m = current.strVal;
+    advance();
+    if (current.type != TOK_LPAREN)
+    {
+        perr("need ( after super.%s\n", m.c_str());
+        return true;
+    }
+    advance();
+
+    std::vector<Variant> args;
+    if (current.type != TOK_RPAREN)
+    {
+        args.push_back(parseExpr());
+        while (current.type == TOK_COMMA)
+        {
+            advance();
+            args.push_back(parseExpr());
+        }
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else if (g_exec) perr("missing ) in super.%s(...)\n", m.c_str());
+
+    if (!g_exec)
+    {
+        out = Variant(0LL);                    // 录制阶段只吃 token
+        return true;
+    }
+
+    std::string base = baseOf(g_curClass);
+    if (base.empty())
+    {
+        perr("%s has no base class\n", g_curClass.c_str());
+        out = Variant(0LL);
+        return true;
+    }
+    Variant *self = findVarRef("this");
+    bool found = false;
+    Variant r = callMethodOn(base, m, self, args, found);
+    if (!found)
+    {
+        perr("%s has no method %s\n", base.c_str(), m.c_str());
+        out = Variant(0LL);
+        return true;
+    }
+    g_methodCall = false;
+    out = r;
+    return true;
+}
+
+// 内建调用：名字后面紧跟 '(' 才算，否则当普通变量
+bool Parser::tryBuiltin(Variant &out)
+{
+    if (current.type != TOK_IDENT) return false;
+    std::string nm = current.strVal;
+    if (!g_aliases.empty())
+    {
+        // 别名指向内置函数（含 str/int/float/chr 这类转换名）也能调
+        std::string al = resolveAliasName(nm);
+        if (al != nm && (isBuiltinName(al) || isCastName(al)) && findFuncIndexCtx(al) == funcs.size())
+            nm = al;
+    }
+    if (!isBuiltinName(nm) && !isCastName(nm)) return false;
+    // 用户自己定义过同名函数（lib/math.esc 里的 sqrt/abs/...）就以用户的为准
+    if (findFuncIndexCtx(nm) != funcs.size()) return false;
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+    advance();
+    if (current.type != TOK_LPAREN)
+    {
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        return false;      // 只是个同名变量
+    }
+    advance();
+
+    std::vector<Variant> args;
+    if (current.type != TOK_RPAREN)
+    {
+        args.push_back(parseExpr());
+        while (current.type == TOK_COMMA)
+        {
+            advance();
+            args.push_back(parseExpr());
+        }
+    }
+    if (current.type != TOK_RPAREN)
+    {
+        if (g_exec) perr("missing ) in %s(...)\n", nm.c_str());
+    }
+    else advance();
+
+    out = callBuiltin(nm, args);
+    return true;
+}
+
+// a[st:en]：end 不含，负值从尾部算（Python 风格），越界自动夹紧
+Variant Parser::sliceValue(const Variant &c, Variant st, bool hasSt, Variant en, bool hasEn, std::string &err)
+{
+    err.clear();
+    if (c.tag == Variant::TAG_ARRAY)
+    {
+        const ArrayT &src = arrOf(c);
+        long long n = (long long)src.size();
+        long long s = hasSt ? normIdx(toInt(st), n) : 0;
+        long long e = hasEn ? normIdx(toInt(en), n) : n;
+        if (s < 0) s = 0;
+        if (e > n) e = n;
+        if (e < s) e = s;
+        ArrayT out;
+        for (long long i = s; i < e; i++) out.push_back(src[i]);
+        return Variant(out);
+    }
+    if (c.tag == Variant::TAG_STR)
+    {
+        const std::string &s0 = std::get<std::string>(c.data);
+        long long n = utf8Len(s0);
+        long long s = hasSt ? normIdx(toInt(st), n) : 0;
+        long long e = hasEn ? normIdx(toInt(en), n) : n;
+        if (s < 0) s = 0;
+        if (e > n) e = n;
+        if (e < s) e = s;
+        return Variant(utf8Substr(s0, s, e - s));
+    }
+    err = "slice needs an array or a string";
+    return Variant(0LL);
+}
+
+// 单元后面可以接任意多个 [index]，支持 arr[0]、arr[1][2]
+Variant Parser::parsePrimary()
+{
+    // match 表达式：match x { 1: "one"; 2, 3: "few"; default: "many" }
+    if (current.type == TOK_IDENT && current.strVal == "match") return parseMatch();
+
+    // 箭头函数：(x) => x * 2 / x => x * 2 / (a, b) => { ... }
+    if (current.type == TOK_LPAREN || current.type == TOK_IDENT)
+    {
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        markRecord();
+        bool arrow = false;
+        if (current.type == TOK_LPAREN)
+        {
+            int d = 0;
+            while (current.type != TOK_EOF)
+            {
+                if (current.type == TOK_LPAREN) d++;
+                else if (current.type == TOK_RPAREN) { d--; if (d == 0) { advance(); break; } }
+                advance();
+            }
+            arrow = (current.type == TOK_FATARROW);
+        }
+        else
+        {
+            advance();
+            arrow = (current.type == TOK_FATARROW);
+        }
+        lex.restore(s0);
+        current = t0;
+        rollbackRecord();
+        if (arrow) return parsePostfix(parseArrowFunc());
+    }
+
+    // 前缀 ++i / --i：先加减，再取（加完之后）的值
+    if (current.type == TOK_PLUSPLUS || current.type == TOK_MINUSMINUS)
+    {
+        bool plus = (current.type == TOK_PLUSPLUS);
+        advance();
+        if (current.type != TOK_IDENT)
+        {
+            if (g_exec) perr("need a variable after '%s'\n", plus ? "++" : "--");
+            return Variant(0LL);
+        }
+        std::string nm = current.strVal;
+        advance();
+        Variant *base = findVarRef(nm);
+        if (!base)
+        {
+            if (g_exec) perr("undefined var %s\n", nm.c_str());
+            return Variant(0LL);
+        }
+        Var *entry = findVarEntry(nm);
+        if (entry && entry->isConst && g_exec)
+        {
+            perr("%s is const\n", nm.c_str());
+            return Variant(0LL);
+        }
+        Variant *target = base;
+        if (current.type == TOK_LBRACK)
+        {
+            advance();
+            Variant idxV = parseExpr();
+            if (current.type != TOK_RBRACK)
+            {
+                perr("missing ]\n");
+                return Variant(0LL);
+            }
+            advance();
+            target = elemRef(base, idxV, true);
+            if (!target)
+            {
+                if (g_exec) perr("%s: no element for index %s\n", nm.c_str(), toStr(idxV).c_str());
+                return Variant(0LL);
+            }
+        }
+        else if (current.type == TOK_DOT || current.type == TOK_SAFEDOT)
+        {
+            advance();
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a field name after '.'\n");
+                return Variant(0LL);
+            }
+            std::string fn = current.strVal;
+            advance();
+            target = elemRef(base, Variant(fn), true);
+            if (!target)
+            {
+                if (g_exec) perr("%s.%s is not a field\n", nm.c_str(), fn.c_str());
+                return Variant(0LL);
+            }
+        }
+        if (g_exec)
+        {
+            Variant nv = plus ? opAdd(*target, Variant(1LL)) : opSub(*target, Variant(1LL));
+            *target = (target->tag == Variant::TAG_CHR) ? makeChr(nv) : nv;
+        }
+        return parsePostfix(*target);
+    }
+
+    // super.m(...)：在当前类的父类链上调方法，作用在同一个 this 上
+    if (current.type == TOK_IDENT && current.strVal == "super")
+    {
+        Variant sup(0LL);
+        if (trySuperCall(sup)) return parsePostfix(sup);
+    }
+
+    Variant bt(0LL);
+    if (tryStaticCall(bt)) return parsePostfix(bt);    // Counter.make(3)
+    if (tryStructInit(bt)) return parsePostfix(bt);   // Point(1, 2)
+    if (tryBuiltin(bt)) return parsePostfix(bt);      // len / substr / upper ... 这些内建
+    if (tryCallFunc(bt)) return parsePostfix(bt);     // 用户定义的 func（结果还能 .len() 之类）
+    // 变量（含下标）单独走一条路：这样 a++ / a-- 能直接改左值，并返回「加之前」的值
+    if (current.type == TOK_IDENT)
+    {
+        std::string name = current.strVal;
+        advance();
+        Variant *slot = findVarRef(name);
+        Var *entry = findVarEntry(name);
+
+        std::vector<Variant> path;
+        while (current.type == TOK_LBRACK)
+        {
+            advance();
+            // 切片：a[1:3] / a[:3] / a[1:] / a[:]
+            bool hasSt = true;
+            Variant stV(0LL);
+            if (current.type == TOK_COLON) hasSt = false;
+            else stV = parseExpr();
+
+            if (hasSt && current.type == TOK_COMMA)
+            {
+                // a[0, 1]：多参下标，快速路径交给 operator[]
+                std::vector<Variant> args{stV};
+                while (current.type == TOK_COMMA)
+                {
+                    advance();
+                    args.push_back(parseExpr());
+                }
+                if (current.type != TOK_RBRACK)
+                {
+                    perr("missing ]\n");
+                    return Variant(0LL);
+                }
+                advance();
+                if (!g_exec) return parsePostfix(Variant(0LL));
+                Variant base(0LL);
+                bool okBase = (slot != nullptr);
+                if (okBase)
+                {
+                    Variant *t = slot;
+                    for (size_t k = 0; k < path.size(); k++)
+                    {
+                        Variant *nx = elemRef(t, path[k], false);
+                        if (!nx) { okBase = false; break; }
+                        t = nx;
+                    }
+                    if (okBase) base = *t;
+                }
+                if (okBase)
+                {
+                    Variant opOut;
+                    if (trySubscriptCall("[]", base, args, opOut)) return parsePostfix(slotValue(opOut));
+                }
+                perr("multi-arg subscript needs operator[]\n");
+                return Variant(0LL);
+            }
+
+            if (current.type == TOK_COLON)
+            {
+                advance();
+                bool hasEn = false;
+                Variant enV(0LL);
+                if (current.type != TOK_RBRACK)
+                {
+                    enV = parseExpr();
+                    hasEn = true;
+                }
+                if (current.type != TOK_RBRACK)
+                {
+                    perr("missing ] after slice\n");
+                    return Variant(0LL);
+                }
+                advance();
+
+                Variant container(0LL);
+                bool bad = false;
+                if (slot)
+                {
+                    Variant *t = slot;
+                    for (size_t k = 0; k < path.size(); k++)
+                    {
+                        Variant *nx = elemRef(t, path[k], false);
+                        if (!nx) { bad = true; break; }
+                        t = nx;
+                    }
+                    if (!bad) container = *t;
+                }
+                std::string err;
+                Variant sv = sliceValue(container, stV, hasSt, enV, hasEn, err);
+                if (!err.empty())
+                {
+                    if (g_exec)
+                    {
+                        perr("%s: %s\n", name.c_str(), err.c_str());
+                        return Variant(0LL);
+                    }
+                    // 录制阶段（变量还不存在）：照样把后面的 .method() / [i] 吃干净
+                    return parsePostfix(Variant(0LL));
+                }
+                return parsePostfix(sv);   // 切出来的值还能接着 .method()
+            }
+
+            if (current.type != TOK_RBRACK)
+            {
+                perr("missing ]\n");
+                return Variant(0LL);
+            }
+            advance();
+            // 类/字典定义了 operator[](基, 下标)：这一级由它接手，剩下的后缀交给 parsePostfix
+            if (g_exec && slot)
+            {
+                Variant base;
+                bool okBase = true;
+                Variant *t = slot;
+                for (size_t k = 0; k < path.size(); k++)
+                {
+                    Variant *nx = elemRef(t, path[k], false);
+                    if (!nx) { okBase = false; break; }
+                    t = nx;
+                }
+                if (okBase)
+                {
+                    base = *t;
+                    std::vector<Variant> oa{stV};
+                    Variant opOut;
+                    if (trySubscriptCall("[]", base, oa, opOut)) return parsePostfix(slotValue(opOut));
+                }
+            }
+            path.push_back(stV);
+        }
+
+        bool isInc = (current.type == TOK_PLUSPLUS || current.type == TOK_MINUSMINUS);
+        bool plus = (current.type == TOK_PLUSPLUS);
+        if (isInc)
+        {
+            if (entry && entry->isConst && g_exec) { perr("%s is const\n", name.c_str()); return Variant(0LL); }
+            advance();
+        }
+
+        // 定位左值：前面几级必须是数组，最后一级可以是数组元素，也可以是字符串里的字符
+        if (!slot)
+        {
+            // 类名.静态字段：A.count
+            if (findStruct(name) && current.type == TOK_DOT)
+            {
+                Lexer::Snap s3 = lex.snapshot();
+                Token tk3 = current;
+                markRecord();
+                advance();
+                bool got = false;
+                Variant sv(0LL);
+                if (current.type == TOK_IDENT)
+                {
+                    std::string key = name + "." + current.strVal;
+                    auto it = g_statics.find(key);
+                    if (it != g_statics.end())
+                    {
+                        advance();
+                        sv = it->second;
+                        got = true;
+                    }
+                }
+                if (got) return parsePostfix(sv);
+                lex.restore(s3);
+                current = tk3;
+                rollbackRecord();
+            }
+
+            // 不是变量，但可能是函数名：当值传给 .map / .filter 这种要回调的地方
+            if (isFuncName(name))
+                return parsePostfix(Variant::makeFunc(name));
+            if (!g_aliases.empty())
+            {
+                std::string al = resolveAliasName(name);
+                if (al != name && isFuncName(al)) return parsePostfix(Variant::makeFunc(al));
+            }
+
+            // 录制期常见：方法体里构造 Point(...)，而类还没注册进 structs
+            if (!g_exec && current.type == TOK_LPAREN)
+            {
+                advance();
+                if (current.type != TOK_RPAREN)
+                {
+                    parseExpr();
+                    while (current.type == TOK_COMMA)
+                    {
+                        advance();
+                        parseExpr();
+                    }
+                }
+                if (current.type == TOK_RPAREN) advance();
+                return parsePostfix(Variant::makeNull());
+            }
+
+            // 变量还没定义（录制方法体时的 this.xxx 就是这种情况）：
+            // .方法(...) 要把语法吃干净，.字段 就当读到 null
+            if (current.type == TOK_DOT)
+            {
+                Lexer::Snap snap2 = lex.snapshot();
+                Token save2 = current;
+                markRecord();
+                advance();
+                bool isCall = false;
+                if (current.type == TOK_IDENT)
+                {
+                    advance();
+                    isCall = (current.type == TOK_LPAREN);
+                }
+                lex.restore(snap2);
+                current = save2;
+                rollbackRecord();
+
+                if (!isCall) return parsePostfix(Variant::makeNull());
+
+                Variant dummy(0LL);
+                advance();
+                if (current.type != TOK_IDENT)
+                {
+                    perr("need a method name after '.'\n");
+                    return Variant(0LL);
+                }
+                bool savedExec = g_exec;
+                g_exec = false;
+                Variant r = parseMethodCall(&dummy);
+                g_exec = savedExec;
+                return r;
+            }
+
+            if (g_exec) perr("undefined var %s\n", name.c_str());
+            return Variant(0LL);
+        }
+
+        // 逐级钻进去：数组按整数下标、字典按字符串键，最后一级留给取值/方法/自增
+        for (int k = 0; k + 1 < (int)path.size(); k++)
+        {
+            Variant *nx = elemRef(slot, path[k], false);
+            if (!nx)
+            {
+                if (g_exec) perr("%s: no element for index %s\n", name.c_str(), toStr(path[k]).c_str());
+                return Variant(0LL);
+            }
+            slot = nx;
+        }
+
+        // 方法调用 or 字段读：a.push(x) / p.x / d.k
+        if (current.type == TOK_DOT || current.type == TOK_SAFEDOT)
+        {
+            bool safe = (current.type == TOK_SAFEDOT);
+            Variant *target = slot;
+            if (!path.empty())
+            {
+                target = elemRef(slot, path.back(), false);
+                if (!target)
+                {
+                    if (g_exec) perr("%s: no element for index %s\n", name.c_str(), toStr(path.back()).c_str());
+                    return Variant(0LL);
+                }
+            }
+            if (safe && target && target->tag == Variant::TAG_NULL)
+            {
+                // o?.x / o?.m(...)：左边是 null 就整段跳过，实参不求值
+                advance();
+                if (current.type == TOK_IDENT) advance();
+                else { perr("need a field or method name after '?.'\n"); return Variant(0LL); }
+                if (current.type == TOK_LPAREN)
+                {
+                    bool savedE = g_exec;
+                    g_exec = false;
+                    advance();
+                    if (current.type != TOK_RPAREN)
+                    {
+                        parseExpr();
+                        while (current.type == TOK_COMMA) { advance(); parseExpr(); }
+                    }
+                    if (current.type == TOK_RPAREN) advance();
+                    else perr("missing ) in ?. call\n");
+                    g_exec = savedE;
+                }
+                return parsePostfix(Variant::makeNull());
+            }
+            advance();   // 吃掉 '.'
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a method name after '.'\n");
+                return Variant(0LL);
+            }
+            // 后面是 '(' 就是方法调用，否则当字段读（结构体字段 / 字典键）
+            Lexer::Snap snap = lex.snapshot();
+            Token saveTok = current;
+            markRecord();
+            std::string fname = current.strVal;
+            advance();
+            if (current.type == TOK_LPAREN)
+            {
+                lex.restore(snap);
+                current = saveTok;
+                rollbackRecord();
+                return parseMethodCall(target, target);   // parseMethodCall 自己会吃掉名字和 '('
+            }
+            if (target && target->tag == Variant::TAG_OBJ && g_exec &&
+                std::get<ObjT>(target->data).fields.find(fname) == std::get<ObjT>(target->data).fields.end())
+            {
+                // func get y()：o.y 就是调用 getter
+                std::string cls0 = std::get<ObjT>(target->data).type;
+                std::string own0;
+                std::vector<Variant> noArgs0;
+                const MethodDef *pm0 = findMethodOverload(cls0, fname, noArgs0, &own0);
+                if (pm0 && pm0->isGetter)
+                {
+                    std::vector<Variant> noArgs;
+                    bool okm = false;
+                    Variant r = callMethodOn(cls0, fname, target, noArgs, okm);
+                    if (!okm && g_exec) perr("%s has no getter %s\n", cls0.c_str(), fname.c_str());
+                    g_methodCall = true;
+                    return parsePostfix(r);
+                }
+                // o.add（后面没有括号，且不是字段）：把方法绑上 this，当值用
+                std::string cls = std::get<ObjT>(target->data).type;
+                std::string owner;
+                if (findMethodByName(cls, fname, &owner))
+                {
+                    // 记住根变量名 + 路径，调用时取回真身，字段改动才能写回
+                    std::string key = makeBoundKey(cls, fname, *target, name, path);
+                    return parsePostfix(Variant::makeFunc(key));
+                }
+            }
+            Variant *fv = elemRef(target, Variant(fname), false);
+            if (!fv && g_exec && target && target->tag == Variant::TAG_OBJ &&
+                !classHasField(std::get<ObjT>(target->data).type, fname))
+            {
+                // 类里没声明过、对象上也没有：打错字段名直接报错（不再是静默 null）
+                perr("%s.%s is not a field\n", std::get<ObjT>(target->data).type.c_str(), fname.c_str());
+            }
+            Variant res = fv ? *fv : Variant::makeNull();
+            return parsePostfix(res, fv);   // 带上字段槽，a.b.push(x) 才改得到原字段
+        }
+
+        Variant old(0LL);
+        bool isStrIdx = false;
+        long long strIdx = 0;
+        if (path.empty())
+        {
+            old = *slot;
+        }
+        else if (slot->tag == Variant::TAG_STR)
+        {
+            std::string &s = std::get<std::string>(slot->data);
+            strIdx = normIdx(toInt(path.back()), (long long)utf8Len(s));
+            if (strIdx < 0 || strIdx >= (long long)utf8Len(s))
+            {
+                if (g_exec) perr("index %lld out of range (size %d)\n", toInt(path.back()), utf8Len(s));
+                return Variant(0LL);
+            }
+            old = utf8AtVariant(s, strIdx);
+            isStrIdx = true;
+        }
+        else
+        {
+            // func [] / operator[] 命中就交给它（obj[0] 这种自定义下标）
+            if (g_exec)
+            {
+                std::vector<Variant> oa{path.back()};
+                Variant opOut;
+                if (trySubscriptCall("[]", *slot, oa, opOut)) return parsePostfix(slotValue(opOut));
+            }
+            Variant *nx = elemRef(slot, path.back(), false);
+            if (nx) old = *nx;
+            else if (slot->tag == Variant::TAG_DICT || slot->tag == Variant::TAG_OBJ)
+                old = Variant::makeNull();   // 字典缺键 / 结构体缺字段给 null
+            else
+            {
+                if (g_exec) perr("%s: no element for index %s\n", name.c_str(), toStr(path.back()).c_str());
+                return Variant(0LL);
+            }
+        }
+
+        if (isInc && g_exec)
+        {
+            Variant nv = plus ? opAdd(old, Variant(1LL)) : opSub(old, Variant(1LL));
+            if (path.empty()) *slot = (slot->tag == Variant::TAG_CHR) ? makeChr(nv) : nv;
+            else if (isStrIdx) utf8Set(std::get<std::string>(slot->data), strIdx, toCharString(nv));
+            else
+            {
+                // v[i]++：写版本 → 返回 ptr 的槽 → 内建槽
+                std::vector<Variant> sa{path.back(), nv};
+                Variant sink;
+                bool wrote = trySubscriptCall("[]", *slot, sa, sink);
+                if (!wrote)
+                {
+                    std::vector<Variant> ra{path.back()};
+                    Variant pv2;
+                    if (trySubscriptCall("[]", *slot, ra, pv2) && pv2.tag == Variant::TAG_PTR)
+                        wrote = ptrWrite(pv2, nv, true);
+                }
+                if (!wrote && slot->tag == Variant::TAG_OBJ)
+                {
+                    std::string ocls = std::get<ObjT>(slot->data).type;
+                    std::string own0;
+                    std::vector<Variant> probeR{path.back()};
+                    if (findMethodOverload(ocls, "[]", probeR, &own0))
+                    {
+                        perr("%s: operator[] has no write form, add func [](idx, value)\n", ocls.c_str());
+                        return Variant(0LL);
+                    }
+                }
+                if (!wrote)
+                {
+                    Variant *nx = elemRef(slot, path.back(), true);
+                    if (nx) *nx = nv;
+                }
+            }
+        }
+        // 函数值直接调用：g(1) 里的 g
+        if (old.tag == Variant::TAG_FUNC && current.type == TOK_LPAREN)
+        {
+            bool ok2 = false;
+            Variant r = invokeFuncValue(old, ok2);
+            if (ok2) return parsePostfix(r);
+        }
+        return parsePostfix(old);   // 先用再加：表达式取的是加/减之前的值
+    }
+
+    Variant v = parseAtom();
+    return parsePostfix(v);
+}
+
+// 值后面接 [i] / .method(...)，可以连着写
+Variant Parser::parsePostfix(Variant v, Variant *root)
+{
+    while (true)
+    {
+        // 函数值后面跟 '('：当成调用（g(1)，g 是 lambda 或函数名）
+        if (current.type == TOK_LPAREN && v.tag == Variant::TAG_FUNC)
+        {
+            bool ok2 = false;
+            Variant r = invokeFuncValue(v, ok2);
+            if (ok2) { v = r; continue; }
+        }
+        // func () / operator()：对象当函数用 a(1)
+        bool hasCallOp = g_exec && (v.tag == Variant::TAG_OBJ || hasUserOp("()"));
+        if (current.type == TOK_LPAREN && v.tag != Variant::TAG_FUNC && hasCallOp)
+        {
+            advance();
+            std::vector<Variant> oa;
+            if (current.type != TOK_RPAREN)
+            {
+                oa.push_back(parseExpr());
+                while (current.type == TOK_COMMA) { advance(); oa.push_back(parseExpr()); }
+            }
+            if (current.type != TOK_RPAREN)
+            {
+                perr("missing ) in call\n");
+                return Variant(0LL);
+            }
+            advance();
+            Variant opOut;
+            if (trySubscriptCall("()", v, oa, opOut)) { v = opOut; continue; }
+            perr("no operator() matches this call\n");
+            return Variant(0LL);
+        }
+        if (current.type == TOK_LBRACK)
+        {
+            advance();
+            bool hasSt = true;
+            std::vector<Variant> multi;   // v[a, b]：多参下标，只有 operator[] 接得住
+            Variant idxV(0LL);
+            if (current.type == TOK_COLON) hasSt = false;
+            else
+            {
+                idxV = parseExpr();
+                while (current.type == TOK_COMMA)
+                {
+                    advance();
+                    multi.push_back(idxV);
+                    idxV = parseExpr();
+                }
+            }
+            if (!multi.empty())
+            {
+                multi.push_back(idxV);
+                if (current.type != TOK_RBRACK)
+                {
+                    perr("missing ]\n");
+                    return Variant(0LL);
+                }
+                advance();
+                if (!g_exec) { v = Variant(0LL); continue; }
+                Variant opOut;
+                if (trySubscriptCall("[]", v, multi, opOut)) { v = slotValue(opOut); continue; }
+                perr("multi-arg subscript needs operator[]\n");
+                return Variant(0LL);
+            }
+
+            // 切片（值形式）：f()[1:3] / "abc"[1:]
+            if (current.type == TOK_COLON)
+            {
+                advance();
+                bool hasEn = false;
+                Variant enV(0LL);
+                if (current.type != TOK_RBRACK) { enV = parseExpr(); hasEn = true; }
+                if (current.type != TOK_RBRACK)
+                {
+                    perr("missing ] after slice\n");
+                    return Variant(0LL);
+                }
+                advance();
+                std::string err;
+                Variant sv = sliceValue(v, idxV, hasSt, enV, hasEn, err);
+                if (!err.empty())
+                {
+                    if (g_exec)
+                    {
+                        perr("%s\n", err.c_str());
+                        return Variant(0LL);
+                    }
+                    v = Variant(0LL);   // 录制阶段：值不合法也继续把后面的后缀吃掉
+                    continue;
+                }
+                v = sv;
+                continue;
+            }
+
+            if (current.type != TOK_RBRACK)
+            {
+                perr("missing ]\n");
+                return Variant(0LL);
+            }
+            advance();
+
+            // func [] / operator[](_ a, idx) 命中就先走重载（obj[0] 这种自定义下标）
+            if (g_exec)
+            {
+                std::vector<Variant> oa{idxV};
+                Variant opOut;
+                if (trySubscriptCall("[]", v, oa, opOut))
+                {
+                    v = slotValue(opOut);   // 返回 ptr 就是可写槽，读位置自动解引用
+                    continue;
+                }
+            }
+
+            if (v.tag == Variant::TAG_ARRAY || v.tag == Variant::TAG_DICT || v.tag == Variant::TAG_OBJ)
+            {
+                Variant *nx = elemRef(&v, idxV, false);
+                Variant elem;
+                if (nx) elem = *nx;
+                else if (v.tag == Variant::TAG_DICT || v.tag == Variant::TAG_OBJ) elem = Variant::makeNull();   // 缺键给 null
+                else
+                {
+                    if (g_exec) perr("index %lld out of range (size %d)\n", toInt(idxV), (int)arrOf(v).size());
+                    return Variant(0LL);
+                }
+                v = elem;   // 先拷出来，再覆盖 v（避免引用失效）
+            }
+            else if (v.tag == Variant::TAG_STR)
+            {
+                const std::string &s = std::get<std::string>(v.data);
+                long long i = normIdx(toInt(idxV), (long long)utf8Len(s));
+                if (i < 0 || i >= (long long)utf8Len(s))
+                {
+                    if (g_exec) perr("index %lld out of range (size %d)\n", toInt(idxV), utf8Len(s));
+                    return Variant(0LL);
+                }
+                v = utf8AtVariant(s, i);
+            }
+            else
+            {
+                if (!g_exec) { v = Variant(0LL); continue; }   // 预扫阶段只想把 token 吃掉
+                perr("value is not an array, dict or string\n");
+                return Variant(0LL);
+            }
+            continue;
+        }
+
+        if (current.type == TOK_DOT || current.type == TOK_SAFEDOT)
+        {
+            bool safe = (current.type == TOK_SAFEDOT);
+            advance();
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a method name after '.'\n");
+                return Variant(0LL);
+            }
+            if (safe && v.tag == Variant::TAG_NULL)
+            {
+                // o?.x / o?.m(...)：左边是 null 就整段跳过，实参不求值，结果还是 null
+                advance();
+                if (current.type == TOK_LPAREN)
+                {
+                    bool savedE = g_exec;
+                    g_exec = false;      // 只把括号吃干净
+                    advance();
+                    if (current.type != TOK_RPAREN)
+                    {
+                        parseExpr();
+                        while (current.type == TOK_COMMA) { advance(); parseExpr(); }
+                    }
+                    if (current.type == TOK_RPAREN) advance();
+                    else perr("missing ) in ?. call\n");
+                    g_exec = savedE;
+                }
+                v = Variant::makeNull();
+                continue;
+            }
+            // 后面是 '(' 就是方法调用，否则当字段读（结构体字段 / 字典键）
+            Lexer::Snap snap = lex.snapshot();
+            Token saveTok = current;
+            markRecord();
+            std::string fname = current.strVal;
+            advance();
+            if (current.type == TOK_LPAREN)
+            {
+                lex.restore(snap);
+                current = saveTok;
+                rollbackRecord();
+                Variant res = parseMethodCall(&v, root);
+                v = res;
+                continue;
+            }
+            if (v.tag == Variant::TAG_OBJ && g_exec &&
+                std::get<ObjT>(v.data).fields.find(fname) == std::get<ObjT>(v.data).fields.end())
+            {
+                // func get y()：值形式也走 getter
+                std::string cls0 = std::get<ObjT>(v.data).type;
+                std::string own0;
+                std::vector<Variant> noArgs0;
+                const MethodDef *pm0 = findMethodOverload(cls0, fname, noArgs0, &own0);
+                if (pm0 && pm0->isGetter)
+                {
+                    Variant selfCopy = v;
+                    std::vector<Variant> noArgs;
+                    bool okm = false;
+                    Variant r = callMethodOn(cls0, fname, &selfCopy, noArgs, okm);
+                    g_methodCall = true;
+                    v = r;
+                    continue;
+                }
+                // o.add（后面没有括号，字段里也没有 add）：把方法绑上 this，让它能当值传/存
+                std::string cls = std::get<ObjT>(v.data).type;
+                std::string owner;
+                if (findMethodByName(cls, fname, &owner))
+                {
+                    // root 是值的真实住处（字段槽/元素槽），有它绑上去就能回写
+                    std::string key = makeBoundKey(cls, fname, v, std::string(), std::vector<Variant>(),
+                                                   (root && root->tag == Variant::TAG_OBJ) ? root : nullptr);
+                    v = Variant::makeFunc(key);
+                    continue;
+                }
+            }
+            Variant *fv = elemRef(&v, Variant(fname), false);
+            if (!fv && g_exec && v.tag == Variant::TAG_OBJ &&
+                !classHasField(std::get<ObjT>(v.data).type, fname))
+            {
+                // 类里没声明过这个字段、对象上也没有：打错名字直接报错，不再静默给 null
+                perr("%s.%s is not a field\n", std::get<ObjT>(v.data).type.c_str(), fname.c_str());
+            }
+            v = fv ? *fv : Variant::makeNull();
+            continue;
+        }
+        break;
+    }
+    return v;
+}
+
+// 当前实参若恰好是单个变量名（后面紧跟 , 或 )），返回它的槽；否则 nullptr。
+Variant *Parser::peekArgSlot()
+{
+    if (current.type != TOK_IDENT) return nullptr;
+    Lexer::Snap s = lex.snapshot();
+    Token tk = current;
+    markRecord();
+    std::string vn = current.strVal;
+    advance();
+    bool simple = (current.type == TOK_COMMA || current.type == TOK_RPAREN);
+    lex.restore(s);
+    current = tk;
+    rollbackRecord();
+    return simple ? findVarRef(vn) : nullptr;
+}
+
+// 已经吃掉 '.'，current 是方法名
+Variant Parser::parseMethodCall(Variant *slot, Variant *root)
+{
+    std::string m = current.strVal;
+    advance();
+    if (current.type != TOK_LPAREN)
+    {
+        perr("need ( after .%s\n", m.c_str());
+        return Variant(0LL);
+    }
+    advance();
+
+    std::vector<Variant> args;
+    std::vector<Variant *> argSlots;   // 实参是单个变量时的槽（引用参数要写回）
+    if (current.type != TOK_RPAREN)
+    {
+        argSlots.push_back(peekArgSlot());
+        args.push_back(parseExpr());
+        while (current.type == TOK_COMMA)
+        {
+            advance();
+            argSlots.push_back(peekArgSlot());
+            args.push_back(parseExpr());
+        }
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else if (g_exec) perr("missing ) in .%s(...)\n", m.c_str());
+
+    if (!g_exec)
+    {
+        // 死分支/预扫：仍要把后面的 .xxx(...) / [i] 吃掉，否则链式会被截断
+        g_methodCall = true;
+        return parsePostfix(Variant::makeNull());
+    }
+
+    bool ok = false;
+    Variant res;
+    if (slot && slot->tag == Variant::TAG_DICT)
+    {
+        // 命名空间模块：ns.f(...) 里存的是函数名
+        DictT &d = dictOf(*slot);
+        auto it = d.find(m);
+        if (it != d.end() && it->second.tag == Variant::TAG_FUNC)
+        {
+            bool found = false;
+            res = callFuncByName(std::get<std::string>(it->second.data), args, found);
+            if (!found)
+                perr("no such func %s\n", m.c_str());
+            g_methodCall = false;
+            return parsePostfix(res);
+        }
+        res = applyDictMethod(m, slot, args, ok);
+    }
+    else if (slot && slot->tag == Variant::TAG_OBJ)
+    {
+        // 结构体里字段如果是函数（后面留扩展用），也按调用处理
+        DictT &f = std::get<ObjT>(slot->data).fields;
+        auto it = f.find(m);
+        if (it != f.end() && it->second.tag == Variant::TAG_FUNC)
+        {
+            bool found = false;
+            res = callFuncByName(std::get<std::string>(it->second.data), args, found);
+            g_methodCall = false;
+            return parsePostfix(res);
+        }
+        // class 上定义的方法（含父类链）
+        std::string cls = std::get<ObjT>(slot->data).type;
+        bool found = false;
+        Variant r = callMethodOn(cls, m, slot, args, found, &argSlots);
+        if (!found)
+        {
+            perr("%s has no method %s\n", cls.c_str(), m.c_str());
+            return Variant(0LL);
+        }
+        if (root && root != slot) *root = *slot;   // a.m().n()：改过的对象同步回根变量
+        g_methodCall = true;         // 语句级 a.m() 不回显返回值
+        return parsePostfix(r, root);      // 返回值还能接着 .xxx / [i]
+    }
+    else if (slot && slot->tag == Variant::TAG_GEN)
+    {
+        // 生成器：next() 取下一个值（结束给 null），done() 问是否跑完
+        std::shared_ptr<GenState> gs = std::get<std::shared_ptr<GenState>>(slot->data);
+        ok = true;
+        if (!args.empty()) perr(".%s takes no arguments\n", m.c_str());
+        else if (m == "next")
+        {
+            bool hv = genNext(gs);
+            res = hv ? gs->value : Variant::makeNull();
+        }
+        else if (m == "done") res = Variant::makeBool(gs->done);
+        else if (m == "reset") { perr("a generator cannot be restarted, call the func again\n"); res = Variant::makeNull(); }
+        else { perr("gen has no method %s (only next() and done())\n", m.c_str()); res = Variant(0LL); }
+    }
+    else if (slot && (slot->tag == Variant::TAG_STR || slot->tag == Variant::TAG_CHR))
+        res = applyStrMethod(m, slot, args, ok);
+    else
+        res = applyArrayMethod(m, slot, args, ok);
+    if (root && root != slot) *root = *slot;   // 改过的容器同步回根槽（a.b.push(x) 才改得到字段）
+    g_methodCall = true;
+    return parsePostfix(res);           // 结果还能继续 .xxx / [i]
+}
+
+// ** 幂运算：比 * / 高一级，右结合（2 ** 3 ** 2 = 2 ** 9）
+Variant Parser::parsePower()
+{
+    Variant base = parsePrimary();
+    if (current.type == TOK_POW)
+    {
+        advance();
+        Variant exp = parsePower();
+        return opPow(base, exp);
+    }
+    return base;
+}
+
+Variant Parser::parseMul()
+{
+    Variant val = parsePower();
+    while (current.type == TOK_STAR || current.type == TOK_SLASH || current.type == TOK_PERCENT)
+    {
+        TokenType op = current.type;
+        advance();
+        Variant rhs = parsePower();
+
+        if (op == TOK_STAR)         val = opMul(val, rhs);
+        else if (op == TOK_PERCENT)  val = opMod(val, rhs);
+        else                        val = opDiv(val, rhs);
+    }
+    return val;
+}
+
+Variant Parser::parseAdd()
+{
+    Variant val = parseMul();
+    while (current.type == TOK_PLUS || current.type == TOK_MINUS)
+    {
+        TokenType op = current.type;
+        advance();
+        Variant rhs = parseMul();
+        val = (op == TOK_PLUS) ? opAdd(val, rhs) : opSub(val, rhs);
+    }
+    return val;
+}
+
+Variant Parser::parseShift()
+{
+    Variant val = parseAdd();
+    while (current.type == TOK_SHL || current.type == TOK_SHR)
+    {
+        TokenType op = current.type;
+        advance();
+        Variant rhs = parseAdd();
+        {
+            Variant ov(0LL);
+            if (tryOpOverload(val, rhs, (op == TOK_SHL) ? "<<" : ">>", ov)) { val = ov; continue; }
+        }
+        long long a = toInt(val);
+        long long n = toInt(rhs);
+        if (n < 0 || n > 63)
+        {
+            if (g_exec) perr("shift count %lld out of range\n", n);
+            n = (n < 0) ? 0 : 63;
+        }
+        val = Variant((op == TOK_SHL) ? (a << n) : (a >> n));
+    }
+    return val;
+}
+
+Variant Parser::parseCompare()
+{
+    Variant val = parseShift();
+    auto containsIn = [](const Variant &hay, const Variant &needle) -> bool {
+        if (hay.tag == Variant::TAG_ARRAY)
+        {
+            for (auto &x : arrOf(hay))
+                if (eqVariant(x, needle)) return true;
+            return false;
+        }
+        if (hay.tag == Variant::TAG_DICT)
+        {
+            const DictT &dd = dictOf(hay);
+            if (needle.tag == Variant::TAG_CHR)
+                return dd.count(toCharString(needle)) > 0;
+            return dd.count(toStr(needle)) > 0;
+        }
+        if (hay.tag == Variant::TAG_STR)
+        {
+            const std::string &hs = std::get<std::string>(hay.data);
+            if (needle.tag == Variant::TAG_CHR)
+                return hs.find(toCharString(needle)) != std::string::npos;
+            return hs.find(toStr(needle)) != std::string::npos;
+        }
+        return false;
+    };
+    bool chained = false;      // 已经比较过一次：后面再来比较符就走链式（1<x<5）
+    bool allTrue = true;
+    Variant prevRhs = val;
+    while (current.type == TOK_GT || current.type == TOK_LT ||
+           current.type == TOK_GE || current.type == TOK_LE ||
+           current.type == TOK_EQEQ || current.type == TOK_NEQ ||
+           current.type == TOK_MATCH || current.type == TOK_NMATCH ||
+           current.type == TOK_IS || current.type == TOK_IN)
+    {
+        // s =~ 模式 / s !~ 模式：等价于 reMatch(s, 模式)
+        if (current.type == TOK_MATCH || current.type == TOK_NMATCH)
+        {
+            bool neg = (current.type == TOK_NMATCH);
+            advance();
+            Variant rhsM = parseShift();
+            Variant lhsM = chained ? prevRhs : val;
+            std::vector<Variant> ra;
+            ra.push_back(lhsM);
+            ra.push_back(rhsM);
+            bool hit = toInt(callBuiltin("reMatch", ra)) != 0;
+            if (neg) hit = !hit;
+            allTrue = allTrue && hit;
+            prevRhs = lhsM;
+            chained = true;
+            val = Variant::makeBool(allTrue);
+            continue;
+        }
+        // x in arr / k in dict / sub in str
+        if (current.type == TOK_IN)
+        {
+            advance();
+            Variant rhs = parseShift();
+            Variant lhs = chained ? prevRhs : val;
+            bool hit = containsIn(rhs, lhs);
+            allTrue = allTrue && hit;
+            prevRhs = lhs;
+            chained = true;
+            val = Variant::makeBool(allTrue);
+            continue;
+        }
+
+        // o is B：右边是类名，判断运行时类型（子类算）
+        if (current.type == TOK_IS)
+        {
+            advance();
+            std::string target = scanClassPath();       // 支持 geo.Vec / a.b.C
+            if (target.empty())
+            {
+                if (current.type != TOK_IDENT)
+                {
+                    if (g_exec) perr("need a class name after 'is'\n");
+                    val = Variant(0LL);
+                    continue;
+                }
+                target = current.strVal;               // 不认识的类名：照样收下，isA 会返回 false
+                advance();
+            }
+            Variant lhs = chained ? prevRhs : val;
+            bool hit = (lhs.tag == Variant::TAG_OBJ) && isA(std::get<ObjT>(lhs.data).type, target);
+            allTrue = allTrue && hit;
+            prevRhs = lhs;
+            chained = true;
+            val = Variant::makeBool(allTrue);
+            continue;
+        }
+        TokenType op = current.type;
+        advance();
+        Variant rhs = parseShift();
+        if (chained) val = prevRhs;      // 链式：拿上一段右操作数当左操作数
+        prevRhs = rhs;
+
+        bool res = false;
+        // 用户 operator 定义优先：定义了就用它，没定义照旧走内置比较
+        bool opHandled = false;
+        if (g_exec)
+        {
+            std::string opName;
+            switch (op)
+            {
+                case TOK_EQEQ: opName = "=="; break;
+                case TOK_NEQ:  opName = "!="; break;
+                case TOK_LT:   opName = "<";  break;
+                case TOK_GT:   opName = ">";  break;
+                case TOK_LE:   opName = "<="; break;
+                case TOK_GE:   opName = ">="; break;
+                default: break;
+            }
+            if (!opName.empty())
+            {
+                std::vector<Variant> oa{val, rhs};
+                Variant ov;
+                if (tryUserOp(opName, oa, ov)) { res = (toInt(ov) != 0); opHandled = true; }
+            }
+        }
+        if (opHandled)
+        {
+        }
+        else
+        // 指针：只支持 == / !=，比「指向谁」；和 null 比就是比空不空
+        if (val.tag == Variant::TAG_PTR || rhs.tag == Variant::TAG_PTR)
+        {
+            if (op == TOK_EQEQ) res = eqVariant(val, rhs);
+            else if (op == TOK_NEQ) res = !eqVariant(val, rhs);
+            else
+            {
+                if (g_exec) perr("pointer only supports == / !=\n");
+                res = false;
+            }
+        }
+        else if (val.tag == Variant::TAG_NULL || rhs.tag == Variant::TAG_NULL)
+        {
+            // null 只和 null 相等；比大小属于没定义，直接报错
+            bool an = (val.tag == Variant::TAG_NULL);
+            bool bn = (rhs.tag == Variant::TAG_NULL);
+            if (op == TOK_EQEQ) res = (an && bn);
+            else if (op == TOK_NEQ) res = !(an && bn);
+            else
+            {
+                if (g_exec) perr("null only supports == / !=\n");
+                res = false;
+            }
+        }
+        else if (val.tag == Variant::TAG_OBJ || rhs.tag == Variant::TAG_OBJ)
+        {
+            // 结构体 / 类：== / != 按类型名和字段内容比；< > <= >= 走运算符重载
+            if (op == TOK_EQEQ) res = eqVariant(val, rhs);
+            else if (op == TOK_NEQ) res = !eqVariant(val, rhs);
+            else
+            {
+                std::string opName = (op == TOK_GT) ? ">" : (op == TOK_LT) ? "<" :
+                                     (op == TOK_GE) ? ">=" : (op == TOK_LE) ? "<=" : "";
+                Variant ov(0LL);
+                if (!opName.empty() && tryOpOverload(val, rhs, opName.c_str(), ov))
+                    res = (toInt(ov) != 0);
+                else
+                {
+                    if (g_exec) perr("objects only support == / != / < / > / <= / >=\n");
+                    res = false;
+                }
+            }
+        }
+        else if ((val.tag == Variant::TAG_STR || val.tag == Variant::TAG_CHR) &&
+                 (rhs.tag == Variant::TAG_STR || rhs.tag == Variant::TAG_CHR) &&
+                 (val.tag == Variant::TAG_STR || rhs.tag == Variant::TAG_STR))
+        {
+            // 一边是 str 就当文本比：chr 与 str 直接比（s[0] == "a"）也走得通
+            std::string a = val.tag == Variant::TAG_STR ? std::get<std::string>(val.data) : toCharString(val);
+            std::string b = rhs.tag == Variant::TAG_STR ? std::get<std::string>(rhs.data) : toCharString(rhs);
+            switch (op)
+            {
+                case TOK_GT:   res = a > b; break;
+                case TOK_LT:   res = a < b; break;
+                case TOK_GE:   res = a >= b; break;
+                case TOK_LE:   res = a <= b; break;
+                case TOK_EQEQ: res = (a == b); break;
+                case TOK_NEQ:  res = (a != b); break;
+                default: break;
+            }
+        }
+        else if (anyFloat(val, rhs))
+        {
+            double a = toDouble(val);
+            double b = toDouble(rhs);
+            // 浮点比较带相对容差：0.1+0.2 == 0.3 算相等
+            double eps = 1e-9 * std::max(1.0, std::max(std::fabs(a), std::fabs(b)));
+            switch (op)
+            {
+                case TOK_GT:   res = a > b; break;
+                case TOK_LT:   res = a < b; break;
+                case TOK_GE:   res = a >= b || std::fabs(a - b) <= eps; break;
+                case TOK_LE:   res = a <= b || std::fabs(a - b) <= eps; break;
+                case TOK_EQEQ: res = std::fabs(a - b) <= eps; break;
+                case TOK_NEQ:  res = std::fabs(a - b) > eps; break;
+                default: break;
+            }
+        }
+        else
+        {
+            long long a = toInt(val);
+            long long b = toInt(rhs);
+            switch (op)
+            {
+                case TOK_GT:   res = a > b; break;
+                case TOK_LT:   res = a < b; break;
+                case TOK_GE:   res = a >= b; break;
+                case TOK_LE:   res = a <= b; break;
+                case TOK_EQEQ: res = (a == b); break;
+                case TOK_NEQ:  res = (a != b); break;
+                default: break;
+            }
+        }
+        allTrue = allTrue && res;
+        chained = true;
+        val = Variant::makeBool(allTrue);
+    }
+    if (chained) val = Variant::makeBool(allTrue);
+    return val;
+}
+
+Variant Parser::parseBitAnd()
+{
+    Variant val = parseCompare();
+    while (current.type == TOK_BITAND)
+    {
+        advance();
+        Variant rhs = parseCompare();
+        {
+            Variant ov(0LL);
+            if (tryOpOverload(val, rhs, "&", ov)) { val = ov; continue; }
+        }
+        val = Variant(toInt(val) & toInt(rhs));
+    }
+    return val;
+}
+
+Variant Parser::parseBitXor()
+{
+    Variant val = parseBitAnd();
+    while (current.type == TOK_XOR)
+    {
+        advance();
+        Variant rhs = parseBitAnd();
+        {
+            Variant ov(0LL);
+            if (tryOpOverload(val, rhs, "^", ov)) { val = ov; continue; }
+        }
+        val = Variant(toInt(val) ^ toInt(rhs));
+    }
+    return val;
+}
+
+Variant Parser::parseBitOr()
+{
+    Variant val = parseBitXor();
+    while (current.type == TOK_BITOR)
+    {
+        advance();
+        Variant rhs = parseBitXor();
+        {
+            Variant ov(0LL);
+            if (tryOpOverload(val, rhs, "|", ov)) { val = ov; continue; }
+        }
+        val = Variant(toInt(val) | toInt(rhs));
+    }
+    return val;
+}
+
+Variant Parser::parseLogicAnd()
+{
+    Variant val = parseBitOr();
+    while (current.type == TOK_AND)
+    {
+        advance();
+        bool left = isTruthy(val);
+        bool savedExec = g_exec;
+        if (!left) g_exec = false;   // 短路：右边照样解析吃干净，但不做赋值/打印/自增
+        Variant rhs = parseBitOr();
+        g_exec = savedExec;
+        val = Variant::makeBool(left && isTruthy(rhs));
+    }
+    return val;
+}
+
+Variant Parser::parseLogicOr()
+{
+    Variant val = parseLogicAnd();
+    while (current.type == TOK_OR)
+    {
+        advance();
+        bool left = isTruthy(val);
+        bool savedExec = g_exec;
+        if (left) g_exec = false;    // 短路：右边只解析不执行
+        Variant rhs = parseLogicAnd();
+        g_exec = savedExec;
+        val = Variant::makeBool(left || isTruthy(rhs));
+    }
+    return val;
+}
+
+Variant Parser::parseTernary()
+{
+    Variant cond = parseLogicOr();
+    if (current.type != TOK_QUESTION) return cond;
+
+    advance();
+    bool outer = g_exec;
+    bool takeTrue = isTruthy(cond);
+
+    g_exec = outer && takeTrue;      // 只有选中的那支会执行（副作用/报错都跟着走）
+    Variant a = parseExpr();
+    g_exec = outer;
+
+    if (current.type != TOK_COLON)
+    {
+        perr("need ':' in ?: expression\n");
+        return a;
+    }
+    advance();
+
+    g_exec = outer && !takeTrue;
+    Variant b = parseTernary();      // 右结合：a ? b : c ? d : e 等价于 a ? b : (c ? d : e)
+    g_exec = outer;
+
+    return takeTrue ? a : b;
+}
+
+// a ?? b ?? c：优先级最低，右结合
+Variant Parser::parseCoalesce()
+{
+    Variant val = parseTernary();
+    // 定义了 operator?? 就完全交给用户：两边都求值（不再短路），重载没接住才退回内置语义
+    if (current.type == TOK_NULLCOALESCE && g_exec && hasUserOp("??"))
+    {
+        while (current.type == TOK_NULLCOALESCE)
+        {
+            advance();
+            Variant rhs = parseCoalesce();
+            Variant ov(0LL);
+            if (tryOpOverload(val, rhs, "??", ov)) { val = ov; continue; }
+            bool isnull = (val.tag == Variant::TAG_NULL) ||
+                          (val.tag == Variant::TAG_PTR && std::get<PtrT>(val.data).isNull);
+            if (isnull) val = rhs;
+        }
+        return val;
+    }
+    while (current.type == TOK_NULLCOALESCE)
+    {
+        advance();
+        bool outer = g_exec;
+        bool isNull = (val.tag == Variant::TAG_NULL) ||
+                      (val.tag == Variant::TAG_PTR && std::get<PtrT>(val.data).isNull);
+        // 左边已经非 null，右边只解析不执行（副作用不跟着走）
+        g_exec = outer && isNull;
+        Variant rhs = parseCoalesce();
+        g_exec = outer;
+        if (isNull) val = rhs;
+    }
+    return val;
+}
+
+Variant Parser::parseExpr()
+{
+    Variant v = parseCoalesce();
+    // 用户自定义运算符：优先级最低、左结合（a %% b %% c 按 (a %% b) %% c 算）
+    while (current.type == TOK_USEROP)
+    {
+        std::string sym = current.strVal;
+        advance();
+        Variant r = parseCoalesce();
+        if (!g_exec) continue;
+        std::vector<Variant> args{v, r};
+        Variant out;
+        if (tryUserOp(sym, args, out)) v = out;
+        else
+        {
+            perr("no operator %s matches these operands\n", sym.c_str());
+            v = Variant::makeNullPtr();
+        }
+    }
+    return v;
+}
+
+// 尝试按「赋值」解析：
+//   a = ... / a[0] = ... / a += b / a -= b / a *= b / a /= b / a %= b / a++（只支持后缀）
+// 不是赋值返回 false，调用方回滚词法位置
+// a, b = 1, 2 / a, b = b, a：多重赋值（先算完右边再统一写）
+bool Parser::tryMultiAssign()
+{
+    // 探测：IDENT (, IDENT)+ '='
+    {
+        Lexer::Snap snap = lex.snapshot();
+        Token saveTok = current;
+        markRecord();
+        int cnt = 0;
+        bool ok = false;
+        while (current.type == TOK_IDENT)
+        {
+            cnt++;
+            advance();
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
+        }
+        ok = (cnt >= 2 && current.type == TOK_EQ);
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        if (!ok) return false;
+    }
+
+    std::vector<std::string> names;
+    while (current.type == TOK_IDENT)
+    {
+        names.push_back(current.strVal);
+        advance();
+        if (current.type == TOK_COMMA) { advance(); continue; }
+        break;
+    }
+    advance();   // 吃掉 =
+
+    std::vector<Variant> vals;
+    vals.push_back(parseExpr());
+    while (current.type == TOK_COMMA)
+    {
+        advance();
+        vals.push_back(parseExpr());
+    }
+    if (!g_exec) return true;
+
+    // 右边只有一个数组、左边多个名字 → 按位置解构：x, y = pair()
+    std::vector<Variant> finalVals;
+    if (names.size() > 1 && vals.size() == 1 && vals[0].tag == Variant::TAG_ARRAY)
+    {
+        ArrayT &da = arrOf(vals[0]);
+        if (da.size() < names.size())
+        {
+            perr("multi-assign needs %d values, got %d\n", (int)names.size(), (int)da.size());
+            g_voidCall = true;
+            return true;
+        }
+        for (size_t k = 0; k < names.size(); k++) finalVals.push_back(da[k]);
+    }
+    else
+    {
+        if (vals.size() > names.size())
+        {
+            perr("multi-assign has %d names but %d values\n", (int)names.size(), (int)vals.size());
+            g_voidCall = true;
+            return true;
+        }
+        finalVals = vals;   // 值给少了就只赋前几个，剩下的保持原值（不清零）
+    }
+
+    for (size_t i = 0; i < finalVals.size() && i < names.size(); i++)
+    {
+        Variant v = finalVals[i];
+        Variant *slot = getVar(names[i]);
+        if (!slot) continue;
+        Var *entry = findVarEntry(names[i]);
+        if (entry && entry->isConst)
+        {
+            perr("%s is const\n", names[i].c_str());
+            continue;
+        }
+        *slot = (slot->tag == Variant::TAG_CHR) ? makeChr(v) : v;
+    }
+    g_voidCall = true;
+    return true;
+}
+
+bool Parser::tryAssign()
+{
+    std::string name = current.strVal;
+    advance();
+
+    std::vector<Variant> path;
+    std::vector<std::vector<Variant>> lvl;   // 每一级的参数组：多参下标 m["a", 0] 就是 2 个
+    while (current.type == TOK_LBRACK || current.type == TOK_DOT)
+    {
+        if (current.type == TOK_DOT)
+        {
+            // p.x = 5：字段/键当成一级下标
+            advance();
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a field name after '.'\n");
+                return true;
+            }
+            path.push_back(Variant(current.strVal));
+            lvl.push_back({Variant(current.strVal)});
+            advance();
+            continue;
+        }
+        advance();
+        if (current.type == TOK_COLON)
+        {
+            perr("cannot assign to a slice\n");
+            return true;
+        }
+        Variant idxV = parseExpr();
+        std::vector<Variant> grp{idxV};
+        while (current.type == TOK_COMMA)
+        {
+            advance();
+            grp.push_back(parseExpr());
+        }
+        if (current.type != TOK_RBRACK)
+        {
+            perr("missing ]\n");
+            return true;
+        }
+        advance();
+        if (grp.size() == 1) path.push_back(idxV);
+        else path.push_back(Variant::makeNull());   // 多参级：单值没意义，真正用的是 lvl 里那组参数
+        lvl.push_back(std::move(grp));
+    }
+
+    TokenType op = current.type;
+    bool isInc = (op == TOK_PLUSPLUS || op == TOK_MINUSMINUS);
+    bool plus = (op == TOK_PLUSPLUS);
+    bool isCompound = (op == TOK_PLUS_EQ || op == TOK_MINUS_EQ || op == TOK_STAR_EQ ||
+                       op == TOK_SLASH_EQ || op == TOK_PERCENT_EQ);
+    if (op != TOK_EQ && !isCompound && !isInc)
+        return false;
+
+    advance();   // 吃掉运算符
+
+    Variant rhs(0LL);
+    if (!isInc) rhs = parseExpr();   // a++ 不带右操作数
+
+    // 类名.静态字段 = x / Counter.count++
+    if (findStruct(name) && path.size() == 1)
+    {
+        std::string key = name + "." + toStr(path[0]);
+        auto it = g_statics.find(key);
+        if (it != g_statics.end())
+        {
+            Variant cur = it->second;
+            if (isInc)
+                it->second = plus ? opAdd(cur, Variant(1LL)) : opSub(cur, Variant(1LL));
+            else if (isCompound)
+            {
+                if (op == TOK_PLUS_EQ)         it->second = opAdd(cur, rhs);
+                else if (op == TOK_MINUS_EQ)   it->second = opSub(cur, rhs);
+                else if (op == TOK_STAR_EQ)    it->second = opMul(cur, rhs);
+                else if (op == TOK_SLASH_EQ)   it->second = opDiv(cur, rhs);
+                else                           it->second = opMod(cur, rhs);
+            }
+            else it->second = rhs;
+            g_voidCall = true;
+            return true;
+        }
+    }
+
+    // 定位左值：前面几级必须是数组，最后一级可以是数组元素或字符串里的字符
+    Variant *slot = getVar(name);
+    if (!slot) return true;
+
+    std::vector<Variant> keepAlive;   // 中间层 operator[] 返回的 ptr：留着，别让 holder 提前释放
+    for (int k = 0; k + 1 < (int)path.size(); k++)
+    {
+        if (lvl[k].size() != 1)
+        {
+            if (g_exec) perr("%s: multi-arg subscript can only be the last level\n", name.c_str());
+            return true;
+        }
+        Variant *nx = elemRef(slot, path[k], false);
+        if (!nx && g_exec)
+        {
+            // 这一级不是数组/字典/字段，但对象自己定义了 func [] → 用读版本钻进去
+            std::vector<Variant> ra{path[k]};
+            Variant r;
+            if (trySubscriptCall("[]", *slot, ra, r))
+            {
+                if (r.tag == Variant::TAG_PTR)
+                {
+                    keepAlive.push_back(r);
+                    nx = ptrSlot(std::get<PtrT>(keepAlive.back().data), false);
+                }
+                else
+                {
+                    perr("%s: chained write needs the read form of operator[] to return ptr\n", name.c_str());
+                    return true;
+                }
+            }
+        }
+        if (!nx)
+        {
+            if (g_exec) perr("%s: no element for index %s\n", name.c_str(), toStr(path[k]).c_str());
+            return true;
+        }
+        slot = nx;
+    }
+
+    // 算出要写进去的值
+    bool objNoField = false;
+    if (!path.empty() && slot->tag == Variant::TAG_OBJ)
+    {
+        if (lvl.back().size() != 1) objNoField = true;
+        else objNoField = (std::get<ObjT>(slot->data).fields.find(toStr(path.back())) ==
+                           std::get<ObjT>(slot->data).fields.end());
+    }
+    Variant cur(0LL);
+    Variant curPtr;               // operator[] 返回 ptr 时留着，写回直接写指针目标
+    bool gotCur = false;
+    // v[0] += 1：先问一遍读取重载，别拿内建元素的值
+    if (!path.empty() && g_exec)
+    {
+        std::vector<Variant> ra = lvl.back();
+        Variant r;
+        if (trySubscriptCall("[]", *slot, ra, r))
+        {
+            gotCur = true;
+            if (r.tag == Variant::TAG_PTR) { curPtr = r; cur = ptrRead(r, false); }
+            else cur = r;
+        }
+    }
+    if (!gotCur) cur = path.empty() ? *slot
+                    : (lvl.back().size() == 1 ? elemCopyKey(slot, path.back(), name) : Variant(0LL));
+    // o.y++ / o.y += 1：字段不存在但有 getter 就先取 getter 的值
+    if (objNoField && g_exec)
+    {
+        std::string ocls = std::get<ObjT>(slot->data).type;
+        std::string fn = toStr(path.back());
+        std::string own;
+        std::vector<Variant> noArgs0;
+        const MethodDef *pm = findMethodOverload(ocls, fn, noArgs0, &own);
+        if (pm && pm->isGetter)
+        {
+            std::vector<Variant> noArgs;
+            bool okm = false;
+            cur = callMethodOn(ocls, fn, slot, noArgs, okm);
+            g_methodCall = true;
+        }
+    }
+    Variant newVal(0LL);
+    if (isInc)                        newVal = plus ? opAdd(cur, Variant(1LL)) : opSub(cur, Variant(1LL));
+    else if (op == TOK_EQ)            newVal = rhs;
+    else if (op == TOK_PLUS_EQ)       newVal = opAdd(cur, rhs);
+    else if (op == TOK_MINUS_EQ)      newVal = opSub(cur, rhs);
+    else if (op == TOK_STAR_EQ)       newVal = opMul(cur, rhs);
+    else if (op == TOK_SLASH_EQ)      newVal = opDiv(cur, rhs);
+    else                              newVal = opMod(cur, rhs);
+
+    if (!g_exec) return true;   // 只解析不执行
+
+    if (path.empty())
+    {
+        Var *entry = findVarEntry(name);
+        if (entry && entry->isConst)
+        {
+            perr("%s is const\n", name.c_str());
+            return true;
+        }
+        *slot = (slot->tag == Variant::TAG_CHR) ? makeChr(newVal) : newVal;
+        return true;
+    }
+    // func [](idx, v) / operator[](_ a, idx, v)：自定义下标写回（参数多一个就是写）
+    // 放在字段/setter 之前：v[0] = x 里 obj 本来就没有名为 "0" 的字段
+    if (g_exec)
+    {
+        std::vector<Variant> sa = lvl.back();
+        sa.push_back(newVal);
+        Variant sink;
+        if (trySubscriptCall("[]", *slot, sa, sink))
+        {
+            g_voidCall = true;
+            return true;
+        }
+    }
+    // 读版本返回 ptr：它就是个可写槽，直接写指针目标
+    if (g_exec && curPtr.tag == Variant::TAG_PTR)
+    {
+        if (ptrWrite(curPtr, newVal, true))
+        {
+            g_voidCall = true;
+            return true;
+        }
+    }
+    // func set y(v)：字段不存在但有 setter → 调到 setter，不建字段
+    if (objNoField)
+    {
+        std::string ocls = std::get<ObjT>(slot->data).type;
+        std::string fn = toStr(path.back());
+        if (!fn.empty() && fn[0] != '@')
+        {
+            std::string own;
+            std::vector<Variant> probe{newVal};
+            const MethodDef *pm = findMethodOverload(ocls, fn, probe, &own);
+            if (pm && pm->isSetter && pm->params.size() == 1)
+            {
+                std::vector<Variant> a{newVal};
+                bool okm = false;
+                callMethodOn(ocls, fn, slot, a, okm);
+                g_voidCall = true;
+                return true;
+            }
+        }
+    }
+    // 类只有读版本：写回是做不到的，别静默丢掉
+    if (g_exec && objNoField && slot->tag == Variant::TAG_OBJ)
+    {
+        std::string ocls = std::get<ObjT>(slot->data).type;
+        std::string own0;
+        std::vector<Variant> probeR{path.back()};
+        if (findMethodOverload(ocls, "[]", probeR, &own0))
+        {
+            perr("%s: operator[] has no write form, add func [](idx, value)\n", ocls.c_str());
+            return true;
+        }
+    }
+    if (lvl.back().size() != 1)
+    {
+        if (g_exec) perr("%s: multi-arg subscript has no operator[] write form\n", name.c_str());
+        return true;
+    }
+    if (!elemWriteKey(slot, path.back(), newVal))
+    {
+        if (g_exec) perr("%s: cannot write index %s\n", name.c_str(), toStr(path.back()).c_str());
+    }
+    return true;
+}
+
+// *p = v / *p += v / *p++ ：通过指针改值（当前 token 是 '*'）
+bool Parser::tryDerefAssign()
+{
+    advance();   // 吃掉 '*'
+    if (current.type != TOK_IDENT) return false;
+    std::string nm = current.strVal;
+    advance();
+
+    TokenType op = current.type;
+    bool isInc = (op == TOK_PLUSPLUS || op == TOK_MINUSMINUS);
+    bool plus = (op == TOK_PLUSPLUS);
+    bool isCompound = (op == TOK_PLUS_EQ || op == TOK_MINUS_EQ || op == TOK_STAR_EQ ||
+                       op == TOK_SLASH_EQ || op == TOK_PERCENT_EQ);
+    if (op != TOK_EQ && !isCompound && !isInc) return false;
+
+    advance();   // 吃掉运算符
+
+    Variant rhs(0LL);
+    if (!isInc) rhs = parseExpr();
+    if (!g_exec) return true;   // 只解析不执行的分支
+
+    Variant *pslot = findVarRef(nm);
+    if (!pslot)
+    {
+        perr("undefined var %s\n", nm.c_str());
+        return true;
+    }
+    Variant pv = *pslot;
+    if (pv.tag != Variant::TAG_PTR)
+    {
+        perr("*%s: not a pointer\n", nm.c_str());
+        return true;
+    }
+
+    Variant cur = ptrRead(pv, true);
+    Variant newVal(0LL);
+    if (isInc)                        newVal = plus ? opAdd(cur, Variant(1LL)) : opSub(cur, Variant(1LL));
+    else if (op == TOK_EQ)            newVal = rhs;
+    else if (op == TOK_PLUS_EQ)       newVal = opAdd(cur, rhs);
+    else if (op == TOK_MINUS_EQ)      newVal = opSub(cur, rhs);
+    else if (op == TOK_STAR_EQ)       newVal = opMul(cur, rhs);
+    else if (op == TOK_SLASH_EQ)      newVal = opDiv(cur, rhs);
+    else                              newVal = opMod(cur, rhs);
+
+    ptrWrite(pv, newVal, true);
+    return true;
+}
+
+void Parser::skipSeparators()
+{
+    while (current.type == TOK_NEWLINE || current.type == TOK_SEMI)
+        advance();
+}
+
+void Parser::skipNewlines()
+{
+    while (current.type == TOK_NEWLINE)
+        advance();
+}
+
+// ':' 后面的语句块：缩进块 或 同行单条语句
+void Parser::parseSuite(bool exec)
+{
+    bool outer = g_exec;
+
+    if (current.type == TOK_NEWLINE)
+    {
+        advance();
+        if (current.type != TOK_INDENT)
+        {
+            perr("expected an indented block after ':'\n");
+            return;
+        }
+        advance();
+
+        g_exec = outer && exec;
+        while (current.type != TOK_EOF && current.type != TOK_DEDENT)
+        {
+            if (current.type == TOK_NEWLINE || current.type == TOK_SEMI)
+            {
+                advance();
+                continue;
+            }
+            // break/continue 之后剩下的语句只解析、不执行
+            g_exec = outer && exec && g_flow == FLOW_NORMAL;
+            parseStmt();
+        }
+        if (current.type == TOK_DEDENT) advance();
+        g_exec = outer;
+        return;
+    }
+
+    // 同行单条语句：if cond: stmt
+    g_exec = outer && exec;
+    parseStmt();
+    g_exec = outer;
+    // 行尾的 NEWLINE 故意不吃，留给外层（parseProgram / elif 链）去跳
+}
+
+// '{' 后面的语句块（C 风格）
+void Parser::parseBraceSuite(bool exec)
+{
+    advance();   // 吃掉 '{'
+    parseBraceBody(exec);
+}
+
+// 已经吃掉 '{'，这里跑到配对的 '}'（含吃掉 '}'）
+void Parser::parseBraceBody(bool exec, bool newScope)
+{
+    bool outer = g_exec;
+
+    if (newScope)
+    {
+        frames.push_back({});        // {} 块自己一层作用域：块里新声明的变量出块就没了
+        frameLevel.push_back(true);
+    }
+
+    g_exec = outer && exec;
+    while (current.type != TOK_EOF && current.type != TOK_RBRACE)
+    {
+        if (current.type == TOK_NEWLINE || current.type == TOK_SEMI)
+        {
+            advance();
+            continue;
+        }
+        // break/continue 之后剩下的语句只解析、不执行
+        g_exec = outer && exec && g_flow == FLOW_NORMAL;
+        parseStmt();
+    }
+    if (current.type == TOK_RBRACE) advance();
+    if (newScope)
+    {
+        frames.pop_back();
+        frameLevel.pop_back();
+    }
+    g_exec = outer;
+}
+
+// 循环后面的可选 else：while cond { ... } else { ... }
+// 有的话把块体 token 录进 elseToks（只解析不执行），返回 true
+bool Parser::parseLoopElse(std::vector<Token> &elseToks)
+{
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+    while (current.type == TOK_NEWLINE || current.type == TOK_SEMI) advance();
+    if (current.type != TOK_ELSE)
+    {
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        return false;
+    }
+    advance();   // 吃掉 else
+
+    // 先把块的开头（':' / '{'）吃掉，再开始录 —— 否则分隔符会被录进块体
+    int mode;   // 0 = ':'，1 = '{'，2 = 直接换行进缩进块
+    if (current.type == TOK_COLON) { advance(); mode = 0; }
+    else if (current.type == TOK_LBRACE) { advance(); mode = 1; }
+    else if (current.type == TOK_NEWLINE || current.type == TOK_INDENT) mode = 2;
+    else
+    {
+        perr("need ':' or '{' after loop else\n");
+        return true;
+    }
+
+    bool savedRec = lex.recording;
+    bool savedExec = g_exec;
+    lex.recFrames.push_back(&elseToks);
+    lex.recording = true;
+    g_exec = false;              // 先只录不跑，循环结束后再决定要不要执行
+
+    if (mode == 1)
+    {
+        parseBraceBody(false);
+    }
+    else if (mode == 0)
+    {
+        parseSuite(false);
+    }
+    else
+    {
+        while (current.type == TOK_NEWLINE || current.type == TOK_SEMI) advance();
+        if (current.type == TOK_INDENT) advance();
+        while (current.type != TOK_EOF && current.type != TOK_DEDENT)
+        {
+            if (current.type == TOK_NEWLINE || current.type == TOK_SEMI) { advance(); continue; }
+            parseStmt();
+        }
+        if (current.type == TOK_DEDENT) advance();
+    }
+
+    g_exec = savedExec;
+    lex.recording = savedRec;
+    lex.recFrames.pop_back();
+    return true;
+}
+
+// 把录好的一段 token 当成语句块重放执行（while 第 2 轮往后用）
+// 抽成自由函数，生成器 fiber 里也要用（那里没有 Parser 实例）
+void execTokenBlockFree(const std::vector<Token> &toks)
+{
+    Lexer sub("");
+    sub.replayMode = true;
+    sub.replaySrc = &toks;
+    Parser p(sub);
+    while (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI || p.current.type == TOK_INDENT)
+        p.advance();
+
+    bool savedExec = g_exec;
+    while (p.current.type != TOK_EOF && p.current.type != TOK_DEDENT &&
+           p.current.type != TOK_RBRACE)
+    {
+        if (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI)
+        {
+            p.advance();
+            continue;
+        }
+        g_exec = savedExec && g_flow == FLOW_NORMAL;
+        size_t before = p.lex.replayIdx;
+        p.parseStmt();
+        if (p.lex.replayIdx == before) break;   // 解析卡住不前进，直接收手，别死循环
+    }
+    g_exec = savedExec;
+    if (p.current.type == TOK_RBRACE) p.advance();
+}
+
+void Parser::execTokenBlock(const std::vector<Token> &toks)
+{
+    execTokenBlockFree(toks);
+}
+
+// ---------- 生成器 fiber ----------
+// 生成器函数体在它自己的 fiber 上跑：yield 时切回调用方，下次 next 再切回来。
+// C++ 调用栈由 fiber 自己保留，所以「停在 yield 处、下次接着跑」不用手工状态机。
+static void __stdcall genFiberProc(void *p)
+{
+    GenState *g = (GenState *)p;
+
+    // 这时 frames 已经是生成器自己的上下文（genNext 装好的）
+    frames.push_back(g->frame);
+    frameLevel.push_back(false);
+    g_flow = FLOW_NORMAL;
+    g_exec = true;
+    g_funcDepth++;
+    g_curRetVoid = g->retVoid;
+    g_callStack.push_back({g->fname, g->callLine});
+    g_modScope.push_back(g->modScopeVal);
+    g_modCtx.push_back(g->modKey);
+
+    g_deferFrames.push_back({});
+    // 生成器里没接住的错误不能穿过 fiber 边界（会 terminate），在这儿兜住报出来
+    try
+    {
+        execTokenBlockFree(g->body);
+        std::vector<std::vector<Token>> defs = g->defers;
+        if (!g_deferFrames.empty())
+        {
+            for (auto &d : g_deferFrames.back()) defs.push_back(d);
+            g_deferFrames.pop_back();
+        }
+        for (int i = (int)defs.size() - 1; i >= 0; i--)
+        {
+            Variant savedRet = g_retVal;
+            FlowState savedFl = g_flow;
+            bool se = g_exec;
+            g_exec = true;
+            g_flow = FLOW_NORMAL;
+            execTokenBlockFree(defs[i]);
+            if (g_flow != FLOW_RETURN) g_flow = savedFl;
+            g_retVal = savedRet;
+            g_exec = se;
+        }
+    }
+    catch (EvalError &e)
+    {
+        // 别在这儿报：交给调用方的 next() 去报或者去 catch（fiber 里不能再抛出去）
+        g->hasError = true;
+        g->errVal = e.fromThrow ? g_throwVal : Variant(e.msg);
+        if (!g_deferFrames.empty()) g_deferFrames.pop_back();
+        g_flow = FLOW_NORMAL;
+    }
+    catch (...)
+    {
+        g->hasError = true;
+        g->errVal = Variant("error inside generator " + g->fname);
+        if (!g_deferFrames.empty()) g_deferFrames.pop_back();
+        g_flow = FLOW_NORMAL;
+    }
+
+    g_flow = FLOW_NORMAL;
+    if (!g_modCtx.empty()) g_modCtx.pop_back();
+    if (!g_modScope.empty()) g_modScope.pop_back();
+    if (!g_callStack.empty()) g_callStack.pop_back();
+    g_funcDepth--;
+
+    g->done = true;
+    g->hasValue = false;
+    SwitchToFiber(g->mainFiber);        // 回调用方；这句之后本 fiber 就结束了
+    for (;;) SwitchToFiber(g->mainFiber);
+}
+
+// 取生成器的下一个值：真 = 有值（放在 g->value），假 = 生成器结束了
+static bool genNext(std::shared_ptr<GenState> gsp)
+{
+    GenState *g = gsp.get();
+    if (!g || g->done) return false;
+
+    if (!g->genFiber)
+    {
+        if (!g_curFiberHandle) g_curFiberHandle = ConvertThreadToFiber(nullptr);
+        if (!g_curFiberHandle)
+        {
+            perr("cannot switch this thread to a fiber, generator unavailable\n");
+            g->done = true;
+            return false;
+        }
+        g->mainFiber = g_curFiberHandle;
+        g->genFiber = CreateFiber((unsigned __int64)1024 * 1024, genFiberProc, g);
+        if (!g->genFiber)
+        {
+            perr("cannot create generator fiber\n");
+            g->done = true;
+            return false;
+        }
+    }
+
+    g->hasValue = false;
+
+    // 调用方上下文：整体挪出来（vector move 不搬元素，指针型变量不会失效）
+    std::vector<std::vector<Var>> mFrames = std::move(frames); frames.clear();
+    std::vector<bool> mLevel = std::move(frameLevel); frameLevel.clear();
+    FlowState mFlow = g_flow;
+    Variant mRet = g_retVal;
+    bool mExec = g_exec;
+    std::vector<CallFrameInfo> mStack = std::move(g_callStack); g_callStack.clear();
+    std::vector<std::shared_ptr<DictT>> mScope = std::move(g_modScope); g_modScope.clear();
+    std::vector<std::string> mCtx = std::move(g_modCtx); g_modCtx.clear();
+    std::vector<std::vector<std::vector<Token>>> mDefers = std::move(g_deferFrames); g_deferFrames.clear();
+    bool mRetVoid = g_curRetVoid;
+    int mDepth = g_funcDepth;
+    bool mVoidCall = g_voidCall, mMethodCall = g_methodCall;
+    GenState *mGen = g_curGen;
+    std::string mErrStack = g_lastErrStack;
+    int mErrLine = g_lastErrLine;
+
+    // 生成器上下文：装回去
+    frames = std::move(g->frames); g->frames.clear();
+    frameLevel = std::move(g->frameLevel); g->frameLevel.clear();
+    g_flow = g->flow;
+    g_retVal = g->retVal;
+    g_exec = g->exec;
+    g_callStack = std::move(g->callStack); g->callStack.clear();
+    g_modScope = std::move(g->modScope); g->modScope.clear();
+    g_modCtx = std::move(g->modCtx); g->modCtx.clear();
+    g_deferFrames = std::move(g->deferFrames); g->deferFrames.clear();
+    g_curRetVoid = g->curRetVoid;
+    g_funcDepth = g->funcDepth;
+    g_voidCall = g->voidCall;
+    g_methodCall = g->methodCall;
+    g_curGen = g;
+
+    void *prevFiber = g_curFiberHandle;
+    g_curFiberHandle = g->genFiber;
+    SwitchToFiber(g->genFiber);
+    g_curFiberHandle = prevFiber;
+
+    // 生成器上下文：收回来
+    g->frames = std::move(frames); frames.clear();
+    g->frameLevel = std::move(frameLevel); frameLevel.clear();
+    g->flow = g_flow;
+    g->retVal = g_retVal;
+    g->exec = g_exec;
+    g->callStack = std::move(g_callStack); g_callStack.clear();
+    g->modScope = std::move(g_modScope); g_modScope.clear();
+    g->modCtx = std::move(g_modCtx); g_modCtx.clear();
+    g->deferFrames = std::move(g_deferFrames); g_deferFrames.clear();
+    g->curRetVoid = g_curRetVoid;
+    g->funcDepth = g_funcDepth;
+    g->voidCall = g_voidCall;
+    g->methodCall = g_methodCall;
+
+    // 调用方上下文：还回去
+    frames = std::move(mFrames);
+    frameLevel = std::move(mLevel);
+    g_flow = mFlow;
+    g_retVal = mRet;
+    g_exec = mExec;
+    g_callStack = std::move(mStack);
+    g_modScope = std::move(mScope);
+    g_modCtx = std::move(mCtx);
+    g_deferFrames = std::move(mDefers);
+    g_curRetVoid = mRetVoid;
+    g_funcDepth = mDepth;
+    g_voidCall = mVoidCall;
+    g_methodCall = mMethodCall;
+    g_curGen = mGen;
+    g_lastErrStack = mErrStack;
+    g_lastErrLine = mErrLine;
+
+    // 生成器里炸了：在调用方这边报出去（在 try 里就当 throw 交给 catch）
+    if (g->hasError)
+    {
+        g->hasError = false;
+        std::string what = toStr(g->errVal);
+        if (g_throwErrors)
+        {
+            g_throwVal = g->errVal;
+            EvalError te;
+            te.fromThrow = true;
+            te.msg = what;
+            te.line = g->callLine;
+            throw te;
+        }
+        perr("uncaught error in generator %s: %s\n", g->fname.c_str(), what.c_str());
+    }
+
+    return g->hasValue;
+}
+
+void Parser::execTokenBlockWith(Lexer &sub)
+{
+    Parser p(sub);
+    // 跳过块的入口：NEWLINE / ';'，以及块体自身的那个 INDENT（只跳最外层一个）
+    while (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI || p.current.type == TOK_INDENT)
+        p.advance();
+
+    bool savedExec = g_exec;
+    while (p.current.type != TOK_EOF && p.current.type != TOK_DEDENT &&
+           p.current.type != TOK_RBRACE)
+    {
+        if (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI)
+        {
+            p.advance();
+            continue;
+        }
+        g_exec = savedExec && g_flow == FLOW_NORMAL;
+        size_t before = p.lex.replayIdx;
+        p.parseStmt();
+        if (p.lex.replayIdx == before) break;   // 解析卡住不前进，直接收手，别死循环
+    }
+    g_exec = savedExec;
+    if (p.current.type == TOK_RBRACE) p.advance();
+}
+
+// 把一段 token 当表达式求值（默认参数这种「延迟求值」用）
+Variant evalTokenExpr(const std::vector<Token> &toks, bool &ok)
+{
+    ok = false;
+    if (toks.empty()) return Variant(0LL);
+    Lexer sub("");
+    sub.replayMode = true;
+    sub.replaySrc = &toks;
+    Parser p(sub);
+    while (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI || p.current.type == TOK_EOF)
+    {
+        if (p.current.type == TOK_EOF) break;
+        p.advance();
+    }
+    Variant v = p.parseExpr();
+    ok = true;
+    return v;
+}
+
+// 执行函数体，之后按 LIFO 把 defer 的块跑掉
+void runWithDefers(Parser &runner, const std::vector<Token> &body,
+                   const std::vector<std::vector<Token>> &defers = {},
+                   const std::vector<StaticVar> &statics = {})
+{
+    // static 局部：从全局表注入本帧，函数结束再写回
+    size_t injected = 0;
+    if (!frames.empty())
+    {
+        for (auto &sv : statics)
+        {
+            Variant v(0LL);
+            auto it = g_funcStatics.find(sv.key);
+            if (it != g_funcStatics.end()) v = it->second;
+            else if (!sv.defToks.empty())
+            {
+                bool okd = false;
+                v = evalTokenExpr(sv.defToks, okd);
+            }
+            frames.back().push_back(makeVar(sv.name, typedByDecl(sv.type, v)));
+            injected++;
+        }
+    }
+
+    g_deferFrames.push_back({});
+    runner.execTokenBlock(body);
+    std::vector<std::vector<Token>> defs = defers;
+    if (!g_deferFrames.empty())
+    {
+        for (auto &d : g_deferFrames.back()) defs.push_back(d);
+        g_deferFrames.pop_back();
+    }
+    for (int i = (int)defs.size() - 1; i >= 0; i--)
+    {
+        Variant savedRet = g_retVal;
+        FlowState savedFl = g_flow;
+        bool savedExec = g_exec;
+        g_exec = true;
+        g_flow = FLOW_NORMAL;
+        runner.execTokenBlock(defs[i]);
+        if (g_flow != FLOW_RETURN) g_flow = savedFl;
+        g_retVal = savedRet;
+        g_exec = savedExec;
+    }
+
+    // static 局部：把这一帧里改过的值写回全局表，再把注入的变量摘掉
+    if (injected > 0 && !frames.empty())
+    {
+        size_t base = frames.back().size() - injected;
+        for (size_t i = 0; i < injected; i++)
+            g_funcStatics[statics[i].key] = varValue(frames.back()[base + i]);
+        frames.back().resize(base);
+    }
+}
+
+// 带标签的 break/continue 要不要往外层交
+bool flowPassesOut(const std::string &myLabel)
+{
+    return !g_breakLabel.empty() && g_breakLabel != myLabel;
+}
+
+void Parser::parseWhile()
+{
+    bool outer = g_exec;
+    std::string myLabel = g_pendingLabel;
+    g_pendingLabel.clear();
+    advance();   // 吃掉 while
+
+    // ---------- 条件：解析一次，同时把 token 录下来，之后每轮重放重算 ----------
+    std::vector<Token> condToks;
+
+    bool savedRec = lex.recording;
+    lex.recFrames.push_back(&condToks);
+    lex.recording = true;
+    Variant cond = parseExpr();
+    lex.recFrames.pop_back();
+    lex.recording = savedRec;
+
+    bool brace;
+    if (current.type == TOK_COLON) brace = false;
+    else if (current.type == TOK_LBRACE) brace = true;
+    else
+    {
+        perr("need ':' or '{' after while condition\n");
+        return;
+    }
+
+    bool runFirst = outer && isTruthy(cond);
+
+    // ':' / '{' 不属于循环体，先换掉再开始录
+    advance();
+
+    // ---------- 循环体：先走一遍（要不要真执行由条件决定），同时录下来 ----------
+    g_loopDepth++;   // 这一遍解析期间，循环体里的 break/continue 是合法的
+    std::vector<Token> bodyToks;
+    bool savedRec2 = lex.recording;
+    lex.recFrames.push_back(&bodyToks);
+    lex.recording = true;
+    if (brace) parseBraceBody(runFirst);
+    else parseSuite(runFirst);
+    lex.recFrames.pop_back();
+    lex.recording = savedRec2;
+    g_loopDepth--;
+
+    // ---------- 可选的 else（正常走完、没 break 才执行）----------
+    std::vector<Token> elseToks;
+    bool hasElse = parseLoopElse(elseToks);
+
+    if (!outer) return;   // 在没执行的分支里，只解析一遍就够了
+
+    // 第一轮可能已经撞上 break / continue / return
+    if (g_flow == FLOW_RETURN) return;
+    if (g_flow == FLOW_BREAK)
+    {
+        if (flowPassesOut(myLabel)) return;
+        g_breakLabel.clear();
+        g_flow = FLOW_NORMAL;
+        return;          // break 出来的，不跑 else
+    }
+    g_flow = FLOW_NORMAL;
+
+    // ---------- 之后每轮：重算条件 → 重放循环体 ----------
+    bool broke = false;
+    g_loopDepth++;
+    while (true)
+    {
+        Lexer clex("");
+        clex.replayMode = true;
+        clex.replayTokens = condToks;
+        Parser cp(clex);
+        if (!isTruthy(cp.parseExpr())) break;
+
+        execTokenBlock(bodyToks);
+
+        if (g_flow == FLOW_RETURN) break;
+        if (g_flow == FLOW_BREAK)
+        {
+            if (flowPassesOut(myLabel)) { g_loopDepth--; return; }
+            g_breakLabel.clear();
+            g_flow = FLOW_NORMAL;
+            broke = true;
+            break;
+        }
+        if (g_flow == FLOW_CONTINUE)
+        {
+            if (flowPassesOut(myLabel)) break;
+            g_breakLabel.clear();
+            g_flow = FLOW_NORMAL;   // 直接下轮重算条件
+        }
+    }
+    g_loopDepth--;
+    if (hasElse && !broke && g_flow == FLOW_NORMAL)
+        execTokenBlock(elseToks);
+}
+
+
+// do { body } while cond  /  do: stmt while cond  /  缩进块 do <换行> 体
+void Parser::parseDo()
+{
+    bool outer = g_exec;
+    std::string myLabel = g_pendingLabel;
+    g_pendingLabel.clear();
+    advance();   // 吃掉 do
+
+    int mode;   // 1 = 花括号，0 = ':' 单行/缩进，2 = 直接换行进缩进块
+    if (current.type == TOK_COLON)
+    {
+        advance();
+        mode = 0;
+    }
+    else if (current.type == TOK_LBRACE)
+    {
+        advance();
+        mode = 1;
+    }
+    else if (current.type == TOK_NEWLINE || current.type == TOK_INDENT)
+    {
+        mode = 2;
+    }
+    else
+    {
+        perr("need ':' / '{' / 缩进块 after do\n");
+        return;
+    }
+
+    // ---------- 循环体：先执行一遍（do-while 无条件先跑），同时录下来 ----------
+    g_loopDepth++;
+    std::vector<Token> bodyToks;
+    bool savedRec = lex.recording;
+    lex.recFrames.push_back(&bodyToks);
+    lex.recording = true;
+    if (mode == 1) parseBraceBody(outer);
+    else if (mode == 2)
+    {
+        // 缩进块：跳过行首换行/INDENT，一直读到 DEDENT
+        while (current.type == TOK_NEWLINE || current.type == TOK_SEMI) advance();
+        if (current.type == TOK_INDENT) advance();
+        g_exec = outer;
+        while (current.type != TOK_EOF && current.type != TOK_DEDENT)
+        {
+            if (current.type == TOK_NEWLINE || current.type == TOK_SEMI)
+            {
+                advance();
+                continue;
+            }
+            g_exec = outer && g_flow == FLOW_NORMAL;
+            parseStmt();
+        }
+        if (current.type == TOK_DEDENT) advance();
+        g_exec = outer;
+    }
+    else parseSuite(outer);
+    lex.recFrames.pop_back();
+    lex.recording = savedRec;
+    g_loopDepth--;
+
+    // ---------- while 后面的条件 ----------
+    if (current.type != TOK_WHILE)
+    {
+        perr("need 'while cond' after do block\n");
+        return;
+    }
+    advance();
+
+    std::vector<Token> condToks;
+    bool savedRec2 = lex.recording;
+    lex.recFrames.push_back(&condToks);
+    lex.recording = true;
+    Variant cond = parseExpr();
+    lex.recFrames.pop_back();
+    lex.recording = savedRec2;
+
+    if (!outer) return;   // 没执行的分支里，只解析一遍
+
+    if (g_flow == FLOW_BREAK)
+    {
+        if (flowPassesOut(myLabel)) return;
+        g_breakLabel.clear();
+        g_flow = FLOW_NORMAL;
+        return;
+    }
+    if (g_flow == FLOW_RETURN) return;
+    g_flow = FLOW_NORMAL;
+
+    // ---------- 之后每轮：重算条件 → 真就重放循环体 ----------
+    g_loopDepth++;
+    while (isTruthy(cond))
+    {
+        execTokenBlock(bodyToks);
+        if (g_flow == FLOW_BREAK)
+        {
+            if (flowPassesOut(myLabel)) break;
+            g_breakLabel.clear();
+            g_flow = FLOW_NORMAL;
+            break;
+        }
+        if (g_flow == FLOW_RETURN) break;
+        if (g_flow == FLOW_CONTINUE)
+        {
+            if (flowPassesOut(myLabel)) break;
+            g_breakLabel.clear();
+        }
+        g_flow = FLOW_NORMAL;   // continue 也落到这里：直接去重算条件
+
+        Lexer clex("");
+        clex.replayMode = true;
+        clex.replayTokens = condToks;
+        Parser cp(clex);
+        cond = cp.parseExpr();
+    }
+    g_loopDepth--;
+}
+
+// switch expr { case 1: ... case 2, 3: ... default: ... }，贯通执行，break 跳出
+void Parser::parseSwitch()
+{
+    bool outer = g_exec;
+    advance();   // 吃掉 switch
+
+    bool paren = false;
+    if (current.type == TOK_LPAREN) { paren = true; advance(); }
+
+    Variant sw = parseExpr();
+
+    if (paren)
+    {
+        if (current.type == TOK_RPAREN) advance();
+        else perr("switch missing )\n");
+    }
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' after switch expression\n");
+        return;
+    }
+    advance();
+
+    g_switchDepth++;
+    bool matched = false;   // 已命中某个 case，后面贯通执行直到 break
+    bool broken = false;    // 撞到 break 了，后面的分支全都不执行
+    bool anyHit = false;    // 有 case 命中过（default 只在没命中时兜底）
+
+    while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+    {
+        if (current.type == TOK_NEWLINE || current.type == TOK_SEMI)
+        {
+            advance();
+            continue;
+        }
+
+        // ---------- 标签 ----------
+        if (current.type == TOK_CASE)
+        {
+            advance();
+            bool hit = false;
+            while (true)
+            {
+                Variant cv = parseExpr();
+                if (!hit && !broken && outer && eqVariant(sw, cv)) hit = true;
+                if (current.type == TOK_COMMA) { advance(); continue; }
+                break;
+            }
+            if (current.type != TOK_COLON)
+            {
+                perr("need ':' after case\n");
+                break;
+            }
+            advance();
+            if (hit)
+            {
+                matched = true;
+                anyHit = true;
+            }
+        }
+        else if (current.type == TOK_DEFAULT || current.type == TOK_ELSE)
+        {
+            advance();
+            if (current.type != TOK_COLON)
+            {
+                perr("need ':' after default\n");
+                break;
+            }
+            advance();
+            // 兜底：一个 case 都没命中才进 default（fallthrough 掉进来的另说）
+            if (!broken && !anyHit) matched = true;
+        }
+
+        // ---------- 语句体 ----------
+        while (current.type != TOK_RBRACE && current.type != TOK_CASE &&
+               current.type != TOK_DEFAULT && current.type != TOK_ELSE &&
+               current.type != TOK_EOF)
+        {
+            if (current.type == TOK_NEWLINE || current.type == TOK_SEMI)
+            {
+                advance();
+                continue;
+            }
+            g_exec = outer && matched && g_flow == FLOW_NORMAL;
+            parseStmt();
+        }
+
+        // break 只跳出 switch：后面的分支只解析不执行
+        if (g_flow == FLOW_BREAK)
+        {
+            g_flow = FLOW_NORMAL;
+            matched = false;
+            broken = true;
+        }
+        else if (g_fallThrough)
+        {
+            g_fallThrough = false;   // 写了 fallthrough：保持命中，接着执行下一个分支
+        }
+        else
+        {
+            matched = false;         // 默认不贯通（和 C 的 break 习惯对齐）
+        }
+    }
+
+    if (current.type == TOK_RBRACE) advance();
+    g_switchDepth--;
+    g_exec = outer;
+}
+
+// match 表达式：
+//   var r = match x {
+//       1: "one"
+//       2, 3: "few"
+//       default: "many"
+//   }
+// 每个臂的冒号后面是一个表达式，整个 match 的值就是命中那臂的表达式值。
+// 一个都不命中且没有 default 时给 null。臂之间用换行或 ';' 隔开，不贯通。
+bool Parser::peekIsIf()
+{
+    Lexer::Snap s0 = lex.snapshot();
+    Token t0 = current;
+    std::vector<size_t> savedRec = recSizes;
+    markRecord();
+    advance();
+    bool r = (current.type == TOK_IF);
+    lex.restore(s0);
+    current = t0;
+    rollbackRecord();
+    recSizes = savedRec;
+    return r;
+}
+
+Variant Parser::parseMatch()
+{
+    bool outer = g_exec;
+    advance();   // 吃掉 match
+
+    bool paren = false;
+    if (current.type == TOK_LPAREN) { paren = true; advance(); }
+    Variant subject = parseExpr();
+    if (paren && current.type == TOK_RPAREN) advance();
+
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' after match expression\n");
+        return Variant::makeNull();
+    }
+    advance();
+
+    Variant result = Variant::makeNull();
+    bool taken = false;    // 已经取到值了，后面的臂只解析不执行
+    bool anyHit = false;   // 有臂命中过（default 只在没命中时兜底）
+
+    while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+    {
+        if (current.type == TOK_NEWLINE || current.type == TOK_SEMI) { advance(); continue; }
+
+        bool hit = false;
+        std::string bindName;          // n if n > 5：绑定的模式变量名
+        if (current.type == TOK_DEFAULT || current.type == TOK_ELSE)
+        {
+            advance();
+            if (!anyHit) hit = true;
+        }
+        else if (current.type == TOK_IDENT && peekIsIf())
+        {
+            // 绑定 + 守卫：n if n > 5: "..."
+            bindName = current.strVal;
+            advance();          // 吃掉变量名
+            advance();          // 吃掉 if
+            frames.push_back({ makeVar(bindName, subject) });
+            frameLevel.push_back(true);
+            bool savedG = g_exec;
+            g_exec = outer;
+            Variant g = parseExpr();
+            g_exec = savedG;
+            frames.pop_back();
+            frameLevel.pop_back();
+            hit = !outer || isTruthy(g);      // 只解析的时候当作命中，保证臂体也被扫一遍
+        }
+        else
+        {
+            while (true)
+            {
+                Variant pv = parseExpr();
+                if (current.type == TOK_DOTDOT || current.type == TOK_DOTDOTEQ)
+                {
+                    // 区间模式：0..5 / 0..=5
+                    bool incl = (current.type == TOK_DOTDOTEQ);
+                    advance();
+                    Variant hi = parseExpr();
+                    if (outer)
+                    {
+                        double lo = toDouble(pv), h = toDouble(hi), sv = toDouble(subject);
+                        if (sv >= lo && (incl ? sv <= h : sv < h)) hit = true;
+                    }
+                }
+                else if (outer && eqVariant(subject, pv)) hit = true;
+                if (current.type == TOK_COMMA) { advance(); continue; }
+                break;
+            }
+        }
+
+        if (current.type != TOK_COLON)
+        {
+            perr("need ':' after match pattern\n");
+            break;
+        }
+        advance();
+
+        bool run = outer && hit && !taken;
+        bool savedExec = g_exec;
+        g_exec = run;
+        if (!bindName.empty()) { frames.push_back({ makeVar(bindName, subject) }); frameLevel.push_back(true); }
+
+        Variant v = Variant::makeNull();
+        if (current.type == TOK_LBRACE)
+        {
+            // 块体：{ var t = 5; t * 2 } —— 值取块内最后一条表达式语句
+            advance();
+            Variant cur = Variant::makeNull();
+            Variant *savedPtr = g_blockValPtr;
+            bool savedHas = g_blockHasVal;
+            g_blockValPtr = &cur;
+            g_blockHasVal = false;
+            frames.push_back({});
+            frameLevel.push_back(true);
+            while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+            {
+                if (current.type == TOK_NEWLINE || current.type == TOK_SEMI) { advance(); continue; }
+                parseStmt();
+            }
+            frames.pop_back();
+            frameLevel.pop_back();
+            if (current.type == TOK_RBRACE) advance();
+            bool has = g_blockHasVal;
+            g_blockValPtr = savedPtr;
+            g_blockHasVal = savedHas;
+            if (has) v = cur;
+        }
+        else v = parseExpr();
+
+        if (!bindName.empty()) { frames.pop_back(); frameLevel.pop_back(); }
+        g_exec = savedExec;
+        if (run)
+        {
+            result = v;
+            taken = true;
+            anyHit = true;
+        }
+
+        if (current.type == TOK_COMMA || current.type == TOK_SEMI || current.type == TOK_NEWLINE)
+            advance();
+    }
+
+    if (current.type == TOK_RBRACE) advance();
+    g_exec = outer;
+    return result;
+}
+
+// yield 值：塞进当前函数调用的收集缓冲区
+void Parser::parseYield()
+{
+    advance();   // 吃掉 yield
+    bool atEnd = (current.type == TOK_NEWLINE || current.type == TOK_SEMI ||
+                  current.type == TOK_RBRACE || current.type == TOK_EOF);
+    Variant v = Variant::makeNull();
+    if (!atEnd) v = parseExpr();
+    if (!g_exec) return;
+
+    // 生成器里：把值交给调用方，然后停在这——下次 next 从这里接着往下跑
+    if (g_curGen)
+    {
+        g_curGen->value = v;
+        g_curGen->hasValue = true;
+        void *prevFiber = g_curFiberHandle;
+        g_curFiberHandle = g_curGen->mainFiber;
+        SwitchToFiber(g_curGen->mainFiber);
+        g_curFiberHandle = prevFiber;
+        return;
+    }
+
+    if (g_yieldStack.empty())
+    {
+        perr("yield can only be used inside a function\n");
+        return;
+    }
+    g_yieldStack.back()->push_back(v);
+}
+
+// func name(a, b) -> type { ... }
+// 第一遍：只线性扫 token，把每个 func 的「名字 + 参数 + 返回类型」登记进 funcs。
+// 这样函数体里调用「本文件后面才定义的函数」也能解析到（前向引用 / 互相递归）。
+// 真正的定义出现时会覆盖这条占位（parseFunc 里按名字回填）。
+void Parser::prescanFuncs()
+{
+    if (prescanned) return;
+    prescanned = true;
+
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+
+    auto isTypeTok = [](TokenType t) {
+        return t == TOK_LET || t == TOK_VAR || t == TOK_INT || t == TOK_FLOAT ||
+               t == TOK_CHR || t == TOK_STR || t == TOK_ARRAY || t == TOK_DICT ||
+               t == TOK_PTR || t == TOK_VOID;
+    };
+
+    while (current.type != TOK_EOF)
+    {
+        if (current.type != TOK_FUNC) { advance(); continue; }
+        advance();
+        if (current.type != TOK_IDENT) continue;
+
+        FuncDef fd;
+        fd.name = current.strVal;
+        advance();
+        fd.typeParams = collectTypeParams();   // func f<T>(...)：记下类型参数名
+
+        bool bad = false;
+        if (current.type == TOK_LPAREN)
+        {
+            advance();
+            while (current.type != TOK_RPAREN && current.type != TOK_EOF && current.type != TOK_NEWLINE)
+            {
+                TokenType t = TOK_IDENT;
+                std::string ptd;
+                if (isTypeTok(current.type)) { t = current.type; ptd = parseTypeDesc(); }
+                if (current.type == TOK_ELLIPSIS) { fd.varargs = true; advance(); }   // ...xs
+                if (current.type == TOK_BITAND) advance();      // int &v（引用参数，预扫只跳过）
+                if (current.type != TOK_IDENT) { bad = true; break; }
+                std::string pn = current.strVal;
+                advance();
+                if (current.type == TOK_EQ)
+                {
+                    advance();
+                    int d = 0;   // 跳过默认值表达式，注意嵌套括号
+                    while (current.type != TOK_EOF)
+                    {
+                        if (current.type == TOK_LPAREN || current.type == TOK_LBRACK || current.type == TOK_LBRACE) d++;
+                        else if (current.type == TOK_RPAREN || current.type == TOK_RBRACK || current.type == TOK_RBRACE)
+                        {
+                            if (d == 0) break;
+                            d--;
+                        }
+                        else if (current.type == TOK_COMMA && d == 0) break;
+                        advance();
+                    }
+                }
+                fd.params.push_back({t, pn});
+                fd.paramTypeName.push_back(ptd);
+                fd.byRef.push_back(false);
+                fd.hasDefault.push_back(false);
+                fd.defaults.push_back(Variant(0LL));
+                if (current.type == TOK_COMMA) { advance(); continue; }
+                break;
+            }
+            if (bad) continue;
+            if (current.type == TOK_RPAREN) advance();
+        }
+        if (current.type == TOK_ARROW)
+        {
+            advance();
+            if (isTypeTok(current.type)) { fd.retType = current.type; advance(); }
+        }
+
+        std::string reg = (g_curModKey.empty() ? "" : g_curModKey + "#") + g_nsPrefix + fd.name;
+        fd.name = reg;
+        bool exists = false;
+        for (auto &f : funcs)
+            if (sameSig(f, fd)) { exists = true; break; }
+        if (!exists) funcs.push_back(fd);
+    }
+
+    lex.restore(snap);
+    current = saveTok;
+    rollbackRecord();
+}
+
+void Parser::parseFunc()
+{
+    advance();   // 吃掉 func
+    if (current.type != TOK_IDENT)
+    {
+        perr("need a func name after func\n");
+        return;
+    }
+
+    FuncDef fd;
+    fd.name = current.strVal;
+    advance();
+    fd.typeParams = collectTypeParams();   // func f<T>(...)：记下类型参数名
+
+    if (current.type != TOK_LPAREN)
+    {
+        perr("need '(' after func name\n");
+        return;
+    }
+    advance();
+
+    // 参数：类型可写可不写
+    while (current.type != TOK_RPAREN)
+    {
+        TokenType t = TOK_IDENT;
+        std::string ptd;
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+        {
+            t = current.type;
+            ptd = parseTypeDesc();
+        }
+        else if (current.type == TOK_IDENT)
+        {
+            // Point a / geo.Vec v：两个标识符连写，前一个是类名（可以是带命名空间的全名）
+            std::string cls = scanClassPath();
+            if (!cls.empty()) ptd = cls;                       // 类名（可带命名空间全名）
+            if (ptd.empty())
+            {
+                Lexer::Snap s0 = lex.snapshot();
+                Token t0 = current;
+                markRecord();
+                advance();
+                bool twoIdents = (current.type == TOK_IDENT);
+                lex.restore(s0);
+                current = t0;
+                rollbackRecord();
+                if (twoIdents) { ptd = t0.strVal; advance(); }
+            }
+        }
+        bool paramByRef = false;
+        if (current.type == TOK_ELLIPSIS) { fd.varargs = true; advance(); }   // int ...xs
+        if (current.type == TOK_BITAND) { paramByRef = true; advance(); }   // int &v
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a param name\n");
+            return;
+        }
+        std::string pname = current.strVal;
+        advance();
+
+        // int x = 5：默认参数（token 先录下来，调用时在帧里求值，所以能引用前面的参数）
+        bool hasDef = false;
+        Variant defV(0LL);
+        std::vector<Token> dtoks;
+        if (current.type == TOK_EQ)
+        {
+            advance();
+            bool savedG = g_exec;
+            bool savedRec = lex.recording;
+            g_exec = false;
+            lex.recFrames.push_back(&dtoks);
+            lex.recording = true;
+            parseExpr();
+            lex.recording = savedRec;
+            lex.recFrames.pop_back();
+            g_exec = savedG;
+            // 再算一次「定义处能看到什么就算什么」的常量值，作为兜底
+            if (dtoks.empty())
+            {
+                g_exec = true;
+                defV = typedByDecl(t, parseExpr());
+                g_exec = false;
+            }
+            hasDef = true;
+        }
+
+        fd.params.push_back({t, pname});
+        fd.paramTypeName.push_back(ptd);
+        fd.byRef.push_back(paramByRef);
+        fd.hasDefault.push_back(hasDef);
+        fd.defaults.push_back(defV);
+        fd.defaultToks.push_back(dtoks);
+        fd.paramNames.push_back(pname);
+        if (current.type == TOK_COMMA) advance();
+        else break;
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else perr("func params missing )\n");
+
+    // -> 返回类型
+    if (current.type == TOK_ARROW)
+    {
+        advance();
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR ||
+            current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR ||
+            current.type == TOK_VOID || current.type == TOK_FUNC)
+        {
+            fd.retType = current.type;
+            if (current.type == TOK_INT && current.strVal == "bool") fd.retTypeName = "bool";   // -> bool：返回 true/false
+            advance();
+            skipTypeArgs();
+        }
+        else if (current.type == TOK_IDENT)     // -> Point / -> geo.Vec：返回一个类/结构体
+        {
+            std::string cls = scanClassPath();
+            if (cls.empty()) { cls = current.strVal; advance(); }
+            fd.retTypeName = cls;
+        }
+        else
+        {
+            perr("need a type after ->\n");
+            return;
+        }
+    }
+
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' for func body\n");
+        return;
+    }
+    advance();   // 吃掉 '{'
+
+    // 先把名字登记进 funcs，再录函数体：这样体内的自递归调用能解析到
+    // 模块里的函数用「模块key#函数名」注册，避免不同模块同名函数互相覆盖
+    std::string plainName = fd.name;   // export 登记用原始名（不带模块前缀）
+    std::string regName = (g_curModKey.empty() ? "" : g_curModKey + "#") + g_nsPrefix + fd.name;
+    fd.name = regName;
+    fd.modKey = g_curModKey;          // 运行时压模块上下文用（模块没 export 的类只有它能看见）
+    if (g_nsDict)
+    {
+        fd.modScope = g_nsDict;    // 命名空间里的函数：裸名能看到同命名空间的常量和函数
+        (*g_nsDict)[fd.name.substr(g_nsPrefix.size())] = Variant::makeFunc(regName);
+    }
+    size_t fdIdx = funcs.size();
+    for (size_t i = 0; i < funcs.size(); i++)
+        if (sameSig(funcs[i], fd)) { fdIdx = i; break; }
+    if (fdIdx == funcs.size()) { funcs.push_back(fd); fdIdx = funcs.size() - 1; }
+    else funcs[fdIdx] = fd;
+    noteExportName(plainName);
+
+    // 函数体：只解析不执行，token 录下来，调用时重放
+    bool savedExec = g_exec;
+    bool savedRec = lex.recording;
+    g_curDefers = &fd.defers; g_curStatics = &fd.statics;
+    g_exec = false;
+    lex.recFrames.push_back(&fd.body);
+    lex.recording = true;
+    g_funcDepth++;          // 体内 return 合法
+    g_loopDepth++;          // 体内的 break 在定义阶段也别报错（真跑的时候按实际深度走）
+    g_switchDepth++;
+    parseBraceBody(false, false);
+    g_switchDepth--;
+    g_loopDepth--;
+    g_funcDepth--;
+    lex.recFrames.pop_back();
+    lex.recording = savedRec;
+    g_curDefers = nullptr;
+    g_curStatics = nullptr;
+    g_exec = savedExec;
+
+    for (auto &sv : fd.statics) sv.key = regName + "::" + sv.name;
+    fd.hasYield = false;
+    for (auto &t : fd.body)
+        if (t.type == TOK_IDENT && t.strVal == "yield") { fd.hasYield = true; break; }   // 生成器：调用时不执行
+    if (g_nsDict) fd.modScope = g_nsDict;   // 命名空间里的函数：裸名能读到本命名空间的变量/enum
+    funcs[fdIdx] = fd;   // 函数体录完，填回完整定义
+}
+
+// 调用用户定义的 func
+bool Parser::tryCallFunc(Variant &out)
+{
+    if (current.type != TOK_IDENT) return false;
+    std::string nm = current.strVal;
+    int callLine = current.line;   // 调用发生在哪一行（报错的调用栈要用）
+
+    size_t fidx = findFuncIndexCtx(nm);
+    if (fidx == funcs.size() && !g_aliases.empty())
+    {
+        // 别名指向的函数也能调：using p replace print 之后 p(...) 就是那个函数
+        std::string al = resolveAliasName(nm);
+        if (al != nm)
+        {
+            fidx = findFuncIndexCtx(al);
+            if (fidx != funcs.size()) nm = al;
+        }
+    }
+    if (fidx == funcs.size()) return false;
+
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = current;
+    markRecord();
+    advance();
+    if (current.type != TOK_LPAREN)
+    {
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        return false;      // 只是个同名变量
+    }
+    advance();
+
+    std::vector<Variant> args;
+    std::vector<Variant *> argSlots;      // 实参是单个变量时的槽（引用参数要写回）
+    std::vector<std::pair<std::string, Variant>> namedArgs;   // 命名实参 f(b=1)
+    bool anyNamed = false;
+
+    // 探测 "名字 ="（'==' 是另一个 token，不会误判成命名实参）
+    auto isNamedAhead = [&](std::string &pn) -> bool {
+        if (current.type != TOK_IDENT) return false;
+        Lexer::Snap s2 = lex.snapshot();
+        Token tk2 = current;
+        markRecord();
+        pn = current.strVal;
+        advance();
+        bool named = (current.type == TOK_EQ);
+        lex.restore(s2);
+        current = tk2;
+        rollbackRecord();
+        return named;
+    };
+
+    auto takeOneArg = [&]() {
+        std::string pn;
+        if (isNamedAhead(pn))
+        {
+            advance();      // 形参名
+            advance();      // '='
+            namedArgs.push_back({pn, parseExpr()});
+            argSlots.push_back(nullptr);
+            anyNamed = true;
+            return;
+        }
+        if (current.type == TOK_IDENT)
+        {
+            Lexer::Snap s2 = lex.snapshot();
+            Token tk2 = current;
+            markRecord();
+            std::string vn = current.strVal;
+            advance();
+            bool simple = (current.type == TOK_COMMA || current.type == TOK_RPAREN);
+            lex.restore(s2);
+            current = tk2;
+            rollbackRecord();
+            argSlots.push_back(simple ? findVarRef(vn) : nullptr);
+        }
+        else argSlots.push_back(nullptr);
+        args.push_back(parseExpr());
+    };
+
+    if (current.type != TOK_RPAREN)
+    {
+        takeOneArg();
+        while (current.type == TOK_COMMA)
+        {
+            advance();
+            takeOneArg();
+        }
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else
+    {
+        if (g_exec) perr("missing ) in call %s(...)\n", nm.c_str());
+    }
+
+    if (!g_exec)   // 死分支里只解析不调用
+    {
+        out = Variant(0LL);
+        return true;
+    }
+
+    fidx = chooseOverload(funcs[fidx].name, args, fidx);   // 同名重载挑最匹配的
+
+    if ((int)frames.size() > MAX_CALL_DEPTH)
+    {
+        perr("call too deep (%s)\n", nm.c_str());
+        out = Variant(0LL);
+        return true;
+    }
+
+    FuncDef def = funcs[fidx];   // 拷一份：防止重放时函数表变长把引用弄废
+
+    // 命名实参：按形参名重排到位，缺的走默认值
+    std::vector<char> given;
+    if (anyNamed)
+    {
+        std::vector<Variant> na(def.params.size());
+        std::vector<char> ng(def.params.size(), 0);
+        for (size_t i = 0; i < args.size() && i < na.size(); i++) { na[i] = args[i]; ng[i] = 1; }
+        for (auto &pr : namedArgs)
+        {
+            int idx = -1;
+            for (size_t i = 0; i < def.params.size(); i++)
+                if (def.params[i].second == pr.first) { idx = (int)i; break; }
+            if (idx < 0)
+            {
+                perr("%s has no param named %s\n", nm.c_str(), pr.first.c_str());
+                continue;
+            }
+            na[idx] = pr.second;
+            ng[idx] = 1;
+        }
+        args = na;
+        given = ng;
+    }
+
+    // 泛型：先推断 T 的绑定；能推全就换成这个调用点的特化版本（单态化），
+    // 这样函数体里 T 也能当类型名用（T s = xs[0]）；推不全就保持动态版，只做一致性检查
+    if (g_exec && !def.typeParams.empty())
+    {
+        std::map<std::string, std::string> bnd;
+        std::string gerr = inferGenericArgs(def, args, bnd);
+        if (!gerr.empty())
+        {
+            perr("%s: %s\n", nm.c_str(), gerr.c_str());
+            out = Variant();   // 类型都对不上，别再进函数体刷一堆 undefined var
+            return true;
+        }
+        if (genericAllBound(def, bnd)) specializeFunc(def, bnd);
+        else
+        {
+            for (auto &tp : def.typeParams)
+                if (!bnd.count(tp))
+                {
+                    perr("%s: cannot infer %s (no argument mentions it), pass it explicitly\n",
+                         nm.c_str(), tp.c_str());
+                    out = Variant();
+                    return true;
+                }
+        }
+    }
+
+    // 含 yield 的函数：调用时只造一个生成器返回，函数体等第一次 next 才跑（惰性）
+    if (g_exec && def.hasYield)
+    {
+        auto gs = std::make_shared<GenState>();
+        gs->fname = def.name;
+        gs->callLine = callLine;
+        gs->body = def.body;          // 泛型已按调用点特化过
+        gs->defers = def.defers;
+        gs->retVoid = (def.retType == TOK_VOID);
+        gs->modScopeVal = def.modScope;
+        gs->modKey = def.modKey;
+        gs->frame = buildFrame(def, args, anyNamed ? &given : nullptr);
+        out = Variant(gs);
+        return true;
+    }
+
+    std::vector<Var> fr = buildFrame(def, args, anyNamed ? &given : nullptr);
+    frames.push_back(fr);
+    frameLevel.push_back(false);   // 函数帧
+
+    YieldScope __ys;   // 这个调用里的 yield 收集器
+
+    FlowState savedFlow = g_flow;
+    bool savedExec = g_exec;
+    g_flow = FLOW_NORMAL;
+    g_funcDepth++;
+    bool savedRetVoid = g_curRetVoid;
+    g_curRetVoid = (def.retType == TOK_VOID);
+    g_callStack.push_back({def.name, callLine});
+    g_modScope.push_back(def.modScope);
+    g_modCtx.push_back(def.modKey);
+    runWithDefers(*this, def.body, def.defers, def.statics);
+    g_modCtx.pop_back();
+    g_modScope.pop_back();
+    g_curRetVoid = savedRetVoid;
+    if (!g_callStack.empty()) g_callStack.pop_back();
+    g_funcDepth--;
+
+    Variant ret(0LL);
+    if (g_flow == FLOW_RETURN)
+    {
+        ret = g_retVal;
+        g_flow = FLOW_NORMAL;
+    }
+    else g_flow = savedFlow;
+
+    // 引用参数：把函数里改过的值写回调用方的变量
+    for (size_t k = 0; k < def.byRef.size() && k < frames.back().size(); k++)
+    {
+        if (!def.byRef[k]) continue;
+        if (k < argSlots.size() && argSlots[k])
+            *argSlots[k] = varValue(frames.back()[k]);
+        else if (g_exec)
+            perr("argument %d of %s must be a variable (declared as type &name)\n", (int)k + 1, nm.c_str());
+    }
+
+    // 闭包状态：这次调用改过的捕获变量存回函数值，下次调用接着用
+    if (!def.captured.empty())
+    {
+        for (auto &x : frames.back())
+        {
+            auto it = funcs[fidx].captured.find(x.name);
+            if (it != funcs[fidx].captured.end()) it->second = varValue(x);
+        }
+    }
+
+    frames.pop_back();
+    frameLevel.pop_back();
+    g_exec = savedExec;
+
+    // -> 类型：按声明的类型把返回值转一下
+    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
+    else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
+    else if (def.retType == TOK_CHR)   ret = makeChr(ret);
+
+    g_voidCall = ((def.retType == TOK_IDENT && def.retTypeName.empty()) || def.retType == TOK_VOID);   // 没写返回类型 / 写的 void = 空函数
+    out = yieldResult(ret, __ys.buf);
+    return true;
+}
+
+// ---------- 函数值调用：let g = func(x) { ... }; g(1) ----------
+// current 指向 '('，参数在这里解析
+Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
+{
+    ok = false;
+    if (fv.tag != Variant::TAG_FUNC) return Variant(0LL);
+    std::string nm = std::get<std::string>(fv.data);
+    bool bound = isBoundKey(nm);
+    size_t fidx = funcs.size();
+    for (size_t i = 0; i < funcs.size(); i++)
+        if (funcs[i].name == nm) { fidx = i; break; }
+    if (!bound && fidx == funcs.size()) return Variant(0LL);
+    ok = true;
+
+    int callLine = current.line;
+    advance();   // '('
+    std::vector<Variant> args;
+    std::vector<Variant *> argSlots;
+    if (current.type != TOK_RPAREN)
+    {
+        auto takeArg = [&]() {
+            if (current.type == TOK_IDENT)
+            {
+                Lexer::Snap s2 = lex.snapshot();
+                Token tk2 = current;
+                markRecord();
+                std::string vn = current.strVal;
+                advance();
+                bool simple = (current.type == TOK_COMMA || current.type == TOK_RPAREN);
+                lex.restore(s2);
+                current = tk2;
+                rollbackRecord();
+                argSlots.push_back(simple ? findVarRef(vn) : nullptr);
+            }
+            else argSlots.push_back(nullptr);
+            args.push_back(parseExpr());
+        };
+        takeArg();
+        while (current.type == TOK_COMMA) { advance(); takeArg(); }
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else if (g_exec) perr("missing ) in function value call\n");
+
+    if (!g_exec) return Variant(0LL);
+
+    // 方法当值：找回绑定时那个真实对象再调，字段改动会写回原对象
+    if (bound)
+    {
+        BoundMethodRT bm = g_boundMethods[nm];
+        Variant *selfPtr = nullptr;
+        if (bm.livePtr && bm.livePtr->tag == Variant::TAG_OBJ &&
+            std::get<ObjT>(bm.livePtr->data).type == bm.cls)
+            selfPtr = bm.livePtr;
+        if (!selfPtr && bm.live)
+        {
+            Var *root = findVarEntry(bm.varName);
+            if (root)
+            {
+                Variant *cur = varSlot(*root);
+                for (size_t pi = 0; pi < bm.path.size() && cur; pi++)
+                    cur = elemRef(cur, bm.path[pi], false);
+                if (cur && cur->tag == Variant::TAG_OBJ) selfPtr = cur;
+            }
+        }
+        Variant selfCopy;
+        if (!selfPtr)
+        {
+            selfCopy = bm.self;
+            selfPtr = &selfCopy;
+        }
+        bool f2 = false;
+        Variant r = callMethodOn(bm.cls, bm.m, selfPtr, args, f2);
+        if (!f2 && g_exec) perr("%s has no method %s\n", bm.cls.c_str(), bm.m.c_str());
+        g_methodCall = true;
+        return r;
+    }
+
+    if ((int)frames.size() > MAX_CALL_DEPTH)
+    {
+        perr("call too deep (%s)\n", nm.c_str());
+        return Variant(0LL);
+    }
+
+    fidx = chooseOverload(funcs[fidx].name, args, fidx);
+
+    FuncDef def = funcs[fidx];
+
+    std::vector<Var> fr = buildFrame(def, args);
+    frames.push_back(fr);
+    frameLevel.push_back(false);
+
+    YieldScope __ys;   // 函数值调用里的 yield 收集器
+    FlowState savedFlow = g_flow;
+    bool savedExec = g_exec;
+    g_flow = FLOW_NORMAL;
+    g_funcDepth++;
+    bool savedRetVoid = g_curRetVoid;
+    g_curRetVoid = (def.retType == TOK_VOID);
+    g_callStack.push_back({def.name, callLine});
+    g_modScope.push_back(def.modScope);
+    g_modCtx.push_back(def.modKey);
+    runWithDefers(*this, def.body, def.defers, def.statics);
+    g_modCtx.pop_back();
+    g_modScope.pop_back();
+    g_curRetVoid = savedRetVoid;
+    if (!g_callStack.empty()) g_callStack.pop_back();
+    g_funcDepth--;
+
+    Variant ret(0LL);
+    if (g_flow == FLOW_RETURN)
+    {
+        ret = g_retVal;
+        g_flow = FLOW_NORMAL;
+    }
+    else g_flow = savedFlow;
+
+    // 引用参数写回
+    for (size_t k = 0; k < def.byRef.size() && k < frames.back().size(); k++)
+    {
+        if (!def.byRef[k]) continue;
+        if (k < argSlots.size() && argSlots[k])
+            *argSlots[k] = varValue(frames.back()[k]);
+    }
+
+    // 闭包状态：这次调用改过的捕获变量存回函数值，下次调用接着用
+    if (!def.captured.empty())
+    {
+        for (auto &x : frames.back())
+        {
+            auto it = funcs[fidx].captured.find(x.name);
+            if (it != funcs[fidx].captured.end()) it->second = varValue(x);
+        }
+    }
+
+    frames.pop_back();
+    frameLevel.pop_back();
+    g_exec = savedExec;
+
+    if (!def.retTypeName.empty())
+    {
+        g_voidCall = false;
+        return yieldResult(ret, __ys.buf);
+    }
+    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
+    else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
+    else if (def.retType == TOK_CHR)   ret = makeChr(ret);
+    g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
+    return yieldResult(ret, __ys.buf);
+}
+
+void Parser::parseFor()
+{
+    // 循环自带一层作用域：循环变量、体内新声明的变量都活在这里，出了循环就没了
+    // （也让循环里创建的闭包能按值捕获到「当轮」的循环变量）
+    struct LoopScope
+    {
+        LoopScope() { frames.push_back({}); frameLevel.push_back(true); }
+        ~LoopScope() { frames.pop_back(); frameLevel.pop_back(); }
+    } loopScope;
+    bool outer = g_exec;
+    std::string myLabel = g_pendingLabel;
+    g_pendingLabel.clear();
+    bool forceForeach = (current.type == TOK_FOREACH);
+    advance();   // 吃掉 for / foreach
+
+    // init 段可以为空：for ; ; / for , , 都等价于死循环 while 1
+    bool hasInit = !(current.type == TOK_COMMA || current.type == TOK_SEMI);
+    TokenType declType = TOK_IDENT;   // 没写类型就当 IDENT（typedByDecl 原样返回）
+    std::string name;
+
+    if (!hasInit && forceForeach)
+    {
+        perr("need a var name after foreach\n");
+        return;
+    }
+
+    bool exprInit = false;            // for ++i, cond, step：init 是一句表达式，不是声明
+    if (hasInit)
+    {
+        if (current.type == TOK_PLUSPLUS || current.type == TOK_MINUSMINUS)
+        {
+            exprInit = true;
+            parseExpr();
+        }
+        else
+        {
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+        {
+            declType = current.type;
+            advance();
+        }
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a var name after for\n");
+            return;
+        }
+        name = current.strVal;
+        advance();
+        }
+    }
+
+    // for i, v in arr：两个变量时，第一个是下标、第二个是元素
+    bool hasIdx = false;
+    std::string idxName;
+    TokenType idxType = TOK_IDENT;
+    if (hasInit && !exprInit && current.type == TOK_COMMA)
+    {
+        advance();
+        hasIdx = true;
+        idxName = name;
+        idxType = declType;
+        declType = TOK_IDENT;
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+        {
+            declType = current.type;
+            advance();
+        }
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a var name after ','\n");
+            return;
+        }
+        name = current.strVal;
+        advance();
+    }
+
+    // ================= foreach var in 容器 =================
+    if (hasInit && !exprInit && (forceForeach || current.type == TOK_IN))
+    {
+        if (current.type != TOK_IN)
+        {
+            perr("need 'in' after foreach var\n");
+            return;
+        }
+        advance();
+
+        // 容器表达式：开始时求值一次；也支持区间 0..n / 0..=n
+        Variant cont = parseExpr();
+        bool isRange = (current.type == TOK_DOTDOT || current.type == TOK_DOTDOTEQ);
+        bool rangeIncl = (current.type == TOK_DOTDOTEQ);
+        Variant rangeEnd(0LL);
+        if (isRange)
+        {
+            advance();
+            rangeEnd = parseExpr();
+        }
+
+        // 区间可带步长：0..10 step 2 / 10..0 step -2；不给就按方向自动 ±1
+        long long stepVal = 1;
+        bool hasStep = false;
+        if (isRange && current.type == TOK_IDENT && current.strVal == "step")
+        {
+            advance();
+            hasStep = true;
+            stepVal = toInt(parseExpr());
+            if (stepVal == 0)
+            {
+                if (g_exec) perr("range step cannot be 0\n");
+                stepVal = 1;
+            }
+        }
+
+        if (isRange)
+        {
+            // 区间当场展开成数组：0..n 右开，0..=n 右闭
+            long long s0 = toInt(cont);
+            long long e0 = toInt(rangeEnd);
+            if (!hasStep && s0 > e0) stepVal = -1;
+            if (rangeIncl) e0 += (stepVal > 0 ? 1 : -1);
+            long long total = (e0 > s0) ? (e0 - s0) : (s0 - e0);
+            long long steps = (total + (stepVal > 0 ? stepVal : -stepVal) - 1) / (stepVal > 0 ? stepVal : -stepVal);
+            if (steps > 1000000)
+            {
+                if (g_exec) perr("range too large (%lld)\n", steps);
+                e0 = s0;
+            }
+            ArrayT seq;
+            if (stepVal > 0)
+                for (long long k = s0; k < e0; k += stepVal) seq.push_back(Variant(k));
+            else
+                for (long long k = s0; k > e0; k += stepVal) seq.push_back(Variant(k));
+            cont = Variant(seq);
+        }
+
+        // 快照一次：body 里改容器（remove / push / clear）不会让遍历错位
+        Variant iterSrc = cont;
+        if (cont.tag == Variant::TAG_ARRAY) iterSrc = Variant(arrCopy(cont));
+        else if (cont.tag == Variant::TAG_DICT) iterSrc = Variant(dictCopy(cont));
+
+        bool brace;
+        if (current.type == TOK_COLON) brace = false;
+        else if (current.type == TOK_LBRACE) brace = true;
+        else
+        {
+            perr("need ':' or '{' after foreach ... in ...\n");
+            return;
+        }
+
+        // 生成器：边取边跑（真惰性），不预先展开成数组
+        if (iterSrc.tag == Variant::TAG_GEN)
+        {
+            std::shared_ptr<GenState> gs = std::get<std::shared_ptr<GenState>>(iterSrc.data);
+            advance();   // 吃掉 ':' / '{'
+
+            bool hasFirst = outer && genNext(gs);
+            if (hasFirst)
+            {
+                if (hasIdx) declareLocal(idxName, typedByDecl(idxType, Variant(0LL)));
+                declareLocal(name, typedByDecl(declType, gs->value));
+            }
+
+            std::vector<Token> bodyToks;
+            bool savedRec2 = lex.recording;
+            g_loopDepth++;   // 第一轮就地执行，体里的 break/continue 要算数
+            lex.recFrames.push_back(&bodyToks);
+            lex.recording = true;
+            if (brace) parseBraceBody(hasFirst);
+            else parseSuite(hasFirst);
+            lex.recFrames.pop_back();
+            lex.recording = savedRec2;
+            g_loopDepth--;
+
+            std::vector<Token> elseToks;
+            bool hasElse = parseLoopElse(elseToks);
+
+            if (!outer) return;
+            if (g_flow == FLOW_RETURN) return;
+            if (g_flow == FLOW_BREAK)
+            {
+                if (flowPassesOut(myLabel)) return;
+                g_breakLabel.clear();
+                g_flow = FLOW_NORMAL;
+                return;
+            }
+            g_flow = FLOW_NORMAL;
+
+            bool broke = false;
+            long long idxNo = 1;
+            g_loopDepth++;
+            while (genNext(gs))
+            {
+                if (hasIdx) refreshLoopBox(idxName);
+                refreshLoopBox(name);
+                if (hasIdx) declareLocal(idxName, typedByDecl(idxType, Variant(idxNo)));
+                declareLocal(name, typedByDecl(declType, gs->value));
+                idxNo++;
+                execTokenBlock(bodyToks);
+                if (g_flow == FLOW_RETURN) break;
+                if (g_flow == FLOW_BREAK)
+                {
+                    if (flowPassesOut(myLabel)) { g_loopDepth--; return; }
+                    g_breakLabel.clear();
+                    g_flow = FLOW_NORMAL;
+                    broke = true;
+                    break;
+                }
+                if (g_flow == FLOW_CONTINUE)
+                {
+                    if (flowPassesOut(myLabel)) break;
+                    g_breakLabel.clear();
+                    g_flow = FLOW_NORMAL;
+                }
+            }
+            g_loopDepth--;
+            if (hasElse && !broke && g_flow == FLOW_NORMAL) execTokenBlock(elseToks);
+            return;
+        }
+
+        int count = 0;
+        if (iterSrc.tag == Variant::TAG_ARRAY) count = (int)arrOf(iterSrc).size();
+        else if (iterSrc.tag == Variant::TAG_STR) count = utf8Len(std::get<std::string>(iterSrc.data));
+        else if (iterSrc.tag == Variant::TAG_DICT) count = (int)dictOf(iterSrc).size();
+        else if (g_exec) perr("foreach needs an array, dict or a string\n");
+
+        advance();   // 吃掉 ':' / '{'
+
+        bool runFirst = outer && count > 0;
+        Variant firstElem(0LL);
+        Variant firstIdx(0LL);
+        if (runFirst)
+        {
+            foreachPair(iterSrc, 0, hasIdx, firstIdx, firstElem);
+            if (hasIdx) declareLocal(idxName, typedByDecl(idxType, firstIdx));
+            declareLocal(name, typedByDecl(declType, firstElem));
+        }
+
+        g_loopDepth++;   // 第一轮是就地执行，体里的 break/continue 要算数
+        std::vector<Token> bodyToks;
+        bool savedRec2 = lex.recording;
+        lex.recFrames.push_back(&bodyToks);
+        lex.recording = true;
+        if (brace) parseBraceBody(runFirst);
+        else parseSuite(runFirst);
+        lex.recFrames.pop_back();
+        lex.recording = savedRec2;
+        g_loopDepth--;
+
+        std::vector<Token> elseToks;
+        bool hasElse = parseLoopElse(elseToks);
+
+        if (!outer) return;   // 不执行的分支里，只解析一遍
+        if (g_flow == FLOW_RETURN) return;
+        if (g_flow == FLOW_BREAK)
+        {
+            if (flowPassesOut(myLabel)) return;
+            g_breakLabel.clear();
+            g_flow = FLOW_NORMAL;
+            return;          // break 出来的不跑 else
+        }
+        g_flow = FLOW_NORMAL;
+
+        bool broke = false;
+        g_loopDepth++;
+        for (int i = 1; i < count; i++)
+        {
+            Variant c2 = iterSrc;
+
+            Variant elem(0LL);
+            Variant idx(0LL);
+            foreachPair(c2, i, hasIdx, idx, elem);
+            if (hasIdx) refreshLoopBox(idxName);
+            refreshLoopBox(name);
+            if (hasIdx) declareLocal(idxName, typedByDecl(idxType, idx));
+            declareLocal(name, typedByDecl(declType, elem));
+
+            execTokenBlock(bodyToks);
+            if (g_flow == FLOW_RETURN) break;
+            if (g_flow == FLOW_BREAK)
+            {
+                if (flowPassesOut(myLabel)) { g_loopDepth--; return; }
+                g_breakLabel.clear();
+                g_flow = FLOW_NORMAL;
+                broke = true;
+                break;
+            }
+            if (g_flow == FLOW_CONTINUE)
+            {
+                if (flowPassesOut(myLabel)) break;
+                g_breakLabel.clear();
+                g_flow = FLOW_NORMAL;
+            }
+        }
+        g_loopDepth--;
+        if (hasElse && !broke && g_flow == FLOW_NORMAL)
+            execTokenBlock(elseToks);
+        return;
+    }
+
+    // ================= for init , cond , step =================
+    if (hasInit && !exprInit)
+    {
+        if (current.type != TOK_EQ)
+        {
+            perr("need '=' after for var\n");
+            return;
+        }
+        advance();
+        Variant initVal = parseExpr();
+        if (outer)
+        {
+            // 不写类型（for n = 0）时，若外层已有同名变量，就复用/改写它，
+            // 而不是在循环作用域里新开一个把外层遮住
+            bool reused = false;
+            if (declType == TOK_IDENT)
+            {
+                for (int f = (int)frames.size() - 2; f >= 0 && !reused; f--)
+                {
+                    for (auto &x : frames[f])
+                        if (x.name == name) { varAssign(x, initVal); reused = true; break; }
+                    if (!frameLevel[f]) break;
+                }
+                if (!reused)
+                    for (auto &x : scope)
+                        if (x.name == name) { varAssign(x, initVal); reused = true; break; }
+            }
+            if (!reused) declareLocal(name, typedByDecl(declType, initVal));
+        }
+    }
+
+    if (current.type == TOK_COMMA || current.type == TOK_SEMI) advance();
+    else { perr("need ',' or ';' after for init\n"); return; }
+
+    // 条件：可以为空（空 = 恒真）
+    bool hasCond = !(current.type == TOK_COMMA || current.type == TOK_SEMI);
+    std::vector<Token> condToks;
+    Variant cond(1LL);
+    if (hasCond)
+    {
+        bool savedRec = lex.recording;
+        lex.recFrames.push_back(&condToks);
+        lex.recording = true;
+        cond = parseExpr();
+        lex.recFrames.pop_back();
+        lex.recording = savedRec;
+    }
+
+    if (current.type == TOK_COMMA || current.type == TOK_SEMI) advance();
+    else { perr("need ',' or ';' after for condition\n"); return; }
+
+    // step：可以为空；只解析不执行，录下来每轮重放
+    bool hasStep = !(current.type == TOK_COLON || current.type == TOK_LBRACE);
+    std::vector<Token> stepToks;
+    if (hasStep)
+    {
+        bool savedRec2 = lex.recording;
+        bool savedExec = g_exec;
+        lex.recFrames.push_back(&stepToks);
+        lex.recording = true;
+        g_exec = false;
+        parseStmt();
+        g_exec = savedExec;
+        lex.recFrames.pop_back();
+        lex.recording = savedRec2;
+    }
+
+    bool brace;
+    if (current.type == TOK_COLON) brace = false;
+    else if (current.type == TOK_LBRACE) brace = true;
+    else { perr("need ':' or '{' after for header\n"); return; }
+
+    bool runFirst = outer && isTruthy(cond);
+    advance();   // 吃掉 ':' / '{'
+
+    g_loopDepth++;
+    std::vector<Token> bodyToks;
+    bool savedRec3 = lex.recording;
+    lex.recFrames.push_back(&bodyToks);
+    lex.recording = true;
+    if (brace) parseBraceBody(runFirst);
+    else parseSuite(runFirst);
+    lex.recFrames.pop_back();
+    lex.recording = savedRec3;
+    g_loopDepth--;
+
+    std::vector<Token> elseToks;
+    bool hasElse = parseLoopElse(elseToks);
+
+    if (!outer) return;
+    if (g_flow == FLOW_RETURN) return;
+    if (g_flow == FLOW_BREAK)
+    {
+        if (flowPassesOut(myLabel)) return;
+        g_breakLabel.clear();
+        g_flow = FLOW_NORMAL;
+        return;          // break 出来的不跑 else
+    }
+    g_flow = FLOW_NORMAL;
+
+    bool broke = false;
+    g_loopDepth++;
+    // 三个回放用的 Lexer 只在进循环前建一次，每轮只重置下标复用：
+    // 每轮新建 Lexer（容器分配）在百万级循环里是主要开销
+    Lexer stepLex("");
+    stepLex.replayMode = true;
+    stepLex.replaySrc = &stepToks;
+    Lexer condLex("");
+    condLex.replayMode = true;
+    condLex.replaySrc = &condToks;
+    Lexer bodyLex("");
+    bodyLex.replayMode = true;
+    bodyLex.replaySrc = &bodyToks;
+    while (true)
+    {
+        if (hasStep) { stepLex.replayIdx = 0; execTokenBlockWith(stepLex); }   // continue 也会落到这里（先做 step 再判条件）
+        if (g_flow == FLOW_RETURN) break;
+        if (g_flow == FLOW_BREAK)
+        {
+            if (flowPassesOut(myLabel)) { g_loopDepth--; return; }
+            g_breakLabel.clear();
+            g_flow = FLOW_NORMAL;
+            broke = true;
+            break;
+        }
+        if (g_flow == FLOW_CONTINUE)
+        {
+            if (flowPassesOut(myLabel)) break;
+            g_breakLabel.clear();
+        }
+        g_flow = FLOW_NORMAL;
+
+        if (hasCond)
+        {
+            condLex.replayIdx = 0;
+            Parser cp(condLex);
+            if (!isTruthy(cp.parseExpr())) break;
+        }
+
+        refreshLoopBox(name);
+        bodyLex.replayIdx = 0;
+        execTokenBlockWith(bodyLex);
+        if (g_flow == FLOW_RETURN) break;
+        if (g_flow == FLOW_BREAK)
+        {
+            if (flowPassesOut(myLabel)) { g_loopDepth--; return; }
+            g_breakLabel.clear();
+            g_flow = FLOW_NORMAL;
+            broke = true;
+            break;
+        }
+        if (g_flow == FLOW_CONTINUE)
+        {
+            if (flowPassesOut(myLabel)) break;
+            g_breakLabel.clear();
+        }
+        g_flow = FLOW_NORMAL;
+    }
+    g_loopDepth--;
+    if (hasElse && !broke && g_flow == FLOW_NORMAL)
+        execTokenBlock(elseToks);
+}
+
+void Parser::parseIf(bool alreadyTaken)
+{
+    advance();   // 吃掉 if
+    Variant cond = parseExpr();
+    bool taken = !alreadyTaken && isTruthy(cond) && g_exec;
+    bool anyTaken = taken || alreadyTaken;
+
+    if (current.type == TOK_COLON)
+    {
+        advance();
+        parseSuite(taken);
+    }
+    else if (current.type == TOK_LBRACE)
+    {
+        parseBraceSuite(taken);
+    }
+    else
+    {
+        perr("need ':' or '{' after if condition\n");
+        return;
+    }
+    if (g_flow != FLOW_NORMAL) anyTaken = true;   // 命中的分支里 break/continue 了
+
+    // elif 链
+    while (true)
+    {
+        skipSeparators();
+        if (current.type == TOK_ELIF)
+        {
+            advance();
+            Variant c2 = parseExpr();
+            bool t2 = !anyTaken && g_exec && isTruthy(c2);
+            anyTaken = anyTaken || t2;
+
+            if (current.type == TOK_COLON) { advance(); parseSuite(t2); }
+            else if (current.type == TOK_LBRACE) parseBraceSuite(t2);
+            else { perr("need ':' or '{' after elif condition\n"); return; }
+            if (g_flow != FLOW_NORMAL) anyTaken = true;   // 分支里 break/continue 了，后面的分支不再跑
+            continue;
+        }
+        if (current.type == TOK_ELSE)
+        {
+            advance();
+            bool t3 = !anyTaken && g_flow == FLOW_NORMAL;
+            if (current.type == TOK_IF)          // else if：当成嵌套 if，把已命中状态带下去
+            {
+                parseIf(!t3);
+                return;
+            }
+            if (current.type == TOK_COLON) { advance(); parseSuite(t3); }
+            else if (current.type == TOK_LBRACE) parseBraceSuite(t3);
+            else perr("need ':' or '{' after else\n");
+        }
+        break;
+    }
+}
+
+// 标准运算符 token → 符号串（operator 定义时兜底用：万一 rawOpNext 被探测消耗掉了）
+static std::string stdOpTokenSym(TokenType t)
+{
+    switch (t)
+    {
+        case TOK_PLUS: return "+";
+        case TOK_MINUS: return "-";
+        case TOK_STAR: return "*";
+        case TOK_SLASH: return "/";
+        case TOK_PERCENT: return "%";
+        case TOK_POW: return "**";
+        case TOK_EQEQ: return "==";
+        case TOK_NEQ: return "!=";
+        case TOK_LT: return "<";
+        case TOK_GT: return ">";
+        case TOK_LE: return "<=";
+        case TOK_GE: return ">=";
+        case TOK_AND: return "&&";
+        case TOK_OR: return "||";
+        case TOK_BITAND: return "&";
+        case TOK_BITOR: return "|";
+        case TOK_XOR: return "^";
+        case TOK_TILDE: return "~";
+        case TOK_NOT: return "!";
+        case TOK_SHL: return "<<";
+        case TOK_SHR: return ">>";
+        case TOK_NULLCOALESCE: return "??";
+        default: return "";
+    }
+}
+
+// operator+ (int a, int b) -> int { ... }
+// operator-(P a) -> P { ... }            一元
+// operator%% (int a, int b) -> int { ... }  全新的符号（先定义后使用）
+void Parser::parseOperatorDef()
+{
+    advance();   // 吃掉 operator
+    std::string sym;
+    bool ateSym = false;
+    if (current.type == TOK_USEROP) sym = current.strVal;
+    else if (current.type == TOK_LBRACK)
+    {
+        // operator[]：下标重载，符号是 "[]"
+        advance();
+        if (current.type != TOK_RBRACK)
+        {
+            perr("need ']' to make operator[]\n");
+            return;
+        }
+        advance();
+        sym = "[]";
+        ateSym = true;
+    }
+    else if (current.type == TOK_LPAREN)
+    {
+        // operator()：调用重载，符号是 "()"；后面紧跟的 '(' 才是形参列表
+        advance();
+        if (current.type != TOK_RPAREN)
+        {
+            perr("need ')' to make operator()\n");
+            return;
+        }
+        advance();
+        sym = "()";
+        ateSym = true;
+    }
+    else sym = stdOpTokenSym(current.type);
+    if (sym.empty())
+    {
+        perr("need an operator symbol after operator\n");
+        return;
+    }
+    int symLine = current.line;
+    if (!ateSym) advance();
+
+    FuncDef fd;
+    if (current.type != TOK_LPAREN)
+    {
+        perr("need '(' after operator %s\n", sym.c_str());
+        return;
+    }
+    advance();
+
+    while (current.type != TOK_RPAREN)
+    {
+        TokenType t = TOK_IDENT;
+        std::string ptd;
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR ||
+            current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+        {
+            t = current.type;
+            ptd = parseTypeDesc();
+        }
+        else if (current.type == TOK_IDENT)
+        {
+            std::string cls = scanClassPath();
+            if (!cls.empty()) ptd = cls;
+        }
+        bool byRef = false;
+        if (current.type == TOK_BITAND) { byRef = true; advance(); }   // int &x
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a param name in operator %s\n", sym.c_str());
+            return;
+        }
+        std::string pname = current.strVal;
+        advance();
+        fd.params.push_back({t, pname});
+        fd.paramTypeName.push_back(ptd);
+        fd.byRef.push_back(byRef);
+        fd.hasDefault.push_back(false);
+        fd.defaults.push_back(Variant(0LL));
+        fd.defaultToks.push_back({});
+        fd.paramNames.push_back(pname);
+        if (current.type == TOK_COMMA) advance();
+        else break;
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else { perr("operator params missing )\n"); return; }
+
+    // -> 返回类型
+    if (current.type == TOK_ARROW)
+    {
+        advance();
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR ||
+            current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR ||
+            current.type == TOK_VOID || current.type == TOK_FUNC)
+        {
+            fd.retType = current.type;
+            if (current.type == TOK_INT && current.strVal == "bool") fd.retTypeName = "bool";   // -> bool：返回 true/false
+            advance();
+            skipTypeArgs();
+        }
+        else if (current.type == TOK_IDENT)
+        {
+            std::string cls = scanClassPath();
+            if (cls.empty()) { cls = current.strVal; advance(); }
+            fd.retTypeName = cls;
+        }
+        else
+        {
+            perr("need a type after ->\n");
+            return;
+        }
+    }
+
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' for operator body\n");
+        return;
+    }
+    advance();
+
+    int arity = (int)fd.params.size();
+    // 同一符号可以被不同类型各重载一份，所以注册名带序号，避免互相覆盖
+    std::string key = sym + "#" + std::to_string(arity);
+    int seq = (int)g_userOps[key].size();
+    std::string regName = "op@" + sym + "@" + std::to_string(arity) + "#" + std::to_string(seq);
+    fd.name = regName;
+
+    size_t fdIdx = funcs.size();
+    funcs.push_back(fd);
+    fdIdx = funcs.size() - 1;
+
+    // 登记到符号表：一是给 Lexer 认这个符号，二是给求值时查
+    {
+        auto &lst = g_userOps[key];
+        bool have = false;
+        for (auto &x : lst) if (x == regName) { have = true; break; }
+        if (!have) lst.push_back(regName);
+    }
+    g_userOpSyms.insert(sym);
+    if (isStdOpSym(sym)) g_userOpSyms.erase(sym);   // 标准符号不需要词法层插手
+
+    // 函数体：只解析不执行，token 录下来，调用时重放
+    bool savedExec = g_exec;
+    bool savedRec = lex.recording;
+    g_curDefers = &fd.defers; g_curStatics = &fd.statics;
+    g_exec = false;
+    lex.recFrames.push_back(&fd.body);
+    lex.recording = true;
+    g_funcDepth++;
+    g_loopDepth++;
+    g_switchDepth++;
+    parseBraceBody(false, false);
+    g_switchDepth--;
+    g_loopDepth--;
+    g_funcDepth--;
+    lex.recFrames.pop_back();
+    lex.recording = savedRec;
+    g_curDefers = nullptr;
+    g_curStatics = nullptr;
+    g_exec = savedExec;
+
+    for (auto &sv : fd.statics) sv.key = regName + "::" + sv.name;
+    funcs[fdIdx] = fd;
+    (void)symLine;
+}
+
+// ---------- 断点调试（esc --debug 脚本 [--break 5] [--break 12,20]） ----------
+// 做法很直接：每条语句执行前看一眼「这一行有没有断点 / 是不是刚按了下一步」，命中就停下来进小 REPL。
+// 因为挂在 parseStmt 上，函数体、循环每一轮、import 进来的模块语句都能停。
+bool g_debugMode = false;
+std::set<int> g_breakpoints;
+bool g_debugStepOnce = false;    // 下一步：执行完当前语句就停在下一句
+bool g_debugBusy = false;        // 正在 REPL 里（防重入）
+bool g_debugEOF = false;         // stdin 断了：后面不再停，直接跑完
+std::vector<std::string> g_dbgSrcLines;
+
+static void dbgHelp()
+{
+    printf("  n / s        下一步（进函数）\n");
+    printf("  c            继续到下一个断点\n");
+    printf("  p <表达式>    求值并打印，如 p x + 1\n");
+    printf("  v            看当前可见变量\n");
+    printf("  b <行号>      加断点        db <行号>  删断点        bl  列断点\n");
+    printf("  l            看当前行附近的源码\n");
+    printf("  bt           调用栈\n");
+    printf("  q            结束调试\n");
+}
+
+static void dbgShowLine(int ln, int ctx)
+{
+    int from = std::max(1, ln - ctx);
+    int to = std::min((int)g_dbgSrcLines.size(), ln + ctx);
+    for (int k = from; k <= to; k++)
+        printf("%s%4d | %s\n", k == ln ? "-> " : "   ", k, g_dbgSrcLines[k - 1].c_str());
+}
+
+static void dbgRepl(int ln)
+{
+    printf("\n[break] 第 %d 行\n", ln);
+    dbgShowLine(ln, 1);
+    std::string cmd;
+    while (true)
+    {
+        printf("(dbg) ");
+        fflush(stdout);
+        if (!std::getline(std::cin, cmd))
+        {
+            printf("\n[debug] 输入结束，后面的断点不再停\n");
+            g_debugEOF = true;
+            g_debugStepOnce = false;
+            return;
+        }
+        while (!cmd.empty() && (cmd.back() == '\r' || cmd.back() == '\n')) cmd.pop_back();
+        std::string t = cmd;
+        while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.erase(t.begin());
+        if (t.empty()) continue;
+
+        if (t == "n" || t == "next" || t == "s" || t == "step")
+        {
+            g_debugStepOnce = true;
+            return;
+        }
+        if (t == "c" || t == "continue")
+        {
+            g_debugStepOnce = false;
+            return;
+        }
+        if (t == "q" || t == "quit" || t == "exit")
+        {
+            printf("[debug] 停止\n");
+            throw EscFatal{0};
+        }
+        if (t == "v" || t == "vars" || t == "locals")
+        {
+            bool any = false;
+            for (int f = (int)frames.size() - 1; f >= 0; f--)
+                for (auto &v : frames[f])
+                {
+                    printf("  %-22s = %s\n", v.name.c_str(), toStr(varValue(v)).c_str());
+                    any = true;
+                }
+            for (auto &v : scope)
+            {
+                printf("  %-22s = %s\n", v.name.c_str(), toStr(varValue(v)).c_str());
+                any = true;
+            }
+            if (!any) printf("  (没有可见变量)\n");
+            continue;
+        }
+        if (t == "bl" || t == "breaks")
+        {
+            if (g_breakpoints.empty()) printf("  (没有断点)\n");
+            for (int b : g_breakpoints) printf("  第 %d 行\n", b);
+            continue;
+        }
+        if (t.rfind("b ", 0) == 0)
+        {
+            int n = atoi(t.c_str() + 2);
+            if (n <= 0) printf("  用法：b 行号\n");
+            else { g_breakpoints.insert(n); printf("  断点已加：第 %d 行\n", n); }
+            continue;
+        }
+        if (t.rfind("db ", 0) == 0)
+        {
+            int n = atoi(t.c_str() + 3);
+            if (g_breakpoints.erase(n)) printf("  断点已删：第 %d 行\n", n);
+            else printf("  这一行没有断点\n");
+            continue;
+        }
+        if (t == "l" || t == "list")
+        {
+            dbgShowLine(ln, 3);
+            continue;
+        }
+        if (t == "bt" || t == "stack")
+        {
+            if (g_callStack.empty()) printf("  (在顶层)\n");
+            for (int i = (int)g_callStack.size() - 1; i >= 0; i--)
+                printf("  in %s() (called at line %d)\n",
+                       g_callStack[i].func.c_str(), g_callStack[i].line);
+            continue;
+        }
+        if (t.rfind("p ", 0) == 0)
+        {
+            std::string expr = t.substr(2);
+            Lexer le(expr);
+            Parser pe(le);
+            Variant v = pe.parseExpr();
+            printf("  %s\n", toStr(v).c_str());
+            continue;
+        }
+        if (t == "h" || t == "help" || t == "?")
+        {
+            dbgHelp();
+            continue;
+        }
+        printf("  不认识的命令，按 h 看帮助\n");
+    }
+}
+
+// 语句执行前的钩子：断点命中或「下一步」就停
+static void dbgHook(int ln)
+{
+    if (!g_debugMode || g_debugEOF || g_debugBusy) return;
+    bool hit = g_breakpoints.count(ln) > 0;
+    if (!hit && !g_debugStepOnce) return;
+    g_debugStepOnce = false;
+    g_debugBusy = true;
+    dbgRepl(ln);
+    g_debugBusy = false;
+}
+
+void Parser::parseStmt()
+{
+    // --debug：每条语句执行前看一眼断点 / 单步（录制、预扫阶段不触发）
+    if (g_debugMode && g_exec) dbgHook(current.line);
+    // --trace：每条语句执行前打一行位置（录制/预扫阶段不打）
+    if (g_trace && g_exec)
+    {
+        printf("  [trace] %d:%d  %s\n", current.line, current.col,
+               current.type == TOK_IDENT ? current.strVal.c_str() : "");
+    }
+    // operator+ (int a, int b) -> int { ... }：顶层运算符重载（含全新的符号）
+    if (current.type == TOK_IDENT && current.strVal == "operator")
+    {
+        parseOperatorDef();
+        return;
+    }
+    // export 修饰下一个顶层定义（func / class / struct / enum / 变量）
+    if (current.type == TOK_IDENT && current.strVal == "export")
+    {
+        advance();
+        g_exportNext = true;
+        parseStmt();
+        g_exportNext = false;
+        return;
+    }
+    // if / elif / else
+    if (current.type == TOK_IF)
+    {
+        parseIf();
+        return;
+    }
+    // namespace 名字 { ... }
+    if (current.type == TOK_NAMESPACE)
+    {
+        parseNamespace();
+        return;
+    }
+    // pass：空语句，什么都不做（占位用）
+    if (current.type == TOK_PASS)
+    {
+        advance();
+        return;
+    }
+    // yield 值：交给当前函数的收集器（函数结束时整体作为返回值）
+    if (current.type == TOK_IDENT && current.strVal == "yield")
+    {
+        parseYield();
+        return;
+    }
+    // using 别名 replace 目标：给名字起个别号，两个名字都能正常用
+    if (current.type == TOK_IDENT && current.strVal == "using")
+    {
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        markRecord();
+        advance();                     // using
+        std::string al, tg;
+        bool ok = false;
+        if (current.type == TOK_IDENT)
+        {
+            al = current.strVal;
+            advance();
+            if (current.type == TOK_IDENT && current.strVal == "replace")
+            {
+                advance();
+                // 目标可以是名字、内置函数名，也可以是 str/int/float/chr 这类转换名
+                if (current.type == TOK_IDENT || current.type == TOK_STR || current.type == TOK_INT ||
+                    current.type == TOK_FLOAT || current.type == TOK_CHR)
+                {
+                    tg = current.strVal;
+                    advance();
+                    ok = true;
+                }
+            }
+        }
+        if (!ok)
+        {
+            bool hadAliasName = !al.empty();   // 读到了名字，说明确实是 using 语句，只是写错了
+            lex.restore(s0);
+            current = t0;
+            rollbackRecord();
+            if (hadAliasName && g_exec)
+            {
+                perr("expected: using 别名 replace 目标\n");
+                return;
+            }
+        }
+        else
+        {
+            if (g_exec) registerAlias(al, tg);
+            return;
+        }
+    }
+    // static int n = 0：函数级静态局部变量（跨调用保持）
+    if (current.type == TOK_IDENT && current.strVal == "static")
+    {
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        markRecord();
+        advance();      // static
+        TokenType st = TOK_IDENT;
+        bool okProbe = false;
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_CHR || current.type == TOK_STR ||
+            current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR)
+        { st = current.type; advance(); }
+        else if (current.type == TOK_IDENT) advance();   // 类名类型
+        if (current.type == TOK_IDENT) okProbe = true;
+        if (!okProbe)
+        {
+            lex.restore(s0);
+            current = t0;
+            rollbackRecord();
+        }
+        else
+        {
+            std::string vn = current.strVal;
+            advance();
+            std::vector<Token> dtoks;
+            if (current.type == TOK_EQ)
+            {
+                advance();
+                bool savedRec = lex.recording;
+                bool savedG = g_exec;
+                g_exec = false;
+                lex.recFrames.push_back(&dtoks);
+                lex.recording = true;
+                parseExpr();
+                lex.recording = savedRec;
+                lex.recFrames.pop_back();
+                g_exec = savedG;
+            }
+            if (g_curStatics)
+            {
+                StaticVar sv;
+                sv.name = vn;
+                sv.type = st;
+                sv.defToks = dtoks;
+                sv.key = "";     // parseFunc/parseMethodDef 录完再补（那时才知道函数名）
+                bool dup = false;
+                for (auto &x : *g_curStatics)
+                    if (x.name == vn) { dup = true; break; }
+                if (!dup) g_curStatics->push_back(sv);
+            }
+            rollbackRecord();     // 声明语句本身不进函数体（值由 runWithDefers 注入）
+            return;
+        }
+    }
+    // defer { ... }：函数出口统一执行（后写的先执行）
+    if (current.type == TOK_IDENT && current.strVal == "defer")
+    {
+        bool canDefer = !g_deferFrames.empty();
+        if (!canDefer && g_exec) perr("defer only works inside a func\n");
+        markRecord();          // 连 "defer"/"{" 也要从外层 body 里删掉
+        advance();             // 吃掉 defer
+        if (current.type != TOK_LBRACE)
+        {
+            if (g_exec) perr("need '{' after defer\n");
+            rollbackRecord();
+            return;
+        }
+        advance();             // 吃掉 '{'（在开录之前，块内容里就不会有它）
+        std::vector<Token> dts;
+        bool savedRec = lex.recording;
+        lex.recFrames.push_back(&dts);
+        lex.recording = true;
+        bool savedG = g_exec;
+        g_exec = false;
+        parseBraceBody(false, false);
+        g_exec = savedG;
+        lex.recording = savedRec;
+        lex.recFrames.pop_back();
+        std::vector<Token> copy = dts;
+        rollbackRecord();      // 这段 token 不要留在外层函数体里（出口才跑）
+        if (g_curDefers) g_curDefers->push_back(copy);
+        else if (canDefer) g_deferFrames.back().push_back(copy);
+        return;
+    }
+    // while
+    if (current.type == TOK_WHILE)
+    {
+        parseWhile();
+        return;
+    }
+    // do ... while
+    if (current.type == TOK_DO)
+    {
+        parseDo();
+        return;
+    }
+    // switch
+    if (current.type == TOK_SWITCH)
+    {
+        parseSwitch();
+        return;
+    }
+    // func 定义
+    if (current.type == TOK_FUNC)
+    {
+        parseFunc();
+        return;
+    }
+    // return
+    if (current.type == TOK_RETURN)
+    {
+        advance();
+        bool hasValue = !(current.type == TOK_NEWLINE || current.type == TOK_SEMI ||
+                          current.type == TOK_RBRACE || current.type == TOK_EOF ||
+                          current.type == TOK_DEDENT || current.type == TOK_ELSE ||
+                          current.type == TOK_ELIF || current.type == TOK_CASE);
+        Variant rv(0LL);
+        if (hasValue)
+            rv = parseExpr();
+            // return 1, 2：多值返回打包成数组
+            if (current.type == TOK_COMMA)
+            {
+                ArrayT multi;
+                multi.push_back(rv);
+                while (current.type == TOK_COMMA)
+                {
+                    advance();
+                    multi.push_back(parseExpr());
+                }
+                rv = Variant(multi);
+            }
+        if (!g_exec) return;                 // 没命中的分支里不算数
+        if (g_funcDepth == 0)
+        {
+            perr("return outside func\n");
+            return;
+        }
+        if (hasValue && g_curRetVoid)
+            perr("this function is declared -> void; return without a value\n");
+        g_retVal = rv;
+        g_flow = FLOW_RETURN;
+        return;
+    }
+    // for / foreach
+    if (current.type == TOK_FOR || current.type == TOK_FOREACH)
+    {
+        parseFor();
+        return;
+    }
+    // global a, b：函数里声明「这几个名字指全局」
+    if (current.type == TOK_GLOBAL)
+    {
+        advance();
+        while (current.type == TOK_IDENT)
+        {
+            std::string nm = current.strVal;
+            advance();
+            if (g_exec)
+            {
+                g_globalDecls.insert(nm);
+                if (g_shared.find(nm) == g_shared.end())
+                {
+                    // 第一次声明：把这个名字原有的值搬进共享表，各文件看到的就是同一份
+                    Variant init(0LL);
+                    bool got = false;
+                    if (!frames.empty())
+                        for (auto &x : frames.back())
+                            if (x.name == nm) { init = varValue(x); got = true; break; }
+                    if (!got)
+                        for (auto &x : scope)
+                            if (x.name == nm) { init = varValue(x); got = true; break; }
+                    if (!got && !g_modScope.empty() && g_modScope.back())
+                    {
+                        auto it = g_modScope.back()->find(nm);
+                        if (it != g_modScope.back()->end()) init = it->second;
+                    }
+                    g_shared[nm] = makeVar(nm, init);
+                }
+            }
+            // 可选初始化：global x = 0
+            if (current.type == TOK_EQ)
+            {
+                advance();
+                Variant v = parseExpr();
+                if (g_exec) setVar(nm, v);
+            }
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
+        }
+        return;
+    }
+    // fallthrough：switch 里接着执行下一个分支
+    if (current.type == TOK_FALLTHROUGH)
+    {
+        advance();
+        if (g_exec) g_fallThrough = true;
+        return;
+    }
+    // try / catch
+    if (current.type == TOK_TRY)
+    {
+        parseTry();
+        return;
+    }
+    // import "file.esc"
+    if (current.type == TOK_IMPORT)
+    {
+        parseImport();
+        return;
+    }
+    // 标签：outer: while ...
+    if (current.type == TOK_IDENT && isLoopLabelAhead())
+    {
+        g_pendingLabel = current.strVal;
+        advance();   // 标签名
+        advance();   // ':'
+        if (current.type == TOK_WHILE) parseWhile();
+        else if (current.type == TOK_DO) parseDo();
+        else parseFor();
+        return;
+    }
+    // break / continue
+    if (current.type == TOK_BREAK || current.type == TOK_CONTINUE)
+    {
+        bool isBreak = (current.type == TOK_BREAK);
+        advance();
+        std::string lbl;
+        if (current.type == TOK_IDENT)
+        {
+            lbl = current.strVal;   // break outer
+            advance();
+        }
+        if (!g_exec) return;                 // 没命中的分支里不算数
+        if (g_loopDepth == 0)
+        {
+            if (!isBreak || g_switchDepth == 0)
+            {
+                perr("%s outside loop\n", isBreak ? "break" : "continue");
+                return;
+            }
+        }
+        g_breakLabel = lbl;
+        g_flow = isBreak ? FLOW_BREAK : FLOW_CONTINUE;
+        return;
+    }
+    if (current.type == TOK_ELIF || current.type == TOK_ELSE)
+    {
+        perr("'elif' / 'else' without matching 'if'\n");
+        advance();
+        return;
+    }
+
+    // print(expr[, expr...])
+    if (current.type == TOK_PRINT)
+    {
+        advance();
+        if (current.type != TOK_LPAREN)
+        {
+            perr("print need ()\n");
+            return;
+        }
+        advance();
+        int errBefore = g_errorCount;      // 参数求值里有错，就别把这个 0 打出来了
+        std::vector<Variant> vals;
+        bool empty = (current.type == TOK_RPAREN);
+        if (!empty)
+        {
+            vals.push_back(parseExpr());
+            while (current.type == TOK_COMMA)
+            {
+                advance();
+                vals.push_back(parseExpr());
+            }
+        }
+        if (current.type != TOK_RPAREN) perr("print missing )\n");
+        else advance();
+        if (g_exec && g_errorCount == errBefore)
+        {
+            std::string line;
+            for (size_t i = 0; i < vals.size(); i++)
+            {
+                if (i) line += " ";               // 多参数用空格隔开
+                line += toStr(vals[i]);
+            }
+            std::cout << line << "\n";
+        }
+        return;
+    }
+
+    // throw expr：主动抛错，try 里能被 catch 接住（值原样带走）
+    if (current.type == TOK_THROW)
+    {
+        advance();
+        Variant v = parseExpr();
+        if (!g_exec) return;
+        g_throwHasVal = true;
+        g_throwVal = v;
+        std::string msg = throwText(v);
+        if (g_throwErrors && g_tryDepth > 0)
+        {
+            EvalError ex;
+            ex.msg = "line " + std::to_string(g_errLine) + ": thrown: " + msg;
+            ex.fromThrow = true;
+            ex.stack = stackText();
+            ex.line = g_errLine;
+            throw ex;
+        }
+        printf("line %d: error: thrown: %s\n", g_errLine, msg.c_str());
+        printf("%s", stackText().c_str());
+        g_errorCount++;
+        throw EscFatal{2};
+    }
+
+    // enum Color { RED, GREEN, BLUE = 10, NEXT }
+    if (current.type == TOK_ENUM)
+    {
+        advance();
+        if (current.type != TOK_IDENT)
+        {
+            perr("need an enum name\n");
+            return;
+        }
+        std::string en = current.strVal;
+        advance();
+        if (current.type != TOK_LBRACE)
+        {
+            perr("need '{' after enum %s\n", en.c_str());
+            return;
+        }
+        advance();
+        DictT ed;
+        long long nextVal = 0;
+        while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+        {
+            if (current.type == TOK_COMMA || current.type == TOK_NEWLINE || current.type == TOK_SEMI)
+            {
+                advance();
+                continue;
+            }
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a member name in enum %s\n", en.c_str());
+                advance();
+                continue;
+            }
+            std::string mn = current.strVal;
+            advance();
+            if (current.type == TOK_EQ)
+            {
+                advance();
+                bool savedG = g_exec;
+                g_exec = true;
+                nextVal = toInt(parseExpr());
+                g_exec = savedG;
+            }
+            ed[mn] = Variant(nextVal);
+            if (g_exec)
+            {
+                // namespace 里的枚举成员只进本命名空间，不往全局漏
+                if (g_nsDict) (*g_nsDict)[mn] = Variant(nextVal);
+                else declareLocal(mn, Variant(nextVal), true);   // 裸名也能直接用
+            }
+            nextVal++;
+        }
+        if (current.type == TOK_RBRACE) advance();
+        if (g_exec)
+        {
+            Variant edv = Variant::makeDict(ed);
+            if (g_nsDict) (*g_nsDict)[en] = edv;      // geo.Color.RED
+            else declareLocal(en, edv, true);         // Color.RED
+        }
+        return;
+    }
+
+    // struct / class 定义
+    if (current.type == TOK_STRUCT)
+    {
+        parseStruct(false);
+        return;
+    }
+    if (current.type == TOK_CLASS)
+    {
+        parseStruct(true);
+        return;
+    }
+    // abstract class X ... / interface I ...
+    if (current.type == TOK_IDENT &&
+        (current.strVal == "abstract" || current.strVal == "interface"))
+    {
+        std::string kw = current.strVal;
+        Lexer::Snap sk = lex.snapshot();
+        Token tk = current;
+        markRecord();
+        advance();
+        bool isCls = (current.type == TOK_CLASS || current.type == TOK_STRUCT);
+        bool isNamed = (current.type == TOK_IDENT || current.type == TOK_STR);
+        lex.restore(sk);
+        current = tk;
+        rollbackRecord();
+        if (kw == "abstract" && isCls)
+        {
+            advance();
+            parseStructEx(true, true, false);
+            return;
+        }
+        if (kw == "interface" && isNamed)
+        {
+            parseStructEx(true, true, true);
+            return;
+        }
+    }
+
+    // const 常量声明：const int x = 3 / const x = 3
+    if (current.type == TOK_CONST)
+    {
+        advance();
+        TokenType ct = TOK_IDENT;
+        if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_CHR ||
+            current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
+            current.type == TOK_PTR)
+        {
+            ct = current.type;
+            advance();
+        }
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a name after const\n");
+            return;
+        }
+        std::string cname = current.strVal;
+        advance();
+        if (current.type != TOK_EQ)
+        {
+            perr("need = after const name\n");
+            return;
+        }
+        advance();
+        Variant cval = parseExpr();
+        if (g_exec)
+        {
+            if (g_nsDict) (*g_nsDict)[cname] = typedByDecl(ct, cval);   // namespace 里的常量住导出表
+            else declareLocal(cname, typedByDecl(ct, cval), true);
+        }
+        return;
+    }
+
+    // 声明：int/float/str/chr/array/let/var name = expr
+    TokenType declType = current.type;
+    if (declType == TOK_LET || declType == TOK_VAR || declType == TOK_INT ||
+        declType == TOK_FLOAT || declType == TOK_CHR || declType == TOK_STR ||
+        declType == TOK_ARRAY || declType == TOK_DICT || declType == TOK_PTR || declType == TOK_VOID)
+    {
+        advance();
+        skipTypeArgs();   // array<int> a = {} / dict<str, int> d = {}：泛型标注只是文档
+        // let [a, b] = {1, 2}：按位置解构
+        if (current.type == TOK_LBRACK)
+        {
+            advance();
+            std::vector<std::string> names;
+            while (current.type != TOK_RBRACK && current.type != TOK_EOF)
+            {
+                if (current.type == TOK_IDENT)
+                {
+                    names.push_back(current.strVal);
+                    advance();
+                }
+                else if (current.type == TOK_COMMA) advance();
+                else
+                {
+                    perr("bad destructuring pattern\n");
+                    return;
+                }
+            }
+            if (current.type == TOK_RBRACK) advance();
+            else perr("destructuring pattern missing ]\n");
+            if (current.type != TOK_EQ)
+            {
+                perr("need = after destructuring pattern\n");
+                return;
+            }
+            advance();
+            Variant dv = parseExpr();
+            if (!g_exec) return;
+            if (dv.tag != Variant::TAG_ARRAY)
+            {
+                perr("destructuring needs an array, got %s\n", toStr(dv).c_str());
+                return;
+            }
+            ArrayT &da = arrOf(dv);
+            if (names.size() > da.size())
+            {
+                perr("destructuring needs %d values, got %d\n", (int)names.size(), (int)da.size());
+                return;
+            }
+            for (size_t k = 0; k < names.size(); k++) declareLocal(names[k], da[k]);
+            return;
+        }
+        if (current.type != TOK_IDENT)
+        {
+            perr("need var name after type keyword\n");
+            return;
+        }
+        // 一行声明多个变量，每个名字自带可选的初值：
+        //   int c, d          两个都是默认值
+        //   int a = 1, b = 2, c
+        //   int c, d = 3, 4   右值比名字多时按顺序一一对应
+        //   var x, y = pair() 右边只有一个数组 → 按位置解构
+        std::vector<std::string> dnames;
+        std::vector<Variant> dvals;
+        auto convDecl = [&](Variant v) -> Variant
+        {
+            if (declType == TOK_CHR) v = makeChr(v);                  // chr 变量里存的永远是一个字符
+            if (declType == TOK_STR) v = Variant(toStr(v));           // str 变量里存的永远是字符串
+            if (declType == TOK_DICT && v.tag != Variant::TAG_DICT) v = Variant::makeDict(DictT{});
+            if (declType == TOK_PTR && v.tag != Variant::TAG_PTR) v = Variant::makeNullPtr();
+            if (declType == TOK_VOID) v = Variant::makeNull();
+            return v;
+        };
+        for (;;)
+        {
+            if (current.type != TOK_IDENT)
+            {
+                perr("need var name after ','\n");
+                return;
+            }
+            dnames.push_back(current.strVal);
+            advance();
+            if (current.type == TOK_EQ)
+            {
+                advance();
+                dvals.push_back(convDecl(parseExpr()));
+                if (current.type != TOK_COMMA) break;
+                Lexer::Snap s2 = lex.snapshot();
+                Token t2 = current;
+                markRecord();
+                advance();   // ,
+                bool nextIsName = (current.type == TOK_IDENT);
+                rollbackRecord();
+                lex.restore(s2);
+                current = t2;
+                if (nextIsName) { advance(); continue; }   // 逗号后面还是名字
+                while (current.type == TOK_COMMA)          // 否则是同一批多值：a, b = 1, 2
+                {
+                    advance();
+                    dvals.push_back(convDecl(parseExpr()));
+                }
+                break;
+            }
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
+        }
+        if (!g_exec) return;
+        // 名字 N 个、值 M 个：等量就一一对应；只有一个数组则解构；值少于名字的，剩下的给类型默认值
+        std::vector<Variant> dfl;
+        if (dnames.size() > 1 && dvals.size() == 1 && dvals[0].tag == Variant::TAG_ARRAY)
+        {
+            ArrayT &da = arrOf(dvals[0]);
+            if (da.size() < dnames.size())
+            {
+                perr("declaration needs %d values, got %d\n", (int)dnames.size(), (int)da.size());
+                return;
+            }
+            for (size_t k = 0; k < dnames.size(); k++) dfl.push_back(convDecl(da[k]));
+        }
+        else if (dvals.size() > dnames.size())
+        {
+            perr("declaration has %d names but %d values\n", (int)dnames.size(), (int)dvals.size());
+            return;
+        }
+        else
+        {
+            for (size_t k = 0; k < dnames.size(); k++)
+            {
+                if (k < dvals.size()) { dfl.push_back(dvals[k]); continue; }
+                Variant def(0LL);
+                if (declType == TOK_FLOAT) def = Variant(0.0);
+                else if (declType == TOK_STR) def = Variant(std::string());
+                else if (declType == TOK_CHR) def = Variant::makeChar("");
+                else if (declType == TOK_DICT) def = Variant::makeDict(DictT{});
+                else if (declType == TOK_PTR) def = Variant::makeNullPtr();
+                else if (declType == TOK_VOID) def = Variant::makeNull();
+                dfl.push_back(def);
+            }
+        }
+        for (size_t k = 0; k < dnames.size(); k++)
+        {
+            if (g_nsDict) (*g_nsDict)[dnames[k]] = dfl[k];   // namespace 里的变量住导出表
+            else declareLocal(dnames[k], dfl[k]);
+        }
+        return;
+    }
+
+    // 结构体变量声明：Point p = Point(1, 2) / geo.Vec v = geo.Vec(3)
+    if (current.type == TOK_IDENT)
+    {
+        Lexer::Snap snap = lex.snapshot();
+        Token saveTok = current;
+        markRecord();
+        std::string tn = scanClassPath();
+        if (!tn.empty() && current.type == TOK_IDENT)
+        {
+            std::string nm = current.strVal;
+            advance();
+            if (current.type != TOK_EQ)
+            {
+                perr("need = after %s %s\n", tn.c_str(), nm.c_str());
+                return;
+            }
+            advance();
+            Variant v = parseExpr();
+            if (v.tag == Variant::TAG_NULL)          // A o = null：先声明，后面再赋值
+            {
+                if (g_exec) declareLocal(nm, v);
+                return;
+            }
+            if (v.tag != Variant::TAG_OBJ)
+            {
+                if (g_exec) perr("%s expects a %s value\n", nm.c_str(), tn.c_str());
+                return;
+            }
+            if (!isA(std::get<ObjT>(v.data).type, tn))   // 子类可以当父类用
+            {
+                if (g_exec) perr("%s is %s, not %s\n", nm.c_str(), std::get<ObjT>(v.data).type.c_str(), tn.c_str());
+                return;
+            }
+            if (g_exec) declareLocal(nm, v);
+            return;
+        }
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+    }
+
+    // *p = v / *p += v / *p++ ：通过指针赋值
+    if (current.type == TOK_STAR)
+    {
+        Lexer::Snap snap = lex.snapshot();
+        Token saveTok = current;
+        markRecord();
+        if (tryDerefAssign()) return;
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+    }
+
+    if (current.type == TOK_IDENT)
+    {
+        Lexer::Snap snap = lex.snapshot();
+        Token saveTok = current;
+        markRecord();
+        if (tryMultiAssign()) return;
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+    }
+
+    // 赋值语句（含数组下标赋值），失败则回滚成表达式
+    if (current.type == TOK_IDENT)
+    {
+        Lexer::Snap snap = lex.snapshot();
+        Token saveTok = current;
+        markRecord();
+        if (tryAssign()) return;
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+    }
+
+    // 表达式语句
+    g_voidCall = false;
+    g_methodCall = false;
+    int errBeforeExpr = g_errorCount;
+    Variant ret = parseExpr();
+    if (g_exec && g_blockValPtr) { *g_blockValPtr = ret; g_blockHasVal = true; }   // match 臂块体：记最后一条表达式语句的值
+    if (g_exec && g_funcDepth == 0 && !g_voidCall && !g_methodCall &&
+        g_errorCount == errBeforeExpr && !g_blockValPtr)   // match 臂块体里的表达式不当顶层回显
+        std::cout << toStr(ret) << "\n";
+}
+
+void Parser::parseProgram()
+{
+    if (!lex.recording && g_funcDepth == 0) prescanFuncs();
+    while (current.type != TOK_EOF)
+    {
+        if (current.type == TOK_NEWLINE || current.type == TOK_SEMI ||
+            current.type == TOK_DEDENT)
+        {
+            advance();
+            continue;
+        }
+        parseStmt();
+    }
+}
+
+// ---------- 函数当回调调用（.map / .filter 用）----------
+bool isFuncName(const std::string &nm)
+{
+    for (size_t i = 0; i < funcs.size(); i++)
+        if (funcs[i].name == nm) return true;
+    if (!g_aliases.empty())
+    {
+        std::string al = resolveAliasName(nm);
+        if (al != nm)
+            for (size_t i = 0; i < funcs.size(); i++)
+                if (funcs[i].name == al) return true;
+    }
+    return false;
+}
+
+Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool &found)
+{
+    std::string nm = nm_;
+    found = false;
+    size_t fidx = funcs.size();
+    for (size_t i = 0; i < funcs.size(); i++)
+        if (funcs[i].name == nm) { fidx = i; break; }
+    if (fidx == funcs.size() && !g_aliases.empty())
+    {
+        std::string al = resolveAliasName(nm);
+        if (al != nm)
+        {
+            for (size_t i = 0; i < funcs.size(); i++)
+                if (funcs[i].name == al) { fidx = i; nm = al; break; }
+        }
+    }
+    if (fidx == funcs.size()) return Variant(0LL);
+    found = true;
+
+    if ((int)frames.size() > MAX_CALL_DEPTH)
+    {
+        if (g_exec) perr("call too deep (%s)\n", nm.c_str());
+        return Variant(0LL);
+    }
+
+    FuncDef def = funcs[fidx];
+
+    std::vector<Var> fr = buildFrame(def, args);
+    frames.push_back(fr);
+    frameLevel.push_back(false);   // 函数帧
+
+    FlowState savedFlow = g_flow;
+    bool savedExec = g_exec;
+    g_flow = FLOW_NORMAL;
+    g_funcDepth++;
+    bool savedRetVoid = g_curRetVoid;
+    g_curRetVoid = (def.retType == TOK_VOID);
+    g_callStack.push_back({def.name, g_errLine});
+
+    Lexer tmp("");
+    Parser runner(tmp);
+    g_modScope.push_back(def.modScope);
+    g_modCtx.push_back(def.modKey);
+    runWithDefers(runner, def.body, def.defers, def.statics);
+    g_modCtx.pop_back();
+    g_modScope.pop_back();
+
+    g_curRetVoid = savedRetVoid;
+    if (!g_callStack.empty()) g_callStack.pop_back();
+    g_funcDepth--;
+    Variant ret(0LL);
+    if (g_flow == FLOW_RETURN)
+    {
+        ret = g_retVal;
+        g_flow = FLOW_NORMAL;
+    }
+    else g_flow = savedFlow;
+
+    frames.pop_back();
+    frameLevel.pop_back();
+    g_exec = savedExec;
+
+    if (!def.retTypeName.empty() && findStruct(def.retTypeName))          // -> Point：原样返回对象
+    {
+        if (ret.tag != Variant::TAG_OBJ && g_exec)
+            perr("%s should return a %s\n", nm.c_str(), def.retTypeName.c_str());
+        g_voidCall = false;
+        return ret;
+    }
+    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
+    else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
+    else if (def.retType == TOK_CHR)   ret = makeChr(ret);
+
+    g_voidCall = ((def.retType == TOK_IDENT && def.retTypeName.empty()) || def.retType == TOK_VOID);   // 没写返回类型 / 写的 void = 空函数
+    return ret;
+}
+
+// ---------- 类的方法 ----------
+// 对象按值传进来（*selfSlot），方法体里的 this 就是这个副本；
+// 执行完把 this 写回 *selfSlot，所以 a.m() 能改到 a 的字段。
+Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
+                     std::vector<Variant> &args, bool &found,
+                     const std::vector<Variant *> *argSlots)
+{
+    found = false;
+    if (!selfSlot || selfSlot->tag != Variant::TAG_OBJ) return Variant(0LL);
+
+    std::string owner;
+    const MethodDef *mdp = findMethodOverload(cls, m, args, &owner);
+    if (!mdp) return Variant(0LL);
+    MethodDef md = *mdp;          // 拷一份，防止中途 structs 变长
+    found = true;
+
+    if (md.isPrivate && (g_curClass.empty() || !isA(g_curClass, owner)))
+    {
+        if (g_exec) perr("%s.%s is private\n", owner.c_str(), m.c_str());
+        found = false;
+        return Variant(0LL);
+    }
+
+    if ((int)frames.size() > MAX_CALL_DEPTH)
+    {
+        if (g_exec) perr("call too deep (%s)\n", m.c_str());
+        return Variant(0LL);
+    }
+
+    std::vector<Var> fr;
+    fr.push_back(makeVar("this", *selfSlot));     // this 永远在参数前面
+    for (size_t k = 0; k < md.params.size(); k++)
+    {
+        Variant av(0LL);
+        if (k < args.size()) av = args[k];
+        else if (k < md.hasDefault.size() && md.hasDefault[k])
+        {
+            if (k < md.defaultToks.size() && !md.defaultToks[k].empty())
+            {
+                frames.push_back(fr);
+                frameLevel.push_back(false);
+                bool okd = false;
+                av = evalTokenExpr(md.defaultToks[k], okd);
+                frames.pop_back();
+                frameLevel.pop_back();
+            }
+            else av = md.defaults[k];
+        }
+        fr.push_back(makeVar(md.params[k].second, typedByDecl(md.params[k].first, av)));
+    }
+    frames.push_back(fr);
+    frameLevel.push_back(false);
+
+    YieldScope __ys;   // 方法里的 yield 收集器
+    FlowState savedFlow = g_flow;
+    bool savedExec = g_exec;
+    std::string savedClass = g_curClass;
+    g_flow = FLOW_NORMAL;
+    g_funcDepth++;
+    g_curClass = owner;
+    bool savedRetVoid = g_curRetVoid;
+    g_curRetVoid = (md.retType == TOK_VOID);
+    g_callStack.push_back({owner + "." + m, g_errLine});
+
+    Lexer tmp("");
+    Parser runner(tmp);
+    g_modScope.push_back(nullptr);
+    g_modCtx.push_back(findStructRaw(owner) ? findStructRaw(owner)->modKey : "");
+    runWithDefers(runner, md.body, md.defers, md.statics);
+    g_modCtx.pop_back();
+    g_modScope.pop_back();
+
+    g_curRetVoid = savedRetVoid;
+    if (!g_callStack.empty()) g_callStack.pop_back();
+    g_funcDepth--;
+    g_curClass = savedClass;
+    Variant ret(0LL);
+    if (g_flow == FLOW_RETURN)
+    {
+        ret = g_retVal;
+        g_flow = FLOW_NORMAL;
+    }
+    else g_flow = savedFlow;
+
+    // 取回方法里改过的 this（可能整个被赋值成别的对象）
+    Variant self = *selfSlot;
+    for (size_t i = 0; i < frames.back().size(); i++)
+        if (frames.back()[i].name == "this") { self = varValue(frames.back()[i]); break; }
+
+    // 引用参数：把方法里改过的值写回调用方的变量（fr[0] 是 this，实参从 1 开始）
+    if (argSlots)
+    {
+        for (size_t k = 0; k < md.byRef.size(); k++)
+        {
+            if (!md.byRef[k]) continue;
+            if (k + 1 >= frames.back().size()) break;
+            if (k < argSlots->size() && (*argSlots)[k])
+                *(*argSlots)[k] = varValue(frames.back()[k + 1]);
+            else if (g_exec)
+                perr("argument %d of %s must be a variable (declared as type &name)\n",
+                     (int)k + 1, m.c_str());
+        }
+    }
+
+    frames.pop_back();
+    frameLevel.pop_back();
+    g_exec = savedExec;
+
+    *selfSlot = self;
+
+    if (!md.retTypeName.empty() && findStruct(md.retTypeName))           // -> Counter：原样返回对象
+    {
+        if (ret.tag != Variant::TAG_OBJ && g_exec)
+            perr("%s should return a %s\n", m.c_str(), md.retTypeName.c_str());
+        g_voidCall = false;
+        return yieldResult(ret, __ys.buf);
+    }
+    if (md.retType == TOK_VOID)
+    {
+        // 显式 -> void：把对象还回去，方便 a.m().n() 这么连着写
+        g_voidCall = true;
+        return yieldResult(self, __ys.buf);
+    }
+    if (md.retType == TOK_INT)        ret = (md.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    else if (md.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
+    else if (md.retType == TOK_STR)   ret = Variant(toStr(ret));
+    else if (md.retType == TOK_CHR)   ret = makeChr(ret);
+
+    // 没写返回类型：动态返回 body 里 return 的值（语句级不回显）
+    g_voidCall = (md.retType == TOK_IDENT && md.retTypeName.empty());
+    return yieldResult(ret, __ys.buf);
+}
+
+// 内置基类：Error。
+// 用一段源码自己注册进去，而不是手工拼 StructDef，这样继承、super.init、e.message
+// 全都走普通类的同一条路径，行为和用户自己写的类完全一致。
+static void bootstrapBuiltinClasses()
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    if (findStruct("Error")) return;
+
+    static const char *src =
+        "class Error {\n"
+        "    str message\n"
+        "    init func(str m) { message = m }\n"
+        "    func toString() -> str { return message }\n"
+        "}\n";
+
+    bool savedExec = g_exec;
+    int savedErrs = g_errorCount;
+    size_t savedFrames = frames.size();
+    g_exec = true;
+    try
+    {
+        Lexer lx(src);
+        Parser p(lx);
+        p.parseProgram();
+    }
+    catch (...)
+    {
+        // 内置类注册失败不该拖垮用户脚本，静默跳过
+    }
+    while (frames.size() > savedFrames) frames.pop_back();
+    g_errorCount = savedErrs;
+    g_exec = savedExec;
+}
+
+// ---------- 类的 static 方法 ----------
+// Counter.make(3)：不建对象，本类的 static 字段以裸名临时进帧，执行完写回
+Variant callStaticMethod(const std::string &cls, const std::string &m,
+                         std::vector<Variant> &args, bool &found,
+                         const std::vector<Variant *> *argSlots)
+{
+    found = false;
+    std::string owner;
+    const MethodDef *mdp = nullptr;
+    std::vector<const StructDef *> schain = baseChainOf(cls);
+    for (size_t ci = 0; ci < schain.size() && !mdp; ci++)      // 沿继承链往上找
+    {
+        const StructDef *s = schain[ci];
+        for (auto &mm : s->methods)
+            if (mm.name == m && mm.isStatic) { mdp = &mm; owner = s->name; break; }
+    }
+    if (!mdp) return Variant(0LL);
+    MethodDef md = *mdp;              // 拷一份，防止中途变长
+    found = true;
+
+    if (md.isPrivate && (g_curClass.empty() || !isA(g_curClass, owner)))
+    {
+        if (g_exec) perr("%s.%s is private\n", owner.c_str(), m.c_str());
+        found = false;
+        return Variant(0LL);
+    }
+    if ((int)frames.size() > MAX_CALL_DEPTH)
+    {
+        if (g_exec) perr("call too deep (%s)\n", m.c_str());
+        return Variant(0LL);
+    }
+
+    std::vector<Var> fr;
+    std::vector<std::string> staticKeys;
+    std::vector<Variant> staticOrig;      // 注入时的原值：裸名没被改就不写回
+    const StructDef *os = findStruct(owner);
+    if (os)
+    {
+        for (size_t i = 0; i < os->fields.size(); i++)
+        {
+            if (i >= os->fieldStatic.size() || !os->fieldStatic[i]) continue;
+            std::string key = owner + "." + os->fields[i].first;
+            auto it = g_statics.find(key);
+            Variant v = (it != g_statics.end()) ? it->second : Variant(0LL);
+            fr.push_back(makeVar(os->fields[i].first, v));
+            staticKeys.push_back(key);
+            staticOrig.push_back(v);
+        }
+    }
+    for (size_t k = 0; k < md.params.size(); k++)
+    {
+        Variant av(0LL);
+        if (k < args.size()) av = args[k];
+        else if (k < md.hasDefault.size() && md.hasDefault[k])
+        {
+            if (k < md.defaultToks.size() && !md.defaultToks[k].empty())
+            {
+                frames.push_back(fr);
+                frameLevel.push_back(false);
+                bool okd = false;
+                av = evalTokenExpr(md.defaultToks[k], okd);
+                frames.pop_back();
+                frameLevel.pop_back();
+            }
+            else av = md.defaults[k];
+        }
+        fr.push_back(makeVar(md.params[k].second, typedByDecl(md.params[k].first, av)));
+    }
+    size_t paramBase = fr.size() - md.params.size();   // 前面可能有注入的 static 字段
+    frames.push_back(fr);
+    frameLevel.push_back(false);
+
+    YieldScope __ys;   // static 方法里的 yield 收集器
+    FlowState savedFlow = g_flow;
+    bool savedExec = g_exec;
+    std::string savedClass = g_curClass;
+    g_flow = FLOW_NORMAL;
+    g_funcDepth++;
+    g_curClass = owner;
+    bool savedRetVoid = g_curRetVoid;
+    g_curRetVoid = (md.retType == TOK_VOID);
+    g_callStack.push_back({owner + "::" + m, g_errLine});
+
+    Lexer tmp("");
+    Parser runner(tmp);
+    g_modScope.push_back(nullptr);
+    g_modCtx.push_back(findStructRaw(owner) ? findStructRaw(owner)->modKey : "");
+    runWithDefers(runner, md.body, md.defers, md.statics);
+    g_modCtx.pop_back();
+    g_modScope.pop_back();
+
+    g_curRetVoid = savedRetVoid;
+    if (!g_callStack.empty()) g_callStack.pop_back();
+    g_funcDepth--;
+    g_curClass = savedClass;
+
+    Variant ret(0LL);
+    if (g_flow == FLOW_RETURN)
+    {
+        ret = g_retVal;
+        g_flow = FLOW_NORMAL;
+    }
+    else g_flow = savedFlow;
+
+    // 方法里用裸名改过的 static 字段写回（没改过的别覆盖 Counter.made 这类写法）
+    for (size_t i = 0; i < staticKeys.size() && i < frames.back().size(); i++)
+    {
+        const Variant &now = varValue(frames.back()[i]);
+        if (!eqVariant(now, staticOrig[i])) g_statics[staticKeys[i]] = now;
+    }
+
+    // 引用参数：把方法里改过的值写回调用方的变量
+    if (argSlots)
+    {
+        for (size_t k = 0; k < md.byRef.size(); k++)
+        {
+            if (!md.byRef[k]) continue;
+            size_t idx = paramBase + k;
+            if (idx >= frames.back().size()) break;
+            if (k < argSlots->size() && (*argSlots)[k])
+                *(*argSlots)[k] = varValue(frames.back()[idx]);
+            else if (g_exec)
+                perr("argument %d of %s.%s must be a variable (declared as type &name)\n",
+                     (int)k + 1, owner.c_str(), m.c_str());
+        }
+    }
+
+    frames.pop_back();
+    frameLevel.pop_back();
+    g_exec = savedExec;
+
+    if (!md.retTypeName.empty())
+    {
+        g_voidCall = false;
+        return yieldResult(ret, __ys.buf);
+    }
+    if (md.retType == TOK_INT)        ret = (md.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : Variant(toInt(ret));
+    else if (md.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
+    else if (md.retType == TOK_STR)   ret = Variant(toStr(ret));
+    else if (md.retType == TOK_CHR)   ret = makeChr(ret);
+    g_voidCall = ((md.retType == TOK_IDENT && md.retTypeName.empty()) || md.retType == TOK_VOID);
+    return yieldResult(ret, __ys.buf);
+}
+
+// ---------- 数组方法 ----------
+// 判断一个比较器是 bool 谓词（真 = x 在前）还是三路（负 = x 在前）：
+// 拿一对不相等的元素正反各调一次，bool 谓词只会回 0/1 而且两个方向必然相反；
+// 出现负数或大于 1 的返回值，就说明作者写的是 C 风格的三路比较。
+static bool cmpIsThreeWay(const std::string &fname, const ArrayT &arr)
+{
+    for (size_t i = 0; i + 1 < arr.size(); i++)
+    {
+        if (eqVariant(arr[i], arr[i + 1])) continue;
+        std::vector<Variant> p1{arr[i], arr[i + 1]};
+        std::vector<Variant> p2{arr[i + 1], arr[i]};
+        bool f1 = false, f2 = false;
+        Variant r1 = callFuncByName(fname, p1, f1);
+        Variant r2 = callFuncByName(fname, p2, f2);
+        if (!f1 || !f2) return false;
+        long long v1 = toInt(r1), v2 = toInt(r2);
+        return (v1 < 0 || v1 > 1 || v2 < 0 || v2 > 1);
+    }
+    return false;
+}
+
+// slot 指向真正的数组（变量本身或某个元素），所以 push/pop 这些能改到原数组
+Variant applyArrayMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok)
+{
+    ok = true;
+    if (slot->tag != Variant::TAG_ARRAY)
+    {
+        if (g_exec) perr(".%s needs an array, but got %s\n", m.c_str(), toStr(*slot).c_str());
+        ok = false;
+        return Variant(0LL);
+    }
+    ArrayT &a = arrOf(*slot);
+    long long n = (long long)a.size();
+
+    auto bad = [&](const char *msg) {
+        if (g_exec) perr(".%s %s\n", m.c_str(), msg);
+        ok = false;
+        return Variant(0LL);
+    };
+
+    if (m == "push")
+    {
+        if (args.empty()) return bad("needs (value)");
+        a.push_back(args[0]);
+        return Variant((long long)a.size());
+    }
+    if (m == "pop")
+    {
+        if (a.empty()) return Variant::makeNull();   // 空数组弹空：给 null，不报错
+        Variant v = a.back();
+        a.pop_back();
+        return v;
+    }
+    if (m == "insert")
+    {
+        if (args.size() < 2) return bad("needs (index, value)");
+        long long i = toInt(args[0]);
+        if (i < 0) i = 0;
+        if (i > n) i = n;
+        a.insert(a.begin() + i, args[1]);
+        return Variant((long long)a.size());
+    }
+    if (m == "remove")
+    {
+        if (args.empty()) return bad("needs (index)");
+        long long i = toInt(args[0]);
+        if (i < 0 || i >= n) return bad("index out of range");
+        Variant v = a[i];
+        a.erase(a.begin() + i);
+        return v;
+    }
+    if (m == "clear")
+    {
+        a.clear();
+        return Variant(0LL);
+    }
+    if (m == "reverse")
+    {
+        std::reverse(a.begin(), a.end());
+        return Variant(*slot);          // 返回自身，方便链式 a.reverse().join(",")
+    }
+    if (m == "sort" || m == "rsort")
+    {
+        bool desc = (m == "rsort");
+        if (!args.empty() && args[0].tag == Variant::TAG_FUNC)
+        {
+            std::string fname = std::get<std::string>(args[0].data);
+            if (!isFuncName(fname)) return bad("needs the name of a func");
+            bool three = cmpIsThreeWay(fname, a);
+            std::stable_sort(a.begin(), a.end(), [&](const Variant &x, const Variant &y) {
+                std::vector<Variant> ca{x, y};
+                bool found = false;
+                Variant r = callFuncByName(fname, ca, found);
+                if (!found) return false;
+                if (three) return toInt(r) < 0;   // 三路：负 = x 在前
+                return isTruthy(r);               // bool 谓词：真 = x 在前
+            });
+            return Variant(*slot);
+        }
+        std::stable_sort(a.begin(), a.end(), [desc](const Variant &x, const Variant &y) {
+            return desc ? variantLess(y, x) : variantLess(x, y);
+        });
+        return Variant(*slot);          // 返回自身，方便链式 a.sort().join(",")
+    }
+    // 不动的版本，方便链式：a.sorted().join(",")
+    if (m == "sorted" || m == "rsorted")
+    {
+        bool desc = (m == "rsorted");
+        ArrayT out = a;
+        if (!args.empty() && args[0].tag == Variant::TAG_FUNC)
+        {
+            std::string fname = std::get<std::string>(args[0].data);
+            if (!isFuncName(fname)) return bad("needs the name of a func");
+            bool three = cmpIsThreeWay(fname, out);
+            std::stable_sort(out.begin(), out.end(), [&](const Variant &x, const Variant &y) {
+                std::vector<Variant> ca{x, y};
+                bool found = false;
+                Variant r = callFuncByName(fname, ca, found);
+                if (!found) return false;
+                if (three) return toInt(r) < 0;   // 三路：负 = x 在前
+                return isTruthy(r);               // bool 谓词：真 = x 在前
+            });
+            return Variant(out);
+        }
+        std::stable_sort(out.begin(), out.end(), [desc](const Variant &x, const Variant &y) {
+            return desc ? variantLess(y, x) : variantLess(x, y);
+        });
+        return Variant(out);
+    }
+    if (m == "reversed")
+    {
+        ArrayT out = a;
+        std::reverse(out.begin(), out.end());
+        return Variant(out);
+    }
+    if (m == "len" || m == "size") return Variant(n);
+    if (m == "first")
+    {
+        if (a.empty()) return Variant::makeNull();
+        return a.front();
+    }
+    if (m == "last")
+    {
+        if (a.empty()) return Variant::makeNull();
+        return a.back();
+    }
+    if (m == "clone")
+    {
+        ArrayT out = a;   // 浅拷贝：元素是值，改 out 不影响 a
+        return Variant(out);
+    }
+    if (m == "unique")
+    {
+        ArrayT out;
+        for (long long i = 0; i < n; i++)
+        {
+            bool dup = false;
+            for (size_t k = 0; k < out.size(); k++)
+                if (eqVariant(out[k], a[i])) { dup = true; break; }
+            if (!dup) out.push_back(a[i]);
+        }
+        return Variant(out);
+    }
+    if (m == "avg")
+    {
+        if (n == 0) return Variant(0.0);
+        double s = 0;
+        for (long long i = 0; i < n; i++) s += toDouble(a[i]);
+        return Variant(s / (double)n);
+    }
+    if (m == "flat" || m == "flatten")
+    {
+        long long depth = (args.empty()) ? 1 : toInt(args[0]);
+        ArrayT out;
+        std::function<void(const ArrayT &, long long)> go = [&](const ArrayT &src, long long d) {
+            for (auto &x : src)
+            {
+                if (d > 0 && x.tag == Variant::TAG_ARRAY)
+                    go(arrOf(x), d - 1);
+                else
+                    out.push_back(x);
+            }
+        };
+        go(a, depth);
+        return Variant(out);
+    }
+    if (m == "flatMap")
+    {
+        if (args.empty()) return bad("needs (func)");
+        std::string fname;
+        if (args[0].tag == Variant::TAG_FUNC) fname = std::get<std::string>(args[0].data);
+        else fname = toStr(args[0]);
+        if (!isFuncName(fname)) return bad("needs the name of a func");
+        ArrayT out;
+        for (long long i = 0; i < n; i++)
+        {
+            std::vector<Variant> ca{a[i], Variant(i)};
+            bool found = false;
+            Variant r = callFuncByName(fname, ca, found);
+            if (!found) break;
+            if (r.tag == Variant::TAG_ARRAY)
+            {
+                const ArrayT &part = arrOf(r);
+                for (auto &x : part) out.push_back(x);
+            }
+            else out.push_back(r);
+        }
+        return Variant(out);
+    }
+    if (m == "chunk")
+    {
+        if (args.empty()) return bad("needs (size)");
+        long long k = toInt(args[0]);
+        if (k <= 0) return bad("chunk size must be > 0");
+        ArrayT out;
+        for (long long i = 0; i < n; i += k)
+        {
+            ArrayT part;
+            for (long long j = i; j < i + k && j < n; j++) part.push_back(a[j]);
+            out.push_back(Variant(part));
+        }
+        return Variant(out);
+    }
+    if (m == "zip")
+    {
+        if (args.empty()) return bad("needs (array)");
+        if (args[0].tag != Variant::TAG_ARRAY) return bad("needs (array)");
+        const ArrayT &b = arrOf(args[0]);
+        ArrayT out;
+        long long k = std::min(n, (long long)b.size());
+        for (long long i = 0; i < k; i++)
+        {
+            ArrayT pair{a[i], b[i]};
+            out.push_back(Variant(pair));
+        }
+        return Variant(out);
+    }
+    if (m == "fill")
+    {
+        if (args.empty()) return bad("needs (value [, start, end])");
+        long long s0 = (args.size() >= 2) ? toInt(args[1]) : 0;
+        long long e0 = (args.size() >= 3) ? toInt(args[2]) : n;
+        if (s0 < 0) s0 += n;
+        if (e0 < 0) e0 += n;
+        s0 = std::max(0LL, std::min(s0, n));
+        e0 = std::max(0LL, std::min(e0, n));
+        for (long long i = s0; i < e0; i++) a[i] = args[0];
+        return Variant(*slot);
+    }
+    if (m == "shuffle")
+    {
+        static bool seeded = false;
+        if (!seeded) { std::srand((unsigned)std::time(nullptr)); seeded = true; }
+        for (long long i = n - 1; i > 0; i--)
+        {
+            long long j = (long long)(std::rand() % (i + 1));
+            std::swap(a[i], a[j]);
+        }
+        return Variant(*slot);
+    }
+    if (m == "maxBy" || m == "minBy")
+    {
+        if (args.empty()) return bad("needs (func)");
+        std::string fname;
+        if (args[0].tag == Variant::TAG_FUNC) fname = std::get<std::string>(args[0].data);
+        else fname = toStr(args[0]);
+        if (!isFuncName(fname)) return bad("needs the name of a func");
+        if (a.empty()) return Variant::makeNull();
+        bool wantMax = (m == "maxBy");
+        Variant best = a[0], bestKey;
+        bool haveKey = false;
+        for (long long i = 0; i < n; i++)
+        {
+            std::vector<Variant> ca{a[i], Variant(i)};
+            bool found = false;
+            Variant key = callFuncByName(fname, ca, found);
+            if (!found) break;
+            if (!haveKey || (wantMax ? variantLess(bestKey, key) : variantLess(key, bestKey)))
+            {
+                bestKey = key;
+                best = a[i];
+                haveKey = true;
+            }
+        }
+        return best;
+    }
+    if (m == "removeIf")
+    {
+        if (args.empty()) return bad("needs (func)");
+        std::string fname;
+        if (args[0].tag == Variant::TAG_FUNC) fname = std::get<std::string>(args[0].data);
+        else fname = toStr(args[0]);
+        if (!isFuncName(fname)) return bad("needs the name of a func");
+        ArrayT keep;
+        long long removed = 0;
+        for (long long i = 0; i < n; i++)
+        {
+            std::vector<Variant> ca{a[i], Variant(i)};
+            bool found = false;
+            Variant r = callFuncByName(fname, ca, found);
+            if (!found) break;
+            if (isTruthy(r)) removed++;
+            else keep.push_back(a[i]);
+        }
+        a = keep;
+        return Variant(removed);
+    }
+    if (m == "splice")
+    {
+        // splice(start, count [,...])：删掉一段并返回被删的元素，多余的实参插到原位置
+        if (args.size() < 2) return bad("needs (start, count)");
+        long long s0 = toInt(args[0]);
+        long long cnt = toInt(args[1]);
+        if (s0 < 0) s0 += n;
+        s0 = std::max(0LL, std::min(s0, n));
+        if (cnt < 0) cnt = 0;
+        cnt = std::min(cnt, n - s0);
+        ArrayT removed;
+        for (long long i = 0; i < cnt; i++) removed.push_back(a[s0 + i]);
+        a.erase(a.begin() + s0, a.begin() + s0 + cnt);
+        for (size_t k = 2; k < args.size(); k++)
+            a.insert(a.begin() + s0 + (long long)(k - 2), args[k]);
+        return Variant(removed);
+    }
+    // find / findIndex：参数是回调就按谓词找，是普通值就当等值查找
+    if (m == "find" || m == "findIndex")
+    {
+        if (args.empty()) return bad("needs (value or func)");
+        bool byFunc = (args[0].tag == Variant::TAG_FUNC);
+        std::string fname;
+        if (byFunc) fname = std::get<std::string>(args[0].data);
+        for (long long i = 0; i < n; i++)
+        {
+            bool hit = false;
+            if (byFunc)
+            {
+                std::vector<Variant> ca{a[i], Variant(i)};
+                bool found = false;
+                Variant r = callFuncByName(fname, ca, found);
+                if (!found) break;
+                hit = isTruthy(r);
+            }
+            else hit = eqVariant(a[i], args[0]);
+            if (hit) return (m == "find") ? a[i] : Variant(i);
+        }
+        return (m == "find") ? Variant::makeNull() : Variant(-1LL);
+    }
+    if (m == "findLast" || m == "findLastIndex")
+    {
+        if (args.empty()) return bad("needs (value or func)");
+        bool byFunc = (args[0].tag == Variant::TAG_FUNC);
+        std::string fname;
+        if (byFunc) fname = std::get<std::string>(args[0].data);
+        for (long long i = (long long)a.size() - 1; i >= 0; i--)
+        {
+            bool hit = false;
+            if (byFunc)
+            {
+                std::vector<Variant> ca{a[i], Variant(i)};
+                bool found = false;
+                Variant r = callFuncByName(fname, ca, found);
+                if (!found) break;
+                hit = isTruthy(r);
+            }
+            else hit = eqVariant(a[i], args[0]);
+            if (hit) return (m == "findLast") ? a[i] : Variant(i);
+        }
+        return (m == "findLast") ? Variant::makeNull() : Variant(-1LL);
+    }
+    if (m == "groupBy")
+    {
+        if (args.empty()) return bad("needs (func)");
+        std::string fname;
+        if (args[0].tag == Variant::TAG_FUNC) fname = std::get<std::string>(args[0].data);
+        else fname = toStr(args[0]);
+        if (!isFuncName(fname)) return bad("needs the name of a func");
+        DictT out;
+        for (long long i = 0; i < n; i++)
+        {
+            if (i >= (long long)a.size()) break;
+            std::vector<Variant> ca{a[i], Variant(i)};
+            bool found = false;
+            Variant k = callFuncByName(fname, ca, found);
+            if (!found) break;
+            std::string key = toStr(k);
+            auto it = out.find(key);
+            if (it == out.end()) out[key] = Variant(ArrayT{a[i]});
+            else arrOf(it->second).push_back(a[i]);
+        }
+        return Variant::makeDict(out);
+    }
+    if (m == "every" || m == "some")
+    {
+        if (args.empty()) return bad("needs (func)");
+        std::string fname;
+        if (args[0].tag == Variant::TAG_FUNC) fname = std::get<std::string>(args[0].data);
+        else fname = toStr(args[0]);
+        if (!isFuncName(fname)) return bad("needs the name of a func");
+        bool wantAll = (m == "every");
+        for (long long i = 0; i < n; i++)
+        {
+            if (i >= (long long)a.size()) break;
+            std::vector<Variant> ca{a[i], Variant(i)};
+            bool found = false;
+            Variant r = callFuncByName(fname, ca, found);
+            if (!found) break;
+            bool t = isTruthy(r);
+            if (wantAll && !t) return Variant(0LL);
+            if (!wantAll && t) return Variant(1LL);
+        }
+        return Variant::makeBool(wantAll);
+    }
+    if (m == "contains")
+    {
+        if (args.empty()) return bad("needs (value)");
+        for (long long i = 0; i < n; i++)
+            if (eqVariant(a[i], args[0])) return Variant(1LL);
+        return Variant(0LL);
+    }
+    if (m == "index" || m == "indexOf")
+    {
+        if (args.empty()) return bad("needs (value)");
+        for (long long i = 0; i < n; i++)
+            if (eqVariant(a[i], args[0])) return Variant(i);
+        return Variant(-1LL);
+    }
+    if (m == "count")
+    {
+        if (args.empty()) return Variant(n);          // count() 就是 len()
+        long long c = 0;
+        for (long long i = 0; i < n; i++)
+            if (eqVariant(a[i], args[0])) c++;
+        return Variant(c);
+    }
+    if (m == "slice")
+    {
+        if (args.empty()) return bad("needs (start [, end])");
+        long long s0 = toInt(args[0]);
+        long long e0 = (args.size() >= 2) ? toInt(args[1]) : n;
+        if (s0 < 0) s0 += n;
+        if (e0 < 0) e0 += n;
+        s0 = std::max(0LL, std::min(s0, n));
+        e0 = std::max(0LL, std::min(e0, n));
+        ArrayT out;
+        for (long long i = s0; i < e0; i++) out.push_back(a[i]);
+        return Variant(out);
+    }
+    if (m == "concat")
+    {
+        if (args.empty()) return bad("needs (array or value)");
+        ArrayT out = a;   // 拷一份，不改自己
+        if (args[0].tag == Variant::TAG_ARRAY)
+        {
+            const ArrayT &b = arrOf(args[0]);
+            for (size_t i = 0; i < b.size(); i++) out.push_back(b[i]);
+        }
+        else out.push_back(args[0]);
+        return Variant(out);
+    }
+    if (m == "join")
+    {
+        std::string sep = args.empty() ? std::string("") : toStr(args[0]);
+        std::string out;
+        for (long long i = 0; i < n; i++)
+        {
+            if (i) out += sep;
+            out += toStr(a[i]);
+        }
+        return Variant(out);
+    }
+    if (m == "sum")
+    {
+        bool anyF = false;
+        for (long long i = 0; i < n; i++)
+            if (a[i].tag == Variant::TAG_FLOAT) anyF = true;
+        if (anyF)
+        {
+            double s = 0;
+            for (long long i = 0; i < n; i++) s += toDouble(a[i]);
+            return Variant(s);
+        }
+        long long s = 0;
+        for (long long i = 0; i < n; i++) s += toInt(a[i]);
+        return Variant(s);
+    }
+    if (m == "min" || m == "max")
+    {
+        if (a.empty()) return Variant::makeNull();   // 空数组给 null（和 first/last 一致）
+        bool wantMax = (m == "max");
+        Variant best = a[0];
+        for (long long i = 1; i < n; i++)
+        {
+            bool better = wantMax ? variantLess(best, a[i]) : variantLess(a[i], best);
+            if (better) best = a[i];
+        }
+        return best;
+    }
+    if (m == "map" || m == "filter" || m == "each" || m == "reduce")
+    {
+        if (args.empty()) return bad("needs (func)");
+        std::string fname;
+        if (args[0].tag == Variant::TAG_FUNC) fname = std::get<std::string>(args[0].data);
+        else fname = toStr(args[0]);
+        if (!isFuncName(fname)) return bad("needs the name of a func");
+
+        if (m == "map")
+        {
+            ArrayT out;
+            for (long long i = 0; i < n; i++)
+            {
+                if (i >= (long long)a.size()) break;
+                Variant elem = a[i];
+                std::vector<Variant> ca{elem, Variant(i)};
+                bool found = false;
+                out.push_back(callFuncByName(fname, ca, found));
+                if (!found) break;
+            }
+            return Variant(out);
+        }
+        if (m == "filter")
+        {
+            ArrayT out;
+            for (long long i = 0; i < n; i++)
+            {
+                if (i >= (long long)a.size()) break;
+                Variant elem = a[i];
+                std::vector<Variant> ca{elem, Variant(i)};
+                bool found = false;
+                Variant r = callFuncByName(fname, ca, found);
+                if (!found) break;
+                if (isTruthy(r)) out.push_back(elem);
+            }
+            return Variant(out);
+        }
+        if (m == "each")
+        {
+            for (long long i = 0; i < n; i++)
+            {
+                if (i >= (long long)a.size()) break;
+                Variant elem = a[i];
+                std::vector<Variant> ca{elem, Variant(i)};
+                bool found = false;
+                callFuncByName(fname, ca, found);
+                if (!found || g_flow != FLOW_NORMAL) break;
+            }
+            return Variant(0LL);
+        }
+        // reduce
+        Variant acc = (args.size() >= 2) ? args[1] : Variant(0LL);
+        for (long long i = 0; i < n; i++)
+        {
+            if (i >= (long long)a.size()) break;
+            Variant elem = a[i];
+            std::vector<Variant> ca{acc, elem, Variant(i)};
+            bool found = false;
+            acc = callFuncByName(fname, ca, found);
+            if (!found) break;
+        }
+        return acc;
+    }
+
+    if (g_exec) perr("unknown method .%s\n", m.c_str());
+    ok = false;
+    return Variant(0LL);
+}
+
+// ---------- 字符串方法：s.upper() / s.trim() / s.split(",") ... ----------
+// 会改自身的：upper / lower / trim（顺便把新值返回，赋值和直接调用都能用）
+Variant applyStrMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok)
+{
+    ok = true;
+    std::string s = toStr(*slot);
+    auto bad = [&](const char *msg) {
+        if (g_exec) perr(".%s %s\n", m.c_str(), msg);
+        ok = false;
+        return Variant(0LL);
+    };
+
+    if (m == "upper" || m == "lower" || m == "toUpper" || m == "toLower")
+    {
+        bool up = (m == "upper" || m == "toUpper");
+        for (auto &c : s)
+            if ((unsigned char)c < 128) c = (char)(up ? toupper((unsigned char)c) : tolower((unsigned char)c));
+        *slot = Variant(s);
+        return Variant(s);
+    }
+    if (m == "trim" || m == "strip")
+    {
+        int b = 0, e = (int)s.size();
+        while (b < e && isspace((unsigned char)s[b])) b++;
+        while (e > b && isspace((unsigned char)s[e - 1])) e--;
+        s = s.substr(b, e - b);
+        *slot = Variant(s);
+        return Variant(s);
+    }
+    if (m == "ltrim" || m == "trimLeft")
+    {
+        int b = 0;
+        while (b < (int)s.size() && isspace((unsigned char)s[b])) b++;
+        s = s.substr(b);
+        *slot = Variant(s);
+        return Variant(s);
+    }
+    if (m == "rtrim" || m == "trimRight")
+    {
+        int e = (int)s.size();
+        while (e > 0 && isspace((unsigned char)s[e - 1])) e--;
+        s = s.substr(0, e);
+        *slot = Variant(s);
+        return Variant(s);
+    }
+    if (m == "reverse")
+    {
+        std::string out;
+        int total = utf8Len(s);
+        for (int i = total - 1; i >= 0; i--) out += toCharString(utf8AtVariant(s, i));
+        *slot = Variant(out);
+        return Variant(out);
+    }
+    if (m == "padLeft" || m == "padRight" || m == "padStart" || m == "padEnd")
+    {
+        if (args.empty()) return bad("needs (width [, fill])");
+        long long width = toInt(args[0]);
+        std::string fill = (args.size() >= 2) ? toStr(args[1]) : std::string(" ");
+        if (fill.empty()) fill = " ";
+        long long cur = utf8Len(s);
+        if (width <= cur) return Variant(s);
+        std::string pad;
+        while ((long long)utf8Len(pad) < width - cur) pad += fill;
+        pad = utf8Substr(pad, 0, width - cur);
+        bool left = (m == "padLeft" || m == "padStart");
+        return Variant(left ? pad + s : s + pad);
+    }
+    if (m == "capitalize")
+    {
+        if (s.empty()) return Variant(s);
+        std::string out = s;
+        if ((unsigned char)out[0] < 128) out[0] = (char)toupper((unsigned char)out[0]);
+        for (size_t i = 1; i < out.size(); i++)
+            if ((unsigned char)out[i] < 128) out[i] = (char)tolower((unsigned char)out[i]);
+        return Variant(out);
+    }
+    if (m == "title")
+    {
+        std::string out = s;
+        bool start = true;
+        for (size_t i = 0; i < out.size(); i++)
+        {
+            unsigned char c = (unsigned char)out[i];
+            if (c >= 128) { start = false; continue; }
+            if (isspace(c)) { start = true; continue; }
+            out[i] = (char)(start ? toupper(c) : tolower(c));
+            start = false;
+        }
+        return Variant(out);
+    }
+    if (m == "charAt" || m == "char")
+    {
+        if (args.empty()) return bad("needs (index)");
+        long long i = toInt(args[0]);
+        if (i < 0) i += utf8Len(s);
+        if (i < 0 || i >= (long long)utf8Len(s)) return Variant(std::string(""));
+        return utf8AtVariant(s, i);
+    }
+    if (m == "lines" || m == "splitLines")
+    {
+        ArrayT out;
+        std::string cur;
+        for (size_t i = 0; i < s.size(); i++)
+        {
+            if (s[i] == '\n')
+            {
+                if (!cur.empty() && cur.back() == '\r') cur.pop_back();
+                out.push_back(Variant(cur));
+                cur.clear();
+            }
+            else cur += s[i];
+        }
+        if (!cur.empty())
+        {
+            if (cur.back() == '\r') cur.pop_back();
+            out.push_back(Variant(cur));
+        }
+        return Variant(out);
+    }
+    if (m == "substring")
+    {
+        if (args.empty()) return bad("needs (start [, end])");
+        long long st = toInt(args[0]);
+        long long en = (args.size() >= 2) ? toInt(args[1]) : utf8Len(s);
+        if (st < 0) st += utf8Len(s);
+        if (en < 0) en += utf8Len(s);
+        if (st < 0) st = 0;
+        if (en > (long long)utf8Len(s)) en = utf8Len(s);
+        if (en <= st) return Variant(std::string(""));
+        return Variant(utf8Substr(s, st, en - st));
+    }
+    if (m == "byteLen")
+    {
+        return Variant((long long)s.size());
+    }
+    if (m == "len" || m == "size") return Variant((long long)utf8Len(s));
+    // count()：长度；count(子串)：不重叠出现次数
+    if (m == "count")
+    {
+        if (args.empty()) return Variant((long long)utf8Len(s));
+        std::string sub = toStr(args[0]);
+        if (sub.empty()) return Variant(0LL);
+        long long c = 0;
+        size_t p = 0;
+        while ((p = s.find(sub, p)) != std::string::npos) { c++; p += sub.size(); }
+        return Variant(c);
+    }
+    // 字符串转数字：解析到第一个非数字为止，读不到数字给 0
+    if (m == "toInt")
+    {
+        size_t b = 0;
+        while (b < s.size() && isspace((unsigned char)s[b])) b++;
+        bool neg = false;
+        if (b < s.size() && (s[b] == '+' || s[b] == '-')) { neg = (s[b] == '-'); b++; }
+        long long v = 0;
+        bool any = false;
+        while (b < s.size() && isdigit((unsigned char)s[b])) { v = v * 10 + (s[b] - '0'); b++; any = true; }
+        if (!any) return Variant(0LL);
+        return Variant((long long)(neg ? -v : v));
+    }
+    if (m == "toFloat")
+    {
+        const char *cs = s.c_str();
+        char *endp = nullptr;
+        double d = strtod(cs, &endp);
+        if (endp == cs) return Variant(0.0);
+        return Variant(d);
+    }
+    if (m == "contains" || m == "has")
+    {
+        if (args.empty()) return bad("needs (sub)");
+        return Variant::makeBool(s.find(toStr(args[0])) != std::string::npos);
+    }
+    if (m == "find" || m == "index" || m == "indexOf")
+    {
+        if (args.empty()) return bad("needs (sub)");
+        size_t p = s.find(toStr(args[0]));
+        if (p == std::string::npos) return Variant(-1LL);
+        return Variant((long long)utf8Len(s.substr(0, p)));   // 返回字符下标
+    }
+    if (m == "startsWith" || m == "startswith")
+    {
+        if (args.empty()) return bad("needs (prefix)");
+        std::string p = toStr(args[0]);
+        return Variant::makeBool(s.compare(0, p.size(), p) == 0);
+    }
+    if (m == "endsWith" || m == "endswith")
+    {
+        if (args.empty()) return bad("needs (suffix)");
+        std::string p = toStr(args[0]);
+        if (p.size() > s.size()) return Variant(0LL);
+        return Variant::makeBool(s.compare(s.size() - p.size(), p.size(), p) == 0);
+    }
+    if (m == "replace" || m == "replaceAll")
+    {
+        if (args.size() < 2) return bad("needs (from, to)");
+        std::string from = toStr(args[0]), to = toStr(args[1]);
+        if (from.empty()) return bad("from must not be empty");
+        std::string out;
+        size_t i = 0;
+        while (true)
+        {
+            size_t p = s.find(from, i);
+            if (p == std::string::npos) { out += s.substr(i); break; }
+            out += s.substr(i, p - i) + to;
+            i = p + from.size();
+        }
+        return Variant(out);
+    }
+    if (m == "repeat")
+    {
+        if (args.empty()) return bad("needs (n)");
+        long long n = toInt(args[0]);
+        if (n < 0) return bad("repeat count must be >= 0");
+        std::string out;
+        for (long long i = 0; i < n; i++) out += s;
+        return Variant(out);
+    }
+    if (m == "substr" || m == "slice")
+    {
+        if (args.empty()) return bad("needs (start [, count])");
+        long long st = toInt(args[0]);
+        long long cnt = (args.size() >= 2) ? toInt(args[1]) : -1;
+        return Variant(utf8Substr(s, st, cnt));
+    }
+    if (m == "at")
+    {
+        if (args.empty()) return bad("needs (index)");
+        long long i = normIdx(toInt(args[0]), (long long)utf8Len(s));
+        if (i < 0 || i >= (long long)utf8Len(s)) return bad("index out of range");
+        return utf8AtVariant(s, i);
+    }
+    if (m == "charCodeAt" || m == "codePointAt" || m == "ord")
+    {
+        if (args.empty()) return bad("needs (index)");
+        long long i = normIdx(toInt(args[0]), (long long)utf8Len(s));
+        if (i < 0 || i >= (long long)utf8Len(s)) return bad("index out of range");
+        return Variant(toInt(utf8AtVariant(s, i)));
+    }
+    if (m == "split")
+    {
+        if (args.empty()) return bad("needs (sep)");
+        std::string sep = toStr(args[0]);
+        if (sep.empty()) return bad("sep must not be empty");
+        ArrayT out;
+        size_t i = 0;
+        while (true)
+        {
+            size_t p = s.find(sep, i);
+            if (p == std::string::npos) { out.push_back(Variant(s.substr(i))); break; }
+            out.push_back(Variant(s.substr(i, p - i)));
+            i = p + sep.size();
+        }
+        return Variant(out);
+    }
+    if (m == "chars")
+    {
+        ArrayT out;
+        for (int i = 0; i < utf8Len(s); i++) out.push_back(utf8AtVariant(s, i));
+        return Variant(out);
+    }
+    if (m == "join")
+    {
+        if (args.empty()) return bad("needs (array)");
+        if (args[0].tag != Variant::TAG_ARRAY) return bad("needs (array)");
+        ArrayT &a = arrOf(args[0]);
+        std::string out;
+        for (size_t i = 0; i < a.size(); i++)
+        {
+            if (i) out += s;
+            out += toStr(a[i]);
+        }
+        return Variant(out);
+    }
+
+    if (g_exec) perr("unknown string method .%s\n", m.c_str());
+    ok = false;
+    return Variant(0LL);
+}
+
+// ---------- 字典方法：d.keys() / d.has(k) / d.remove(k) ... ----------
+Variant applyDictMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok)
+{
+    ok = true;
+    DictT &d = dictOf(*slot);
+    auto bad = [&](const char *msg) {
+        if (g_exec) perr(".%s %s\n", m.c_str(), msg);
+        ok = false;
+        return Variant(0LL);
+    };
+
+    // 用户可见的遍历统一按插入顺序（DictT 内部仍是 map 序，这里取一份快照）
+    std::vector<std::string> ord = dictKeysOrdered(d);
+
+    if (m == "map" || m == "filter" || m == "forEach" || m == "each")
+    {
+        if (args.empty()) return bad("needs (func)");
+        std::string fname;
+        if (args[0].tag == Variant::TAG_FUNC) fname = std::get<std::string>(args[0].data);
+        else fname = toStr(args[0]);
+        if (!isFuncName(fname)) return bad("needs the name of a func");
+        if (m == "map")
+        {
+            ArrayT out;
+            for (auto &k : ord)
+            {
+                auto it = d.find(k);
+                if (it == d.end()) continue;
+                std::vector<Variant> ca{Variant(k), it->second};
+                bool found = false;
+                out.push_back(callFuncByName(fname, ca, found));
+                if (!found) break;
+            }
+            return Variant(out);
+        }
+        if (m == "filter")
+        {
+            DictT out;
+            for (auto &k : ord)
+            {
+                auto it = d.find(k);
+                if (it == d.end()) continue;
+                std::vector<Variant> ca{Variant(k), it->second};
+                bool found = false;
+                Variant r = callFuncByName(fname, ca, found);
+                if (!found) break;
+                if (isTruthy(r)) out[k] = it->second;
+            }
+            return Variant::makeDict(out);   // 返回新字典，不动原字典
+        }
+        for (auto &k : ord)
+        {
+            auto it = d.find(k);
+            if (it == d.end()) continue;
+            std::vector<Variant> ca{Variant(k), it->second};
+            bool found = false;
+            callFuncByName(fname, ca, found);
+            if (!found || g_flow != FLOW_NORMAL) break;
+        }
+        return Variant(0LL);
+    }
+    if (m == "invert")
+    {
+        DictT out;
+        for (auto &k : ord)
+        {
+            auto it = d.find(k);
+            if (it == d.end()) continue;
+            out[toStr(it->second)] = Variant(k);
+        }
+        return Variant::makeDict(out);
+    }
+    if (m == "pick" || m == "omit")
+    {
+        if (args.empty()) return bad("needs (keys array)");
+        ArrayT keys;
+        if (args[0].tag == Variant::TAG_ARRAY) keys = arrOf(args[0]);
+        else keys = ArrayT{args[0]};
+        std::set<std::string> ks;
+        for (auto &k : keys) ks.insert(toStr(k));
+        DictT out;
+        bool wantPick = (m == "pick");
+        for (auto &k : ord)
+        {
+            auto it = d.find(k);
+            if (it == d.end()) continue;
+            bool in = ks.count(k) > 0;
+            if (in == wantPick) out[k] = it->second;
+        }
+        return Variant::makeDict(out);
+    }
+    if (m == "clone")
+    {
+        DictT out;   // 浅拷贝：键顺序也照抄
+        for (auto &k : ord)
+        {
+            auto it = d.find(k);
+            if (it != d.end()) out[k] = it->second;
+        }
+        return Variant::makeDict(out);
+    }
+    if (m == "len" || m == "size" || m == "count") return Variant((long long)d.size());
+    if (m == "keys")
+    {
+        ArrayT out;
+        for (auto &k : ord) out.push_back(Variant(k));
+        return Variant(out);
+    }
+    if (m == "name" || m == "keyOf")
+    {
+        // 按值反查键名：enum 用 Color.name(1) → "GREEN"，找不到给 null
+        if (args.empty()) return bad("needs (value)");
+        for (auto &k : ord)
+        {
+            auto it = d.find(k);
+            if (it != d.end() && eqVariant(it->second, args[0])) return Variant(k);
+        }
+        return Variant::makeNull();
+    }
+    if (m == "value")
+    {
+        // 按键名取值：Color.value("RED") → 0，没有这个键给 null
+        if (args.empty()) return bad("needs (key)");
+        auto it = d.find(toStr(args[0]));
+        return it == d.end() ? Variant::makeNull() : it->second;
+    }
+    if (m == "values")
+    {
+        ArrayT out;
+        for (auto &k : ord)
+        {
+            auto it = d.find(k);
+            if (it != d.end()) out.push_back(it->second);
+        }
+        return Variant(out);
+    }
+    if (m == "items")
+    {
+        ArrayT out;
+        for (auto &k : ord)
+        {
+            auto it = d.find(k);
+            if (it == d.end()) continue;
+            ArrayT pair{Variant(k), it->second};
+            out.push_back(Variant(pair));
+        }
+        return Variant(out);
+    }
+    if (m == "has" || m == "contains" || m == "containsKey")
+    {
+        if (args.empty()) return bad("needs (key)");
+        return Variant::makeBool(d.count(toStr(args[0])));
+    }
+    if (m == "get")
+    {
+        if (args.empty()) return bad("needs (key [, default])");
+        auto it = d.find(toStr(args[0]));
+        if (it == d.end()) return (args.size() >= 2) ? args[1] : Variant::makeNull();
+        return it->second;
+    }
+    if (m == "set")
+    {
+        if (args.size() < 2) return bad("needs (key, value)");
+        d[toStr(args[0])] = args[1];
+        return args[1];
+    }
+    if (m == "remove" || m == "delete")
+    {
+        if (args.empty()) return bad("needs (key)");
+        std::string k = toStr(args[0]);
+        auto it = d.find(k);
+        if (it == d.end()) return Variant::makeNull();
+        Variant v = it->second;
+        d.erase(it);
+        return v;
+    }
+    if (m == "clear")
+    {
+        d.clear();
+        return Variant(0LL);
+    }
+    if (m == "merge")
+    {
+        if (args.empty() || args[0].tag != Variant::TAG_DICT) return bad("needs (dict)");
+        DictT &o = dictOf(args[0]);
+        for (auto &kv : o) d[kv.first] = kv.second;
+        return Variant((long long)d.size());
+    }
+
+    // 模块命名空间里没有这个名字时退回内置函数：import time 之后 time.sleep(...) 也能用
+    if (isBuiltinName(m) && g_exec)
+    {
+        std::vector<Variant> a2 = args;
+        return callBuiltin(m, a2);
+    }
+
+    if (g_exec) perr("unknown dict method .%s\n", m.c_str());
+    ok = false;
+    return Variant(0LL);
+}
+std::string evalSnippet(const std::string &code)
+{
+    // 片段前面常带空格（${ (a+b) * 2 } 这种写法），而 Lexer 会把行首空格当缩进 → INDENT token，
+    // 所以先裁掉首尾空白再解析
+    size_t b = code.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    size_t e = code.find_last_not_of(" \t\r\n");
+    std::string clean = code.substr(b, e - b + 1);
+    Lexer lex(clean);
+    Parser p(lex);
+    return toStr(p.parseExpr());
+}
+
+Variant evalSnippetVar(const std::string &code)
+{
+    size_t b = code.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return Variant();
+    size_t e = code.find_last_not_of(" \t\r\n");
+    std::string clean = code.substr(b, e - b + 1);
+    Lexer lex(clean);
+    Parser p(lex);
+    return p.parseExpr();
+}
+
+// f-string 里的格式说明符：{v:.2f} {v:8.2f} {v:<6} {v:,} {v:x} {v:%}
+std::string applyFmtSpec(const Variant &v, const std::string &spec)
+{
+    if (spec.empty()) return toStr(v);
+
+    char align = 0, fillc = ' ';
+    size_t i = 0;
+    if (spec.size() >= 2 && (spec[1] == '<' || spec[1] == '>' || spec[1] == '^'))
+    {
+        fillc = spec[0];
+        align = spec[1];
+        i = 2;
+    }
+    else if (spec[0] == '<' || spec[0] == '>' || spec[0] == '^')
+    {
+        align = spec[0];
+        i = 1;
+    }
+    long long width = 0;
+    bool hasWidth = false;
+    while (i < spec.size() && isdigit((unsigned char)spec[i]))
+    {
+        width = width * 10 + (spec[i] - '0');
+        hasWidth = true;
+        i++;
+    }
+    bool comma = false;
+    if (i < spec.size() && spec[i] == ',') { comma = true; i++; }
+    int prec = -1;
+    if (i < spec.size() && spec[i] == '.')
+    {
+        i++;
+        prec = 0;
+        while (i < spec.size() && isdigit((unsigned char)spec[i]))
+        {
+            prec = prec * 10 + (spec[i] - '0');
+            i++;
+        }
+        if (prec < 0) prec = 0;
+    }
+    char type = 0;
+    bool percent = false;
+    if (i < spec.size())
+    {
+        type = spec[i];
+        if (type == '%') percent = true;
+        i++;
+    }
+
+    std::string body;
+    char buf[160];
+    bool isFloatVal = (v.tag == Variant::TAG_FLOAT);
+
+    if (percent)
+    {
+        double d = toDouble(v) * 100.0;
+        snprintf(buf, sizeof(buf), "%.*f%%", prec < 0 ? 1 : prec, d);
+        body = buf;
+    }
+    else if (type == 'd' || type == 'i')
+    {
+        snprintf(buf, sizeof(buf), "%lld", toInt(v));
+        body = buf;
+    }
+    else if (type == 'f' || type == 'e' || type == 'E' || type == 'g' || type == 'G')
+    {
+        double d = toDouble(v);
+        std::string f = "%." + std::to_string(prec < 0 ? 6 : prec);
+        f += type;
+        snprintf(buf, sizeof(buf), f.c_str(), d);
+        body = buf;
+    }
+    else if (type == 'x' || type == 'X' || type == 'o' || type == 'b')
+    {
+        long long n = toInt(v);
+        bool neg = n < 0;
+        unsigned long long u = neg ? (unsigned long long)(-n) : (unsigned long long)n;
+        std::string dg;
+        if (type == 'b')
+        {
+            if (u == 0) dg = "0";
+            while (u) { dg = char('0' + (u & 1)) + dg; u >>= 1; }
+        }
+        else
+        {
+            int base = (type == 'o') ? 8 : 16;
+            const char *tab = (type == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
+            if (u == 0) dg = "0";
+            while (u) { dg = tab[u % base] + dg; u /= base; }
+        }
+        if (prec > 0) while ((int)dg.size() < prec) dg = "0" + dg;
+        body = (neg ? "-" : "") + dg;
+    }
+    else
+    {
+        if (prec >= 0)
+        {
+            snprintf(buf, sizeof(buf), "%.*f", prec, toDouble(v));
+            body = buf;
+        }
+        else body = toStr(v);
+        if (comma)
+        {
+            // 整数部分每三位插一个逗号
+            std::string sign;
+            std::string t = body;
+            if (!t.empty() && (t[0] == '-' || t[0] == '+')) { sign = t.substr(0, 1); t = t.substr(1); }
+            std::string ip = t, fp;
+            size_t dot = t.find('.');
+            if (dot != std::string::npos) { ip = t.substr(0, dot); fp = t.substr(dot); }
+            std::string grouped;
+            int c = 0;
+            for (int k = (int)ip.size() - 1; k >= 0; k--)
+            {
+                grouped = ip[k] + grouped;
+                if (++c % 3 == 0 && k > 0) grouped = "," + grouped;
+            }
+            body = sign + grouped + fp;
+        }
+    }
+    (void)isFloatVal;
+
+    if (hasWidth && (long long)body.size() < width)
+    {
+        long long pad = width - (long long)body.size();
+        if (align == '<') body = body + std::string(pad, fillc);
+        else if (align == '^')
+        {
+            long long l = pad / 2;
+            body = std::string(l, fillc) + body + std::string(pad - l, fillc);
+        }
+        else body = std::string(pad, fillc) + body;
+    }
+    return body;
+}
+
+// {name}、{a + 1}、{arr[0]}、{int(c)} 都支持；{{ }} 输出字面量花括号
+std::string resolveFString(const std::string &raw)
+{
+    std::string out;
+    int i = 0;
+    int n = (int)raw.size();
+    while (i < n)
+    {
+        if (raw[i] == '{')
+        {
+            if (i + 1 < n && raw[i + 1] == '{')
+            {
+                out += '{';
+                i += 2;
+                continue;
+            }
+            i++;
+            std::string code;
+            int depth = 0;
+            while (i < n && !(raw[i] == '}' && depth == 0))
+            {
+                if (raw[i] == '{') depth++;
+                else if (raw[i] == '}') depth--;
+                code += raw[i];
+                i++;
+            }
+            if (i < n) i++; // 吃掉 }
+            // {expr:spec}：顶层冒号后面是格式说明符
+            std::string spec;
+            {
+                int d2 = 0;
+                bool inQ = false;
+                char qc = 0;
+                for (size_t k = 0; k < code.size(); k++)
+                {
+                    char ch = code[k];
+                    if (inQ)
+                    {
+                        if (ch == qc && (k == 0 || code[k - 1] != '\\')) inQ = false;
+                        continue;
+                    }
+                    if (ch == '"' || ch == '\'') { inQ = true; qc = ch; continue; }
+                    if (ch == '(' || ch == '[' || ch == '{') d2++;
+                    else if (ch == ')' || ch == ']' || ch == '}') d2--;
+                    else if (ch == ':' && d2 == 0)
+                    {
+                        spec = code.substr(k + 1);
+                        code = code.substr(0, k);
+                        break;
+                    }
+                }
+                if (spec.find('{') != std::string::npos) spec.clear();
+            }
+            if (spec.empty()) out += evalSnippet(code);
+            else out += applyFmtSpec(evalSnippetVar(code), spec);
+        }
+        else if (raw[i] == '}' && i + 1 < n && raw[i + 1] == '}')
+        {
+            out += '}';
+            i += 2;
+        }
+        else
+        {
+            out += raw[i];
+            i++;
+        }
+    }
+    return out;
+}
+
+// 普通字符串里的 ${expr} 插值：只有 ${...} 会被求值，其他字符（包括单独的 { }）原样保留。
+// 想输出字面 ${ 就写 \${。
+std::string resolveDollarInterp(const std::string &raw)
+{
+    std::string out;
+    size_t i = 0, n = raw.size();
+    while (i < n)
+    {
+        if (raw[i] == '\\' && i + 2 < n && raw[i + 1] == '$' && raw[i + 2] == '{')
+        {
+            out += "${";
+            i += 3;
+            continue;
+        }
+        if (raw[i] == '$' && i + 1 < n && raw[i + 1] == '{')
+        {
+            i += 2;
+            std::string code;
+            int depth = 1;
+            bool inQ = false;
+            char qc = 0;
+            while (i < n)
+            {
+                char ch = raw[i];
+                if (inQ)
+                {
+                    if (ch == '\\' && i + 1 < n) { code += ch; code += raw[i + 1]; i += 2; continue; }
+                    if (ch == qc) inQ = false;
+                    code += ch;
+                    i++;
+                    continue;
+                }
+                if (ch == '"' || ch == '\'') { inQ = true; qc = ch; code += ch; i++; continue; }
+                if (ch == '{') depth++;
+                else if (ch == '}')
+                {
+                    depth--;
+                    if (depth == 0) { i++; break; }
+                }
+                code += ch;
+                i++;
+            }
+            if (depth != 0) perr("unclosed ${ in string\n");
+            out += evalSnippet(code);
+            continue;
+        }
+        out += raw[i];
+        i++;
+    }
+    return out;
+}
+
+// ---------- 入口 ----------
+std::string readFile(const char *path)
+{
+    std::ifstream f(ioPath(path));
+    if (!f.is_open())
+    {
+        perr("cannot open file %s\n", path);
+        exit(1);
+    }
+    std::string content;
+    char ch;
+    while (f.get(ch))
+        content.push_back(ch);
+    f.close();
+
+    // 去掉 Windows 记事本/VS Code 可能写入的 UTF-8 BOM，否则第一个 token 会解析失败
+    if (content.size() >= 3 &&
+        (unsigned char)content[0] == 0xEF &&
+        (unsigned char)content[1] == 0xBB &&
+        (unsigned char)content[2] == 0xBF)
+    {
+        content.erase(0, 3);
+    }
+    return content;
+}
+
+#ifdef _WIN32
+// 控制台里只有自己一个进程 => 这个窗口是系统为本次运行新建的
+// （双击 / 把 .es 拖到 esc.exe 上就是这种情况），程序结束窗口会立刻消失，必须停住
+static bool isOwnConsole()
+{
+    // stdout 不是字符设备（ConPTY / 管道 / 重定向），说明外面有人在接输出，
+    // 不是「系统为本程序新建的控制台窗口」，不能停住等回车
+    if (GetFileType(GetStdHandle(-11)) != 2 /* FILE_TYPE_CHAR */) return false;
+    unsigned long list[16];
+    unsigned long n = GetConsoleProcessList(list, 16);
+    return n <= 1;
+}
+#endif
+
+#ifdef ESC_EMBED_SCRIPT
+// 打包模式：脚本内容编进 exe 里，运行时不再读文件
+static const char *g_embedSrc = ESC_EMBED_SCRIPT;
+#endif
+
+static bool pathExists(const std::string &p)
+{
+    std::ifstream f(ioPath(p).c_str(), std::ios::binary);
+    return f.good();
+}
+
+// 扫源码里的 import "x.esc"，把依赖文件内容收集起来（key = 文件名）
+static void collectLibImports(const std::string &filePath,
+                              std::map<std::string, std::string> &libs, int depth)
+{
+    if (depth > 6) return;
+    std::string src = readFile(filePath.c_str());
+    size_t pos = 0;
+    while ((pos = src.find("import", pos)) != std::string::npos)
+    {
+        if (pos > 0)
+        {
+            char pc = src[pos - 1];
+            if (isalnum((unsigned char)pc) || pc == '_') { pos += 6; continue; }
+        }
+        size_t q = pos + 6;
+        while (q < src.size() && (src[q] == ' ' || src[q] == '\t')) q++;
+        if (q >= src.size() || src[q] != '"') { pos += 6; continue; }
+        size_t e = src.find('"', q + 1);
+        if (e == std::string::npos) break;
+        std::string rel = src.substr(q + 1, e - q - 1);
+        pos = e + 1;
+
+        if (rel.size() < 4 || rel.compare(rel.size() - 4, 4, ".esc") != 0) continue;
+        std::vector<std::string> cands;
+        cands.push_back(dirOfPath(filePath) + rel);
+        cands.push_back(rel);
+        // 兜底：按文件名去标准库目录找一遍（脚本被拷到别处时 import "../lib/x.esc" 也能打包）
+        std::string base0 = pathBaseName(rel);
+        cands.push_back(dirOfPath(filePath) + "lib/" + base0);
+        cands.push_back(exeDirPath() + "lib/" + base0);
+        cands.push_back(exeDirPath() + "../lib/" + base0);
+        for (size_t i = 0; i < cands.size(); i++)
+        {
+            if (!pathExists(cands[i])) continue;
+            std::string base = pathBaseName(cands[i]);
+            if (libs.count(base)) break;        // 同名库只收一份
+            libs[base] = readFile(cands[i].c_str());
+            collectLibImports(cands[i], libs, depth + 1);
+            break;
+        }
+    }
+}
+
+// esc --build script.esc [out.exe]：把脚本 + 解释器一起编成独立 exe
+static int buildExe(int argc, char **argv)
+{
+    if (argc < 3)
+    {
+        printf("用法: esc --build script.esc [输出.exe]\n");
+        return 1;
+    }
+
+    std::string scriptPath = argv[2];
+    if (!pathExists(scriptPath))
+    {
+        printf("找不到脚本: %s\n", scriptPath.c_str());
+        return 1;
+    }
+
+    // 找 esc.cpp：先看 esc.exe 所在目录，再看当前目录，最后几个常见位置
+    std::string escDir = dirOfPath(argv[0]);
+    std::vector<std::string> cppCands;
+    if (!escDir.empty()) cppCands.push_back(escDir + "esc.cpp");
+    cppCands.push_back("esc.cpp");
+    std::string escCpp;
+    for (size_t i = 0; i < cppCands.size(); i++)
+        if (pathExists(cppCands[i])) { escCpp = cppCands[i]; break; }
+    if (escCpp.empty())
+    {
+        printf("找不到 esc.cpp（要跟 esc.exe 放在同一个目录里）\n");
+        return 1;
+    }
+#ifdef _WIN32
+    {
+        // 变成绝对路径：生成的 cpp 在别的目录，相对 include 会找不到
+        char full[4096];
+        if (_fullpath(full, escCpp.c_str(), 4096)) escCpp = std::string(full);
+    }
+#endif
+    for (size_t i = 0; i < escCpp.size(); i++)
+        if (escCpp[i] == '\\') escCpp[i] = '/';
+
+    // 找 g++：优先磁盘上确实存在的绝对路径，最后才靠 PATH
+    std::vector<std::string> gxxCands;
+    gxxCands.push_back("D:/Program Files/mingw64/bin/g++.exe");
+    gxxCands.push_back("C:/mingw64/bin/g++.exe");
+    gxxCands.push_back("C:/Program Files/mingw64/bin/g++.exe");
+    gxxCands.push_back("C:/msys64/mingw64/bin/g++.exe");
+    std::string gxx;
+    for (size_t i = 0; i < gxxCands.size(); i++)
+        if (pathExists(gxxCands[i])) { gxx = gxxCands[i]; break; }
+    if (gxx.empty()) gxx = "g++";
+
+    // 输出名：默认跟脚本同名 .exe
+    std::string outExe;
+    if (argc >= 4) outExe = argv[3];
+    else
+    {
+        outExe = scriptPath;
+        size_t dot = outExe.find_last_of('.');
+        size_t sep = outExe.find_last_of("\\/");
+        if (dot != std::string::npos && (sep == std::string::npos || dot > sep))
+            outExe = outExe.substr(0, dot);
+        outExe += ".exe";
+    }
+
+    // 读脚本，生成一个把脚本文本嵌进去的 cpp
+    std::string src = readFile(scriptPath.c_str());
+    std::string genPath = outExe + ".gen.cpp";
+
+    // 把脚本 import 的 .esc 库也收进来：exe 目录不带 lib\ 也能跑
+    std::map<std::string, std::string> libs;
+    collectLibImports(scriptPath, libs, 0);
+    if (!libs.empty())
+    {
+        printf("嵌入库: %d 个\n", (int)libs.size());
+        for (auto &kv : libs) printf("  - %s\n", kv.first.c_str());
+    }
+
+    // 选一个所有内容里都没出现过的 raw string 分隔符
+    std::string delim = "ESCEMB";
+    for (;;)
+    {
+        bool clash = src.find(")" + delim + "\"") != std::string::npos;
+        if (!clash)
+            for (auto &kv : libs)
+                if (kv.second.find(")" + delim + "\"") != std::string::npos) { clash = true; break; }
+        if (!clash) break;
+        delim += "X";
+    }
+
+    {
+        std::ofstream out(ioPath(genPath).c_str(), std::ios::binary);
+        if (!out)
+        {
+            printf("写不了临时文件: %s\n", genPath.c_str());
+            return 1;
+        }
+        out << "#define ESC_EMBED_SCRIPT R\"" << delim << "(\n";
+        out << src;
+        out << "\n)" << delim << "\"\n";
+        out << "#define ESC_EMBED_LIBS 1\n";
+        out << "const char *g_embedLibs[][2] = {\n";
+        for (auto &kv : libs)
+            out << "{\"" << kv.first << "\", R\"" << delim << "(\n"
+                << kv.second << "\n)" << delim << "\"},\n";
+        out << "{nullptr, nullptr}\n};\n";
+        out << "#include \"" << escCpp << "\"\n";
+    }
+
+    // cmd 里路径用反斜杠才不会被当成开关
+    std::string gxxCmd = gxx, outCmd = outExe, genCmd = genPath;
+    for (size_t i = 0; i < gxxCmd.size(); i++) if (gxxCmd[i] == '/') gxxCmd[i] = '\\';
+    for (size_t i = 0; i < outCmd.size(); i++) if (outCmd[i] == '/') outCmd[i] = '\\';
+    for (size_t i = 0; i < genCmd.size(); i++) if (genCmd[i] == '/') genCmd[i] = '\\';
+
+    // 注意 cmd 的怪癖：/c 后整条命令的首尾要再包一层引号，否则路径里的空格会把它拆开
+    std::string cmd = "\"\"" + gxxCmd + "\" -std=c++17 -O2 -Wl,--stack,33554432 -o \"" + outCmd + "\" \"" + genCmd + "\"\"";
+    printf("编译中: %s\n", cmd.c_str());
+    // system() 走的是 ANSI 代码页，中文路径要先转一次，否则 g++ 找不到文件
+    int rc = std::system(ioPath(cmd).c_str());
+    std::remove(ioPath(genPath).c_str());
+
+    if (rc != 0)
+    {
+        printf("编译失败（返回码 %d），检查 g++ 是否可用\n", rc);
+        return 1;
+    }
+    printf("已生成: %s\n", outExe.c_str());
+    return 0;
+}
+
+// ---------- --fmt / --lint：只按行处理，不改语义 ----------
+static std::vector<std::string> readLinesOf(const std::string &path)
+{
+    std::vector<std::string> out;
+    std::string src;
+    if (!loadSourceFile(path, src)) return out;
+    std::string cur;
+    for (char c : src)
+    {
+        if (c == '\n')
+        {
+            if (!cur.empty() && cur.back() == '\r') cur.pop_back();
+            out.push_back(cur);
+            cur.clear();
+        }
+        else cur += c;
+    }
+    if (!cur.empty())
+    {
+        if (cur.back() == '\r') cur.pop_back();
+        out.push_back(cur);
+    }
+    return out;
+}
+
+// 保守格式化：行尾空白、TAB 缩进、连续空行、CRLF、文件末尾换行
+// 一行里的「# 注释」拆出来（# 在字符串里不算注释）
+static void splitCodeComment(const std::string &l, std::string &code, std::string &cmt)
+{
+    code = l;
+    cmt.clear();
+    bool inStr = false;
+    char q = 0;
+    for (size_t i = 0; i < l.size(); i++)
+    {
+        char c = l[i];
+        if (inStr)
+        {
+            if (c == '\\') { i++; continue; }
+            if (c == q) inStr = false;
+            continue;
+        }
+        if (c == '"' || c == '\'') { inStr = true; q = c; continue; }
+        if (c == '#') { code = l.substr(0, i); cmt = l.substr(i); return; }
+    }
+}
+
+// --fmt 会统一空格的运算符：只挑「两边加空格一定不改变含义」的那些。
+// 故意不碰 + - * / % < >（负号 / 指针 / 泛型 f<T> 都会歧义）和 => <=> =~（各自有语义）
+static bool isFmtOp(const std::string &t)
+{
+    static const char *ops[] = {"**=", "<<=", ">>=", "==", "!=", "<=", ">=",
+                                "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+                                "&&", "||", "??", "->", "=", nullptr};
+    for (int i = 0; ops[i]; i++)
+        if (t == ops[i]) return true;
+    return false;
+}
+
+// 代码段的空格规范化：逗号后一个空格、上面那些运算符两边各一个空格、'{' 前一个空格。
+// 字符串/字符字面量原样带走，所以不会动到文本内容。
+static std::string fmtTidyCode(const std::string &code)
+{
+    std::string out;
+    size_t i = 0;
+    int inBracket = 0;   // [] 里面：切片的冒号不加空格
+    auto isOpChar = [](char c) { return strchr("=!<>+-*/%&|^?", c) != nullptr; };
+    while (i < code.size())
+    {
+        char c = code[i];
+        if (c == '"' || c == '\'')
+        {
+            size_t j = i + 1;
+            while (j < code.size())
+            {
+                if (code[j] == '\\') { j += 2; continue; }
+                if (code[j] == c) { j++; break; }
+                j++;
+            }
+            out += code.substr(i, j - i);
+            i = j;
+            continue;
+        }
+        if (isOpChar(c))
+        {
+            std::string op;
+            for (size_t len = 3; len >= 1; len--)
+            {
+                if (i + len > code.size()) continue;
+                std::string t = code.substr(i, len);
+                if (!isFmtOp(t)) continue;
+                if (t == "<=" && i + 2 < code.size() && code[i + 2] == '>') continue;   // <=>
+                if (t == "=" && i + 1 < code.size() && (code[i + 1] == '>' || code[i + 1] == '~')) continue;   // => =~
+                op = t;
+                break;
+            }
+            if (op.empty()) { out += c; i++; continue; }
+            while (!out.empty() && out.back() == ' ') out.pop_back();
+            char prev = out.empty() ? '\0' : out.back();
+            if (!out.empty() && prev != '(' && prev != '[' && prev != '{' && prev != ',' && !isOpChar(prev))
+                out += ' ';
+            out += op;
+            i += op.size();
+            while (i < code.size() && code[i] == ' ') i++;
+            if (i < code.size() && code[i] != ')' && code[i] != ']' && code[i] != '}' && code[i] != ',')
+                out += ' ';
+            continue;
+        }
+        if (c == ',')
+        {
+            out += ',';
+            i++;
+            while (i < code.size() && code[i] == ' ') i++;
+            if (i < code.size() && code[i] != ')' && code[i] != ']' && code[i] != '}')
+                out += ' ';
+            continue;
+        }
+        if (c == ':')
+        {
+            // 字典 {"a":1}、三元 a ? b : c 后面补一个空格；切片 a[1:3] 和块头 if x: 不动
+            out += ':';
+            i++;
+            while (i < code.size() && code[i] == ' ') i++;
+            if (i < code.size() && inBracket == 0 && code[i] != '\n') out += ' ';
+            continue;
+        }
+        if (c == '[') { inBracket++; out += c; i++; continue; }
+        if (c == ']') { if (inBracket > 0) inBracket--; out += c; i++; continue; }
+        if (c == '{')
+        {
+            char prev = out.empty() ? '\0' : out.back();
+            if (!out.empty() && prev != ' ' && prev != '(' && prev != '[' && prev != '{')
+                out += ' ';
+            out += '{';
+            i++;
+            continue;
+        }
+        out += c;
+        i++;
+    }
+    return out;
+}
+
+static std::string fmtLines(const std::vector<std::string> &lines)
+{
+    std::string out;
+    int blank = 0;
+    for (const auto &l0 : lines)
+    {
+        std::string l = l0;
+        while (!l.empty() && (l.back() == ' ' || l.back() == '\t')) l.pop_back();
+        std::string led, body;
+        size_t i = 0;
+        while (i < l.size() && (l[i] == ' ' || l[i] == '\t'))
+        {
+            led += (l[i] == '\t' ? "    " : " ");   // TAB 一律按 4 空格
+            i++;
+        }
+        body = l.substr(i);
+        if (body.empty()) { blank++; if (blank >= 2) continue; out += "\n"; continue; }
+        blank = 0;
+        // 代码部分统一空格，注释原样留着（和代码之间固定两个空格）
+        std::string code, cmt;
+        splitCodeComment(body, code, cmt);
+        while (!code.empty() && code.back() == ' ') code.pop_back();
+        code = fmtTidyCode(code);
+        if (cmt.empty()) out += led + code + "\n";
+        else out += led + code + "  " + cmt + "\n";
+    }
+    while (out.size() >= 2 && out[out.size() - 1] == '\n' && out[out.size() - 2] == '\n')
+        out.pop_back();                              // 末尾最多留一个换行
+    return out;
+}
+
+static int doLint(const std::string &path)
+{
+    std::vector<std::string> lines = readLinesOf(path);
+    std::string raw;
+    bool canRead = loadSourceFile(path, raw);
+    if (!canRead)
+    {
+        printf("error: cannot open file %s\n", path.c_str());
+        return 1;
+    }
+
+    int issues = 0, errs = 0, fixes = 0;
+    auto say = [&](int ln, const char *lv, const std::string &m)
+    {
+        printf("%s:%d: %s %s\n", path.c_str(), ln, lv, m.c_str());
+        issues++;
+        if (lv[0] == 'E') errs++;
+        else if (lv[0] == 'F') fixes++;
+    };
+
+    if (!raw.empty() && (unsigned char)raw[0] == 0xEF &&
+        raw.size() > 2 && (unsigned char)raw[1] == 0xBB && (unsigned char)raw[2] == 0xBF)
+        say(1, "F", "文件带 UTF-8 BOM，去掉更省事（--fmt 会处理）");
+    if (raw.find("\r\n") != std::string::npos)
+        say(1, "F", "CRLF 换行（--fmt 会统一成 LF）");
+    if (!raw.empty() && raw.back() != '\n')
+        say((int)lines.size(), "F", "文件末尾没有换行");
+
+    int blankRun = 0;
+    for (size_t i = 0; i < lines.size(); i++)
+    {
+        int no = (int)i + 1;
+        const std::string &l = lines[i];
+        if (l.find_first_not_of(" \t") == std::string::npos)
+        {
+            blankRun++;
+            if (blankRun >= 3) say(no, "F", "连续空行太多（--fmt 会压成一行）");
+            continue;
+        }
+        blankRun = 0;
+
+        std::string trimmed = l;
+        while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.pop_back();
+        if (trimmed.size() != l.size()) say(no, "F", "行尾多余空白");
+
+        if (l.find('\t') != std::string::npos) say(no, "F", "TAB 缩进（--fmt 会换成 4 空格）");
+        if (utf8Len(l) > 100) say(no, "W", "这行超过 100 个字符");
+
+        // 注释里的东西不算
+        std::string code = l;
+        for (size_t c = 0; c < code.size(); c++)
+        {
+            if (code[c] == '#') { code = code.substr(0, c); break; }
+            if (code[c] == '"' || code[c] == '\'')
+            {
+                char q = code[c];
+                for (size_t k = c + 1; k < code.size(); k++)
+                {
+                    if (code[k] == '\\') { k++; continue; }
+                    if (code[k] == q) { c = k; break; }
+                }
+            }
+        }
+        if (code.find("else if") != std::string::npos) say(no, "W", "else if 能跑，风格上更常用 elif");
+    }
+
+    if (issues == 0) printf("lint OK: %s（%d 行）\n", path.c_str(), (int)lines.size());
+    else printf("lint: %d 个问题（%d 个必须改，%d 个可自动修）\n", issues, errs, fixes);
+    return errs ? 1 : 0;
+}
+
+static const char *ESC_VERSION = "0.16.0";
+
+static void printUsage()
+{
+    printf("EasyScript %s  ·  脚本解释器\n\n", ESC_VERSION);
+    printf("用法:\n");
+    printf("  esc <脚本.esc> [参数...]            运行脚本（脚本里可读 args / argc）\n");
+    printf("  esc                                不带参数：交互模式（一行一条语句，exit 退出）\n");
+    printf("  esc --build <脚本.esc> [输出.exe]    把脚本和它 import 的库打包成独立 exe\n");
+    printf("  esc --check <脚本.esc>             只查语法（括号/关键字/结构），不执行、不查未定义变量\n");
+    printf("  esc --lint <脚本.esc>              按行查风格问题（TAB、行尾空白、bool、else if ...）\n");
+    printf("  esc --fmt <脚本.esc> [--write]     格式化输出到屏幕；加 --write 原地重写\n");
+    printf("  esc --stop-on-error <脚本.esc>     第一条错就停（默认是把错收齐再汇总）\n");
+    printf("  esc --continue-on-error <脚本.esc> 兼容旧写法，等同默认行为\n");
+    printf("  esc --trace <脚本.esc>             每条语句执行前打印它的行列位置\n");
+    printf("  esc --debug <脚本.esc> [--break 行] 断点调试：--break 12,20 预置断点，进去后 h 看命令\n");
+    printf("  esc --time <脚本.esc>              跑完打印总耗时（毫秒）\n");
+    printf("  esc -v | --version                 显示版本\n");
+    printf("  esc -h | --help                    显示本帮助\n\n");
+    printf("退出码: 0 正常 · 1 有错误被收集 · 2 参数/文件错误（--stop-on-error 时的首错）· n 脚本 exit(n)\n");
+}
+
+// ---------- 交互模式的两个小工具 ----------
+// 括号/引号/注释还没闭合，或者最后一行以 ':' 结尾 → 这条语句还没写完，继续收行
+static bool needMoreInput(const std::string &txt)
+{
+    int depth = 0;
+    bool inStr = false, inCom = false;
+    char q = 0;
+    for (size_t i = 0; i < txt.size(); i++)
+    {
+        char c = txt[i];
+        if (inCom) { if (c == '\n') inCom = false; continue; }
+        if (inStr)
+        {
+            if (c == '\\') { i++; continue; }
+            if (c == q) inStr = false;
+            continue;
+        }
+        if (c == '#') { inCom = true; continue; }
+        if (c == '"' || c == '\'') { inStr = true; q = c; continue; }
+        if (c == '{' || c == '(' || c == '[') depth++;
+        else if (c == '}' || c == ')' || c == ']') depth--;
+    }
+    if (depth > 0 || inStr) return true;
+    size_t e = txt.find_last_not_of(" \t\r\n");
+    return e != std::string::npos && txt[e] == ':';
+}
+
+// 执行一条（可能多行的）输入；纯表达式会把结果直接回显，省得每次敲 print
+static void replExec(const std::string &code)
+{
+    Lexer probe(code);
+    Token t0 = probe.nextToken();
+    bool stmtHead = false;
+    switch (t0.type)
+    {
+        case TOK_PRINT: case TOK_IF: case TOK_ELIF: case TOK_ELSE: case TOK_WHILE:
+        case TOK_DO: case TOK_FOR: case TOK_FOREACH: case TOK_SWITCH: case TOK_CASE:
+        case TOK_DEFAULT: case TOK_FUNC: case TOK_RETURN: case TOK_BREAK: case TOK_CONTINUE:
+        case TOK_PASS: case TOK_IMPORT: case TOK_TRY: case TOK_CATCH: case TOK_STRUCT:
+        case TOK_CONST: case TOK_VAR: case TOK_LET: case TOK_INT: case TOK_FLOAT:
+        case TOK_CHR: case TOK_STR: case TOK_ARRAY: case TOK_DICT: case TOK_PTR:
+        case TOK_VOID: case TOK_GLOBAL: case TOK_FALLTHROUGH:
+            stmtHead = true;
+            break;
+        default:
+            break;
+    }
+
+    if (!stmtHead && t0.type == TOK_IDENT && t0.strVal == "using") stmtHead = true;
+
+    if (!stmtHead && t0.type != TOK_NEWLINE && t0.type != TOK_EOF)
+    {
+        Lexer le(code);
+        Parser pe(le);
+        Variant v = pe.parseExpr();
+        if (pe.current.type == TOK_NEWLINE || pe.current.type == TOK_SEMI ||
+            pe.current.type == TOK_EOF)
+        {
+            if (v.tag != Variant::TAG_NULL) printf("%s\n", toStr(v).c_str());
+            return;
+        }
+        // 不是完整表达式（例如 x = 1）：下面按整句重新执行，这次读变量没有副作用
+    }
+
+    Lexer lex(code);
+    Parser p(lex);
+    p.parseProgram();
+}
+
+static int escMain(int argc, char **argv)
+{
+#ifdef _WIN32
+    // 控制台统一 UTF-8，避免双击运行时中文变成乱码。
+    // 只在「真正的控制台字符设备」上改：VS Code 集成终端走 ConPTY，子进程的 stdout 是管道，
+    // 此时改控制台输出代码页会把整个终端会话的输出搞坏（之后连 where/g++ 都没输出）。
+    if (GetFileType(GetStdHandle(-11)) == 2 /* FILE_TYPE_CHAR */)
+    {
+        if (GetConsoleOutputCP() != 65001) SetConsoleOutputCP(65001);
+        if (GetConsoleCP() != 65001) SetConsoleCP(65001);
+    }
+#endif
+
+    // argv 是 ANSI 代码页（中文路径在系统里是 GBK 字节），先统一转成 UTF-8，
+// 之后内部一律 UTF-8，落盘/opendir 时再由 ioPath() 转回去
+    std::vector<std::string> argStore;
+    for (int i = 0; i < argc; i++) argStore.push_back(ansiToUtf8(argv[i]));
+    std::vector<char *> argPtrs;
+    for (auto &s : argStore) argPtrs.push_back((char *)s.c_str());
+    if (!argPtrs.empty())
+    {
+        argc = (int)argPtrs.size();
+        argv = argPtrs.data();
+    }
+
+    // 内置基类（Error）：任何模式先注册好，--check 和 REPL 里也能继承
+    bootstrapBuiltinClasses();
+
+#ifndef ESC_EMBED_SCRIPT
+
+    // ---- 选项：可以放在脚本路径前后，顺序随意 ----
+    std::vector<std::string> rest;
+    bool doBuild = false;
+    bool doCheck = false;
+    bool doFmt = false;
+    bool doLintMode = false;
+    bool writeBack = false;
+    bool doTime = false;
+    for (int i = 1; i < argc; i++)
+    {
+        std::string a = argv[i];
+        if (a == "--help" || a == "-h" || a == "/?") { printUsage(); return 0; }
+        if (a == "--version" || a == "-v") { printf("EasyScript %s\n", ESC_VERSION); return 0; }
+        if (a == "--build") { doBuild = true; continue; }
+        if (a == "--check") { doCheck = true; continue; }
+        if (a == "--fmt") { doFmt = true; continue; }
+        if (a == "--lint") { doLintMode = true; continue; }
+        if (a == "--write") { writeBack = true; continue; }
+        if (a == "--trace") { g_trace = true; continue; }
+        if (a == "--debug") { g_debugMode = true; continue; }
+        if (a == "--break" && i + 1 < argc)   // --break 5 / --break 12,20
+        {
+            std::string spec = argv[++i];
+            std::string cur;
+            for (size_t k = 0; k <= spec.size(); k++)
+            {
+                if (k == spec.size() || spec[k] == ',')
+                {
+                    int n = atoi(cur.c_str());
+                    if (n > 0) g_breakpoints.insert(n);
+                    cur.clear();
+                }
+                else cur.push_back(spec[k]);
+            }
+            continue;
+        }
+        if (a == "--time") { doTime = true; continue; }
+        if (a == "--continue-on-error") { g_stopOnError = false; continue; }
+        if (a == "--stop-on-error") { g_stopOnError = true; continue; }
+        rest.push_back(a);
+    }
+
+    if (rest.empty())
+    {
+        printUsage();
+        // 交互模式：作用域和函数表都留着；未闭合的 { ( [ 和行尾 ':' 会自动续行
+        std::string pending;
+        std::string carry;
+        int quitCode = -1;
+
+        auto execPending = [&]()
+        {
+            if (pending.empty()) return;
+            try
+            {
+                replExec(pending);
+            }
+            catch (const EvalError &e)
+            {
+                printf("%s\n", e.msg.c_str());
+            }
+            catch (const EscFatal &)
+            {
+                // 错误信息上面已经打印了：交互模式不要一错就退出
+                g_errorCount = 0;
+            }
+            catch (const ExitSignal &x)
+            {
+                quitCode = x.code;
+            }
+            g_flow = FLOW_NORMAL;
+            g_breakLabel.clear();
+            g_loopDepth = 0;
+            g_switchDepth = 0;
+            g_funcDepth = 0;
+            g_exec = true;
+            pending.clear();
+        };
+
+        while (true)
+        {
+            std::string line;
+            if (!carry.empty())
+            {
+                line = carry;
+                carry.clear();
+            }
+            else
+            {
+                printf(pending.empty() ? "\nesc> " : "  ...> ");
+                fflush(stdout);
+                if (!std::getline(std::cin, line)) break;
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+                    line.pop_back();                       // 去掉 CRLF 的尾巴
+            }
+
+            std::string t = line;                          // 去掉行首空白后的版本
+            while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.erase(t.begin());
+            if (t == "exit" || t == "quit")
+            {
+                if (pending.empty()) break;
+            }
+            if (pending.empty() && t.empty()) continue;
+
+            if (!pending.empty())
+            {
+                bool indented = !line.empty() && (line[0] == ' ' || line[0] == '\t');
+                if (indented) { pending += line + "\n"; continue; }   // 缩进块继续吃
+                if (!t.empty() && needMoreInput(pending))             // 花括号还没闭合，继续吃
+                {
+                    pending += line + "\n";
+                    continue;
+                }
+                if (!t.empty()) carry = line;                         // 这一行属于下一条
+                execPending();                                        // 空行 / 非缩进行 → 收块
+                if (quitCode >= 0) return quitCode;
+                continue;
+            }
+
+            pending = line + "\n";
+            if (needMoreInput(pending)) continue;         // 等后续行
+            execPending();
+            if (quitCode >= 0) return quitCode;
+        }
+        return 0;
+    }
+
+    // esc --build x.esc [out.exe]  ->  生成独立 exe
+    if (doBuild)
+    {
+        std::vector<char *> bv;
+        bv.push_back(argv[0]);
+        bv.push_back((char *)"--build");
+        for (auto &s : rest) bv.push_back((char *)s.c_str());
+        int rc = buildExe((int)bv.size(), bv.data());
+#ifdef _WIN32
+        if (isOwnConsole())
+        {
+            printf("\n[打包结束] 按回车键退出...");
+            std::cin.clear();
+            std::cin.get();
+        }
+#endif
+        return rc;
+    }
+
+    std::string scriptArg = rest[0];
+    std::string src;
+    if (!loadSourceFile(scriptArg, src))
+    {
+        printf("error: cannot open file %s\n", scriptArg.c_str());
+        return 1;
+    }
+
+    if (doLintMode) return doLint(scriptArg);
+    if (doFmt)
+    {
+        std::string out = fmtLines(readLinesOf(scriptArg));
+        if (writeBack)
+        {
+            if (!saveTextFile(scriptArg, out, false)) { printf("error: cannot write %s\n", scriptArg.c_str()); return 1; }
+            printf("fmt: 已重写 %s\n", scriptArg.c_str());
+        }
+        else
+        {
+            printf("%s", out.c_str());
+        }
+        return 0;
+    }
+    if (g_debugMode)
+    {
+        // 调试时要把「当前行」原样显示出来，先把源码按行存好（1-based）
+        g_dbgSrcLines.clear();
+        std::string cur;
+        for (char ch : src)
+        {
+            if (ch == '\n') { g_dbgSrcLines.push_back(cur); cur.clear(); }
+            else if (ch != '\r') cur.push_back(ch);
+        }
+        if (!cur.empty()) g_dbgSrcLines.push_back(cur);
+        printf("[debug] %s  ·  断点 %d 个  ·  h 看命令，n 下一步，c 继续，q 退出\n",
+               scriptArg.c_str(), (int)g_breakpoints.size());
+    }
+    g_scriptDir = dirOfPath(scriptArg);   // import 相对路径按脚本所在目录找
+
+    // 命令行参数：esc x.esc a b c  ->  args = {"a","b","c"}、argc = 3
+    ArrayT argvList;
+    for (size_t i = 1; i < rest.size(); i++) argvList.push_back(Variant(rest[i]));
+    scope.push_back(makeVar("args", Variant(argvList)));
+    scope.push_back(makeVar("argc", Variant((long long)argvList.size())));
+    if (doCheck) { g_exec = false; g_checkMode = true; }   // --check：只解析、预扫，不执行任何语句
+
+#else
+    // 打包后的 exe：脚本来自编译期嵌入的字符串，参数从 argv[1] 起
+    std::string src = g_embedSrc;
+    g_scriptDir = dirOfPath(argv[0]);
+
+    ArrayT argvList;
+    for (int i = 1; i < argc; i++) argvList.push_back(Variant(std::string(argv[i])));
+    scope.push_back(makeVar("args", Variant(argvList)));
+    scope.push_back(makeVar("argc", Variant((long long)argvList.size())));
+#endif
+    Lexer lex(src);
+    Parser p(lex);
+    auto tStart = std::chrono::steady_clock::now();
+    try
+    {
+        p.parseProgram();
+    }
+    catch (const EvalError &e)
+    {
+        printf("%s\n", e.msg.c_str());
+        if (!e.stack.empty()) printf("%s", e.stack.c_str());
+        g_errorCount++;
+    }
+    catch (const EscFatal &f)
+    {
+        return f.code;
+    }
+    catch (const ExitSignal &x)
+    {
+        return x.code;   // exit(n) 的返回码
+    }
+
+#ifndef ESC_EMBED_SCRIPT
+    if (doCheck)
+    {
+        if (g_errorCount == 0) printf("syntax OK: %s\n", scriptArg.c_str());
+        else printf("syntax FAIL: %s (%d 处)\n", scriptArg.c_str(), g_errorCount);
+    }
+    if (doTime)
+    {
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
+        printf("[time] %.2f ms\n", ms);
+    }
+    if (g_errorCount > 0 && !doCheck)
+        printf("[共 %d 处错误]\n", g_errorCount);   // 收集模式的汇总行（不含 "error:" 字样）
+#endif
+
+#ifdef _WIN32
+    if (isOwnConsole())
+    {
+        printf("\n[运行结束] 按回车键退出...");
+        std::cin.clear();
+        std::cin.get();
+    }
+#endif
+    return g_errorCount ? 1 : 0;   // 出过错 → 非 0 退出码，脚本串联/CI 能判出来
+}
+
+#ifdef _WIN32
+// 递归和深层表达式都在啃原生栈，默认 1MB 太浅（400 层左右就爆），
+// 所以真正的执行放到一个开了大栈的线程里跑
+struct EscRunCtx
+{
+    int argc;
+    char **argv;
+    int rc;
+};
+
+static unsigned long __stdcall escRunThread(void *p)
+{
+    EscRunCtx *c = (EscRunCtx *)p;
+    try
+    {
+        c->rc = escMain(c->argc, c->argv);
+    }
+    catch (...)
+    {
+        c->rc = 1;
+    }
+    return 0;
+}
+#endif
+
+int main(int argc, char **argv)
+{
+#ifdef _WIN32
+    EscRunCtx ctx{argc, argv, 0};
+    void *h = CreateThread(nullptr, 256ull * 1024ull * 1024ull, escRunThread, &ctx, 0, nullptr);
+    if (h)
+    {
+        WaitForSingleObject(h, 0xFFFFFFFFu);
+        CloseHandle(h);
+        return ctx.rc;
+    }
+#endif
+    return escMain(argc, argv);
+}
+
+
+

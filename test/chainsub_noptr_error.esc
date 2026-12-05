@@ -1,0 +1,6 @@
+class Bad {
+    array rows = {{1, 2}}
+    func [](int i) -> array { return this.rows[i] }
+}
+var b = Bad()
+b[0][0] = 9

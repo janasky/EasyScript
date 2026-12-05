@@ -1,0 +1,12 @@
+# 负例：类外访问私有字段/私有方法必须报错
+class Box {
+    private int secret = 42
+    private func hidden() -> int { return 1 }
+    func get() -> int { return this.secret }
+    func peek() -> int { return this.hidden() }
+}
+
+let b = Box()
+print(b.get())
+print(b.peek())
+print(b.secret)     # 应报错：Box.secret is private

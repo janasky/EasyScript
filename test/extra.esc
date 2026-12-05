@@ -1,0 +1,16 @@
+import "_mods/extra.esc"
+print(pi)
+print(twice(5))
+print(args)
+print(argc)
+try {
+    print(nosuchvar)
+    print("不该到这")
+} catch (e) {
+    print("caught: " + e)
+}
+print("继续")
+writeFile("tmp_out.txt", "hello file")
+print(readText("tmp_out.txt"))
+appendFile("tmp_out.txt", " + more")
+print(readText("tmp_out.txt"))

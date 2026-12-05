@@ -1,0 +1,36 @@
+# 数组 / 字典是引用语义：赋值、传参都不复制，改哪份都是改同一份数据
+array a = {1, 2}
+array b = a
+b.push(3)
+print(a, b)
+
+dict d = {"x": 1}
+dict e = d
+e.x = 9
+d.y = 2
+print(d.x, e.y)
+print(d, e)
+
+# 真要独立副本就 clone()
+array c = a.clone()
+c.push(99)
+print(a, c)
+
+# 传参也是引用
+func addZero(array xs) -> void { xs.push(0) }
+addZero(a)
+print(a, len(a))
+
+# 类的字段默认值每个实例各一份（不是全类共享）
+class Bag { array items = {} }
+Bag b1 = Bag()
+Bag b2 = Bag()
+b1.items.push(1)
+print(b1.items, b2.items)
+
+# 对象本身按值传，但字段里的数组还是共享同一份
+class Holder { array box = {} }
+Holder h1 = Holder()
+Holder h2 = h1
+h2.box.push(7)
+print(h1.box, h2.box)

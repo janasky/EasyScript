@@ -1,0 +1,11 @@
+import "../lib/codec.esc" as codec
+print("b64:", codec.base64Encode("hello"))
+print("b64cn:", codec.base64Encode("中文"))
+print("b64dec:", codec.base64Decode("aGVsbG8="))
+print("b64dec2:", codec.base64Decode(codec.base64Encode("中文 test")))
+print("hex:", codec.hexEncode("Az"))
+print("hexdec:", codec.hexDecode("417A"))
+print("hash:", codec.hash32("abc"), codec.hashHex("abc"))
+print("url:", codec.urlEncode("a b&c中"))
+print("urldec:", codec.urlDecode("a%20b%26c%E4%B8%AD"))
+print("rle:", codec.rleEncode("aaabccdddd"), codec.rleDecode("3a1b2c4d"))

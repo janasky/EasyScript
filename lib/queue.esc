@@ -1,0 +1,62 @@
+# EasyScript 队列（先进先出）
+# import "../lib/queue.esc" as queue
+# let q = queue.newQueue()
+# q.push(1)
+# print(q.pop())
+
+class Queue {
+    array items = {}
+    int head = 0
+
+    func push(v) -> void {
+        this.items.push(v)
+    }
+
+    func pop() {
+        if this.head >= this.items.len() { return null }
+        let v = this.items[this.head]
+        this.head++
+        # 队头空出来的部分攒多了就压一次，别让 items 无限长
+        if this.head >= 64 && this.head * 2 >= this.items.len() {
+            this.items = this.items.slice(this.head)
+            this.head = 0
+        }
+        return v
+    }
+
+    func front() {
+        if this.head >= this.items.len() { return null }
+        return this.items[this.head]
+    }
+
+    func back() {
+        if this.head >= this.items.len() { return null }
+        return this.items[this.items.len() - 1]
+    }
+
+    func len() -> int {
+        return this.items.len() - this.head
+    }
+
+    func isEmpty() -> int {
+        if this.head >= this.items.len() { return 1 }
+        return 0
+    }
+
+    func clear() -> void {
+        this.items = {}
+        this.head = 0
+    }
+
+    func toArray() -> array {
+        return this.items.slice(this.head)
+    }
+
+    func toString() -> str {
+        return f"Queue{this.toArray()}"
+    }
+}
+
+func newQueue() -> Queue {
+    return Queue()
+}

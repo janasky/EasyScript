@@ -1,0 +1,4 @@
+# 对字符串用数组方法：str 没有 .push
+str s = "abc"
+s.push(1)
+print("不该到这里")

@@ -1,0 +1,51 @@
+# match 表达式 + yield 收集器
+func tag(n) {
+    return match n {
+        1: "one"
+        2, 3: "few"
+        default: "many"
+    }
+}
+print(tag(1), tag(3), tag(9))
+
+# 区间模式（右开 / 右闭）
+print(match 3 { 0..5: "small" default: "other" })
+print(match 5 { 0..5: "small" default: "other" })
+print(match 5 { 0..=5: "small" default: "other" })
+
+# 都没命中也没有 default：给 null
+print(match 99 { 1: "one" })
+
+# 臂体可以是任意表达式
+func sign(n) {
+    return match n { 0: "zero" default: (n > 0 ? "pos" : "neg") }
+}
+print(sign(-3), sign(0), sign(9))
+
+# yield：函数里攒起来，整体当返回值
+func gen() {
+    yield 1
+    yield 2
+    yield 3
+}
+print(gen())
+
+func squares(n) {
+    foreach i in 0..n { yield i * i }
+}
+print(squares(4))
+
+class Box {
+    func items() {
+        yield "a"
+        yield "b"
+    }
+    static func one() {
+        yield "s"
+    }
+}
+var b = Box()
+print(b.items(), Box.one())
+
+var lam = func() { yield 5; yield 6 }
+print(lam())

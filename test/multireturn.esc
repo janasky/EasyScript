@@ -1,0 +1,16 @@
+func pair() {
+    return 7, 8
+}
+var a, b = pair()
+print(a, b)
+
+int c, d = pair()
+print(c + d)
+
+func triple() {
+    return 1, 2, 3
+}
+int x, y, z = triple()
+print(x, y, z)
+
+print(pair())

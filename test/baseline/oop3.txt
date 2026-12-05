@@ -1,0 +1,14 @@
+﻿-- getter / setter --
+0
+11 22
+28 56
+2 102
+-- 运算符重载 --
+7
+15
+false true
+true false
+-- interface / abstract --
+16 base
+true true Sq
+done

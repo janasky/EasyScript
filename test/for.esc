@@ -1,0 +1,110 @@
+# for / foreach 测试
+
+# 1) C 风格：for init , cond , step（逗号分隔）
+for int i = 0, i < 3, i = i + 1 {
+    print(f"i={i}")
+}
+print("1 done")
+
+# 2) 用分号分隔，缩进块
+for int j = 0; j < 3; j = j + 1:
+    print(f"j={j}")
+print("2 done")
+
+# 3) 单行
+for int k = 0, k < 2, k = k + 1: print(f"k={k}")
+print("3 done")
+
+# 4) 条件一开始就假
+for int z = 10, z < 5, z = z + 1:
+    print("不该出现")
+print("4 done")
+
+# 5) 用已有的变量当循环变量（不写类型）
+int n = 0
+for n = 0, n < 2, n = n + 1 {
+    print(f"n={n}")
+}
+print(f"5 n={n}")
+
+# 6) 条件里用浮点
+for float x = 0.0, x < 1.0, x = x + 0.5:
+    print(f"x={x}")
+
+# 7) break
+for int a = 0, a < 5, a = a + 1 {
+    if a == 2 { break }
+    print(f"a={a}")
+}
+print("7 done")
+
+# 8) continue（跳过 1）
+for int b = 0, b < 4, b = b + 1 {
+    if b == 1 { continue }
+    print(f"b={b}")
+}
+print("8 done")
+
+# 9) foreach 数组
+int arr = {10, 20, 30}
+foreach v in arr {
+    print(f"v={v}")
+}
+print("9 done")
+
+# 10) foreach 现场声明类型
+foreach int w in arr:
+    print(f"w={w}")
+print("10 done")
+
+# 11) foreach 字符串
+foreach str c in "abc":
+    print(f"c={c}")
+print("11 done")
+
+# 12) for ... in 也认
+for q in arr { print(f"q={q}") }
+print("12 done")
+
+# 13) 空数组 / 空字符串
+array empty = {}
+foreach e in empty:
+    print("不该出现")
+print("13 done")
+
+# 14) foreach 里 break
+foreach v in arr {
+    if v == 20 { break }
+    print(f"v={v}")
+}
+print("14 done")
+
+# 15) for 套在 while 体里（体是重放出来的）
+int t = 0
+while t < 2:
+    for int u = 0, u < 2, u = u + 1:
+        print(f"t={t} u={u}")
+    t = t + 1
+print("15 done")
+
+# 16) 不执行分支里的 for
+if 0:
+    for int vv = 0, vv < 3, vv = vv + 1:
+        print("不该出现")
+print("16 done")
+
+# 17) 二维数组 foreach 套 foreach
+array grid = {{1, 2}, {3, 4}}
+foreach row in grid {
+    foreach cell in row {
+        print(f"cell={cell}")
+    }
+}
+print("17 done")
+
+# 18) for 里 foreach
+for int m = 0, m < 2, m = m + 1:
+    foreach v in arr:
+        if v == 30 { continue }
+        print(f"m={m} v={v}")
+print("18 done")

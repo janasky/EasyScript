@@ -1,0 +1,70 @@
+# EasyScript 路径处理库（纯字符串，不碰文件系统）
+# import "../lib/path.esc" as path
+
+func _lastSep(str p) -> int {
+    int found = -1
+    int i = 0
+    while i < p.len() {
+        str c = p[i:i + 1]
+        if c == "/" || c == "\\" { found = i }
+        i++
+    }
+    return found
+}
+
+func basename(str p) -> str {
+    int i = _lastSep(p)
+    if i < 0 { return p }
+    return p[i + 1:]
+}
+
+func dirname(str p) -> str {
+    int i = _lastSep(p)
+    if i < 0 { return "." }
+    if i == 0 { return "/" }
+    return p[0:i]
+}
+
+func ext(str p) -> str {
+    str b = basename(p)
+    int dot = b.find(".")
+    if dot <= 0 { return "" }
+    return b[dot:]
+}
+
+func stripExt(str p) -> str {
+    str b = basename(p)
+    int dot = b.find(".")
+    if dot <= 0 { return b }
+    return b[0:dot]
+}
+
+func isAbs(str p) -> int {
+    if p.len() == 0 { return 0 }
+    str c = p[0:1]
+    if c == "/" || c == "\\" { return 1 }
+    if p.len() > 1 && p[1:2] == ":" { return 1 }
+    return 0
+}
+
+func joinPath(str a, str b) -> str {
+    if a.len() == 0 { return b }
+    if b.len() == 0 { return a }
+    str last = a[a.len() - 1:a.len()]
+    str first = b[0:1]
+    if last == "/" || last == "\\" {
+        if first == "/" || first == "\\" { return a + b[1:] }
+        return a + b
+    }
+    if first == "/" || first == "\\" { return a + b }
+    return a + "/" + b
+}
+
+func withExt(str p, str e) -> str {
+    str d = dirname(p)
+    str b = stripExt(p)
+    str r = b
+    if e.len() > 0 && e[0:1] != "." { r = b + "." + e } else { r = b + e }
+    if d == "." { return r }
+    return joinPath(d, r)
+}

@@ -1,0 +1,219 @@
+﻿# EasyScript JSON 库（encode / decode）
+# import "../lib/json.esc" as json
+
+# ---------- 编码 ----------
+
+func quote(str s) -> str {
+    str r = "\""
+    int i = 0
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if c == "\"" { r = r + "\\\"" }
+        elif c == "\\" { r = r + "\\\\" }
+        elif c == "\n" { r = r + "\\n" }
+        elif c == "\r" { r = r + "\\r" }
+        elif c == "\t" { r = r + "\\t" }
+        else { r = r + c }
+        i++
+    }
+    return r + "\""
+}
+
+func encode(v) -> str {
+    str t = type(v)
+    if t == "str" { return quote(v) }
+    if t == "chr" { return quote(v) }
+    if t == "null" { return "null" }
+    if t == "int" || t == "float" { return str(v) }
+    if t == "array" {
+        str r = "["
+        int i = 0
+        while i < v.len() {
+            if i > 0 { r = r + "," }
+            r = r + encode(v[i])
+            i++
+        }
+        return r + "]"
+    }
+    if t == "dict" {
+        str r = "{"
+        array ks = v.keys()
+        int i = 0
+        while i < ks.len() {
+            if i > 0 { r = r + "," }
+            r = r + quote(str(ks[i])) + ":" + encode(v[ks[i]])
+            i++
+        }
+        return r + "}"
+    }
+    return quote(str(v))
+}
+
+# ---------- 解码 ----------
+
+func _hexVal(str c) -> int {
+    str tbl = "0123456789abcdef"
+    int d = tbl.find(c.lower())
+    if d < 0 { return 0 }
+    return d
+}
+
+func _skipWs(str s, ptr p) {
+    while true {
+        int i = *p
+        if i >= s.len() { return }
+        str c = s[i:i + 1]
+        if c == " " || c == "\t" || c == "\n" || c == "\r" {
+            *p = i + 1
+        } else {
+            return
+        }
+    }
+}
+
+func _parseString(str s, ptr p) -> str {
+    int i = *p
+    i++   # 跳过开头的引号
+    str out = ""
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if c == "\"" {
+            *p = i + 1
+            return out
+        }
+        if c == "\\" {
+            str e = s[i + 1:i + 2]
+            if e == "n" { out = out + "\n" }
+            elif e == "t" { out = out + "\t" }
+            elif e == "r" { out = out + "\r" }
+            elif e == "u" {
+                int code = _hexVal(s[i + 2:i + 3]) * 4096 + _hexVal(s[i + 3:i + 4]) * 256
+                code = code + _hexVal(s[i + 4:i + 5]) * 16 + _hexVal(s[i + 5:i + 6])
+                out = out + chr(code)
+                i = i + 4
+            }
+            elif e == "\\" { out = out + "\\" }
+            elif e == "/" { out = out + "/" }
+            elif e == "\"" { out = out + "\"" }
+            else { out = out + e }
+            i = i + 2
+            continue
+        }
+        out = out + c
+        i++
+    }
+    *p = i
+    return out
+}
+
+func _parseNumber(str s, ptr p) {
+    int i = *p
+    str buf = ""
+    while i < s.len() {
+        str c = s[i:i + 1]
+        int isNum = 0
+        if c == "-" || c == "+" || c == "." || c == "e" || c == "E" { isNum = 1 }
+        if c >= "0" && c <= "9" { isNum = 1 }
+        if isNum == 1 {
+            buf = buf + c
+            i++
+        } else {
+            break
+        }
+    }
+    *p = i
+    if buf.find(".") >= 0 || buf.find("e") >= 0 || buf.find("E") >= 0 {
+        return float(buf)
+    }
+    return int(buf)
+}
+
+func _parseValue(str s, ptr p) {
+    _skipWs(s, p)
+    int i = *p
+    if i >= s.len() { return null }
+    str c = s[i:i + 1]
+    if c == "{" {
+        *p = i + 1
+        dict r = {}
+        _skipWs(s, p)
+        int q = *p
+        if q >= s.len() { return r }
+        if s[q:q + 1] == "}" {
+            *p = q + 1
+            return r
+        }
+        while true {
+            _skipWs(s, p)
+            str k = _parseString(s, p)
+            _skipWs(s, p)
+            *p = *p + 1
+            r[k] = _parseValue(s, p)
+            _skipWs(s, p)
+            int q2 = *p
+            if q2 < s.len() {
+                if s[q2:q2 + 1] == "," {
+                    *p = q2 + 1
+                    continue
+                }
+            }
+            break
+        }
+        _skipWs(s, p)
+        int q3 = *p
+        if q3 < s.len() {
+            if s[q3:q3 + 1] == "}" { *p = q3 + 1 }
+        }
+        return r
+    }
+    if c == "[" {
+        *p = i + 1
+        array r = {}
+        _skipWs(s, p)
+        int q = *p
+        if q >= s.len() { return r }
+        if s[q:q + 1] == "]" {
+            *p = q + 1
+            return r
+        }
+        while true {
+            r.push(_parseValue(s, p))
+            _skipWs(s, p)
+            int q2 = *p
+            if q2 < s.len() {
+                if s[q2:q2 + 1] == "," {
+                    *p = q2 + 1
+                    continue
+                }
+            }
+            break
+        }
+        _skipWs(s, p)
+        int q3 = *p
+        if q3 < s.len() {
+            if s[q3:q3 + 1] == "]" { *p = q3 + 1 }
+        }
+        return r
+    }
+    if c == "\"" {
+        return _parseString(s, p)
+    }
+    if c == "t" {
+        *p = i + 4
+        return 1
+    }
+    if c == "f" {
+        *p = i + 5
+        return 0
+    }
+    if c == "n" {
+        *p = i + 4
+        return null
+    }
+    return _parseNumber(s, p)
+}
+
+func decode(str s) {
+    int pos = 0
+    return _parseValue(s, &pos)
+}

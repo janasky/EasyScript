@@ -1,0 +1,79 @@
+# EasyScript 集合库（用数组 + 去重实现）
+# import "../lib/set.esc" as set
+
+func toSet(array a) -> array {
+    array r = {}
+    int i = 0
+    while i < a.len() {
+        if !r.contains(a[i]) { r.push(a[i]) }
+        i++
+    }
+    return r
+}
+
+func setHas(array s, v) -> int {
+    if s.contains(v) { return 1 }
+    return 0
+}
+
+func setAdd(array s, v) -> array {
+    array r = s.clone()
+    if !r.contains(v) { r.push(v) }
+    return r
+}
+
+func setRemove(array s, v) -> array {
+    array r = {}
+    int i = 0
+    while i < s.len() {
+        if s[i] != v { r.push(s[i]) }
+        i++
+    }
+    return r
+}
+
+func setUnion(array a, array b) -> array {
+    array r = a.clone()
+    int i = 0
+    while i < b.len() {
+        if !r.contains(b[i]) { r.push(b[i]) }
+        i++
+    }
+    return r
+}
+
+func setIntersect(array a, array b) -> array {
+    array r = {}
+    int i = 0
+    while i < a.len() {
+        if b.contains(a[i]) && !r.contains(a[i]) { r.push(a[i]) }
+        i++
+    }
+    return r
+}
+
+func setDiff(array a, array b) -> array {
+    array r = {}
+    int i = 0
+    while i < a.len() {
+        if !b.contains(a[i]) && !r.contains(a[i]) { r.push(a[i]) }
+        i++
+    }
+    return r
+}
+
+func isSubset(array a, array b) -> int {
+    int i = 0
+    while i < a.len() {
+        if !b.contains(a[i]) { return 0 }
+        i++
+    }
+    return 1
+}
+
+func setEqual(array a, array b) -> int {
+    if a.len() != b.len() { return 0 }
+    if isSubset(a, b) == 0 { return 0 }
+    if isSubset(b, a) == 0 { return 0 }
+    return 1
+}

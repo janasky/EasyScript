@@ -1,0 +1,6 @@
+# import 反斜杠写法也能用（路径规则和正斜杠一致）
+import ..\lib\stats.esc
+import ..\lib\json.esc as j
+print(mean({1, 2, 3}))
+print(j.encode({"a": 1}))
+print(j.decode("{\"b\": 2}").b)

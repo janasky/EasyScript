@@ -1,0 +1,12 @@
+# 字符串插值 ${expr}（r"..." 不插值，f"..." 照旧）
+int n = 42
+str s = "abc"
+print("n=${n}, s=${s}")
+print("算术：${(n + 1) * 2}")
+print("方法：${s.len()}")
+func twice(int x) -> int { return x * 2 }
+print("函数：${twice(21)}")
+print("转义：\${n}")
+print(f"f-string：{n}")
+print("比较：${n > 40}")
+print("下标：${s[0]}")

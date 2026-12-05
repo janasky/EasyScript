@@ -1,0 +1,40 @@
+﻿true false
+4
+TT
+1024
+512
+0.5
+5
+7
+hi tom!
+hi tom?
+i=0
+i=1
+i=2
+while 正常结束
+once
+j=0
+j=1
+for 正常结束
+x=1
+x=2
+foreach 正常结束
+1036
+1000
+0.015
+中文
+AB
+[1, 2, 3, 4]
+ababab
+xxx
+a 1 true
+40
+10
+[20, 30]
+[10, 20]
+[30, 40]
+[30, 40]
+bc
+f
+ab
+结束

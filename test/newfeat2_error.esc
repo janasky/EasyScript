@@ -1,0 +1,5 @@
+# 除零 + 调用栈回溯
+func boom(int x) -> int { int y = 1 / x
+ return y }
+func outer2(int x) -> int { return boom(x) }
+print(outer2(0))

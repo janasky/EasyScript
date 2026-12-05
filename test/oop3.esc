@@ -1,0 +1,61 @@
+# 29 项新特性验收：批 3（getter/setter / 运算符重载 / abstract / interface）
+print("-- getter / setter --")
+class Temp {
+    int c = 0
+    func get y() -> int { return this.c * 2 }
+    func set y(int v) { this.c = v + 1 }
+}
+Temp t = Temp()
+print(t.y)
+t.y = 10
+print(t.c, t.y)
+t.y += 5
+print(t.c, t.y)
+class Sub : Temp {
+    func get y() -> int { return this.c + 100 }
+}
+Sub s = Sub()
+s.y = 1
+print(s.c, s.y)
+
+print("-- 运算符重载 --")
+class Vec {
+    int x = 0
+    func init(int a) { this.x = a }
+    func +(Vec o) -> Vec {
+        Vec r = Vec(0)
+        r.x = this.x + o.x
+        return r
+    }
+    func *(int k) -> Vec {
+        Vec r = Vec(0)
+        r.x = this.x * k
+        return r
+    }
+    func ==(Vec o) -> int { return this.x == o.x }
+    func <(Vec o) -> int { return this.x < o.x }
+}
+Vec a = Vec(3)
+Vec b = Vec(4)
+print((a + b).x)
+print((a * 5).x)
+print(a == b, a == Vec(3))
+print(a < b, b < a)
+
+print("-- interface / abstract --")
+interface Shape {
+    func area() -> int
+    func name() -> str
+}
+abstract class Base : Shape {
+    int side = 1
+    func name() -> str { return "base" }
+}
+class Sq : Base {
+    func area() -> int { return this.side * this.side }
+}
+Sq q = Sq()
+q.side = 4
+print(q.area(), q.name())
+print(q is Shape, q is Base, type(q))
+print("done")

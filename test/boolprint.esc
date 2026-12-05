@@ -1,0 +1,13 @@
+# bool 打印成 true/false：字面量、比较、逻辑都算布尔，普通 int 照旧
+print(true, false)                          # true false
+print(1 < 2, 1 > 2)                         # true false
+print(true && false, true || false, !true)  # false true false
+bool b = 1 < 2
+print(b)                                    # true
+print(b == true)                            # true
+print(int(b))                               # 1
+print(1, 0)                                 # 1 0
+print({true, 1, false})                     # [true, 1, false]
+print("x" + true)                           # xtrue
+print(b + 1)                                # 2（布尔还是 1/0，能参与算术）
+print("三元：" + (b ? "yes" : "no"))

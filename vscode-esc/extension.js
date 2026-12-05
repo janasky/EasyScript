@@ -1,0 +1,699 @@
+// EasyScript (esc) 语言支持：
+//   · 诊断 —— 保存/打开时跑 `esc --check <file>`，把 line L:C: error: ... 变成波浪线
+//   · 补全 —— 关键字 / 内建函数 / 本文件符号 / lib 模块名
+//             + `alias.` 与裸 import 模块名 → 模块导出
+//             + `obj.` → 按声明类型列出类的字段、方法、getter/setter（含继承来的）
+//             + `this.` / `super.` → 当前类（或父类）成员
+//   · 格式化 —— Shift+Alt+F 调 `esc --fmt`
+//   · 跳转定义 / 悬停 —— 在本文档和同 workspace 的 .esc 里按名字找定义
+//   · 文档大纲 —— func / class / struct / enum / namespace / 变量
+//   · 调试 —— 在终端里用当前行当断点起 `esc --debug`
+const vscode = require('vscode');
+const cp = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+const KEYWORDS = [
+  'func', 'return', 'if', 'elif', 'else', 'while', 'do', 'for', 'foreach', 'in', 'step',
+  'break', 'continue', 'switch', 'case', 'default', 'fallthrough', 'match', 'yield',
+  'try', 'catch', 'finally', 'throw', 'defer', 'pass',
+  'let', 'var', 'int', 'float', 'bool', 'str', 'string', 'chr', 'array', 'dict', 'ptr', 'void', 'const',
+  'class', 'struct', 'enum', 'interface', 'abstract', 'private', 'protected', 'public', 'static',
+  'override', 'super', 'this', 'init', 'get', 'set',
+  'namespace', 'import', 'using', 'replace', 'global', 'export', 'operator',
+  'null', 'true', 'false', 'and', 'or', 'not', 'is'
+];
+
+const BUILTINS = [
+  'abs', 'appendFile', 'assert', 'ceil', 'chr', 'cwd', 'enumerate', 'errorInfo', 'exists', 'exit',
+  'false', 'fileSize', 'find', 'float', 'floor', 'format', 'get', 'getenv', 'import', 'int', 'isDir',
+  'isFile', 'join', 'lastError', 'len', 'lower', 'makeTime', 'max', 'min', 'mkdir', 'now', 'nowMs',
+  'ord', 'panic', 'pow', 'print', 'rand', 'randInt', 'range', 'readDir', 'readText', 'reFind',
+  'reFindAll', 'reFullMatch', 'reGroups', 'reMatch', 'removeFile', 'renameFile', 'replace',
+  'reReplace', 'reReplaceFirst', 'reSplit', 'round', 'set', 'sleep', 'sorted', 'split', 'sqrt',
+  'stackTrace', 'str', 'substr', 'timeParts', 'trim', 'type', 'typeof', 'upper', 'writeFile', 'zip'
+];
+
+const LIB_MODULES = [
+  'algo', 'array', 'bitset', 'codec', 'csv', 'data', 'deque', 'dict', 'fmt', 'heap', 'io', 'json',
+  'list', 'log', 'mat', 'math', 'num', 'path', 'queue', 'rand', 'regex', 'set', 'stack', 'stats',
+  'str', 'sys', 'test', 'text', 'time'
+];
+
+let diagCol;
+
+// ---------------- 文本小工具 ----------------
+// 去掉 # 注释（# 在字符串里不算）
+function stripComment(line) {
+  let inStr = false, q = 0;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (inStr) {
+      if (c === '\\') { i++; continue; }
+      if (c === q) inStr = false;
+      continue;
+    }
+    if (c === '"' || c === "'") { inStr = true; q = c; continue; }
+    if (c === '#') return line.slice(0, i);
+  }
+  return line;
+}
+
+// 去掉注释、把字符串内容清空：只用来数括号 / 判断结构
+function stripCode(line) {
+  let out = '', i = 0;
+  const s = stripComment(line);
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '"' || c === "'") {
+      const q = c; i++;
+      while (i < s.length) {
+        if (s[i] === '\\') { i += 2; continue; }
+        if (s[i] === q) { i++; break; }
+        i++;
+      }
+      out += '""';
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+// ---------------- import 别名 → 模块导出 ----------------
+// import "lib/json.esc" as j  →  打 j. 时补全 json.esc 里导出的符号
+// import lib/json.esc        →  模块名 json 也能当命名空间用（和 esc 的解释器一致）
+const exportCache = new Map();
+
+function parseImportLine(text) {
+  const m = text.match(/^\s*import\s+(?:"([^"]+)"|'([^']+)'|([^\s#;]+))(?:\s+as\s+([A-Za-z_]\w*))?/);
+  if (!m) return null;
+  return { raw: (m[1] || m[2] || m[3] || '').trim(), alias: m[4] || '' };
+}
+
+// 路径规则跟 esc 一致：绝对路径直接认；否则依次试 workspace 根、当前文件目录、以及各自的 lib/
+function resolveImportFile(doc, raw) {
+  if (!raw) return null;
+  const norm = raw.replace(/\\/g, '/');
+  const roots = [];
+  for (const f of vscode.workspace.workspaceFolders || []) roots.push(f.uri.fsPath);
+  roots.push(path.dirname(doc.uri.fsPath));
+  const cands = [];
+  if (path.isAbsolute(norm)) cands.push(norm);
+  else for (const r of roots) { cands.push(path.join(r, norm)); cands.push(path.join(r, 'lib', norm)); }
+  for (const c of cands) {
+    for (const f of [c, c + '.esc']) {
+      try { if (fs.existsSync(f) && fs.statSync(f).isFile()) return f; } catch (e) { }
+    }
+  }
+  return null;
+}
+
+// 一个模块文件对应的命名空间名（文件名去掉 .esc）
+function moduleNameOf(raw) {
+  if (!raw) return '';
+  return path.basename(raw.replace(/\\/g, '/')).replace(/\.esc$/i, '');
+}
+
+// 一个 .esc 文件里「顶层」的定义（缩进为 0 的才算）
+function scanTopLevel(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (/^[\s]/.test(line)) continue;
+    const code = line.replace(/#.*$/, '').trim();
+    const exported = /^export\s/.test(code);
+    let m;
+    if ((m = code.match(/^(?:export\s+)?(?:static\s+|private\s+|abstract\s+|override\s+)*func\s+([A-Za-z_]\w*)/))) { out.push({ name: m[1], kind: 'func', detail: code, exported }); continue; }
+    if ((m = code.match(/^(?:export\s+)?(?:abstract\s+)?(?:class|struct|interface)\s+([A-Za-z_]\w*)/))) { out.push({ name: m[1], kind: 'class', detail: code, exported }); continue; }
+    if ((m = code.match(/^(?:export\s+)?enum\s+([A-Za-z_]\w*)/))) { out.push({ name: m[1], kind: 'enum', detail: code, exported }); continue; }
+    if ((m = code.match(/^namespace\s+([A-Za-z_][\w.]*)/))) { out.push({ name: m[1], kind: 'namespace', detail: code, exported }); continue; }
+    // 顶层运算符重载：operator+ / operator%% / operator[] / operator()
+    if ((m = code.match(/^operator\s*(\[\s*\]|\(\s*\))\s*\(/))) { out.push({ name: 'operator' + m[1].replace(/\s+/g, ''), kind: 'operator', detail: code, exported }); continue; }
+    if ((m = code.match(/^operator\s*([-+*/%<>=!&|^~?@$]{1,4})\s*\(/))) { out.push({ name: 'operator' + m[1], kind: 'operator', detail: code, exported }); continue; }
+    if ((m = code.match(/^(?:export\s+)?const\s+(?:[A-Za-z_]\w*\s+)?([A-Za-z_]\w*)\s*=/))) { out.push({ name: m[1], kind: 'const', detail: code, exported }); continue; }
+    if ((m = code.match(/^(?:export\s+)?(?:global\s+)?(?:var|let|int|float|bool|str|string|chr|array|dict|ptr)\s+([A-Za-z_]\w*)/))) { out.push({ name: m[1], kind: 'var', detail: code, exported }); continue; }
+  }
+  return out;
+}
+
+function moduleExports(file) {
+  let st;
+  try { st = fs.statSync(file); } catch (e) { return []; }
+  const hit = exportCache.get(file);
+  if (hit && hit.mtime === st.mtimeMs) return hit.list;
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return []; }
+  const all = scanTopLevel(text.split(/\r?\n/));
+  // 模块写了 export 就只公开 export 的那部分（和 esc 的 moduleHasExports 一致）
+  const list = all.some(s => s.exported) ? all.filter(s => s.exported) : all;
+  exportCache.set(file, { mtime: st.mtimeMs, list });
+  return list;
+}
+
+// ---------------- 类 / 结构体：字段、方法、getter/setter、继承 ----------------
+const classCache = new Map();   // file -> { mtime, classes }
+
+// 把一段源码里的 class / struct / interface 解析成 { name, bases, fields, methods, start, end }
+function parseClasses(lines) {
+  const map = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*(?:export\s+)?(?:(?:abstract|private|public|protected|static|override|final)\s+)*(class|struct|interface)\s+([A-Za-z_]\w*)\s*(?::\s*([^{\n]+?))?\s*\{/);
+    if (!m) continue;
+    const cls = { name: m[2], kind: m[1], bases: [], fields: [], methods: [], start: i, end: i };
+    if (m[3]) cls.bases = m[3].split(',').map(s => s.trim()).filter(Boolean);
+    let depth = 0, started = false;
+    for (let j = i; j < lines.length; j++) {
+      const code = stripCode(lines[j]);
+      const depthBefore = depth;
+      for (let k = 0; k < code.length; k++) {
+        if (code[k] === '{') depth++;
+        else if (code[k] === '}') depth--;
+      }
+      if (!started) {
+        if (depth > 0) { started = true; cls.end = j; }
+        continue;
+      }
+      if (depthBefore === 1) addMember(cls, lines[j]);
+      cls.end = j;
+      if (depth <= 0) break;
+    }
+    map.set(cls.name, cls);
+  }
+  return map;
+}
+
+function addMember(cls, raw) {
+  const line = stripComment(raw).trim();
+  if (!line || line.startsWith('#')) return;
+  let m;
+  if (/^init\s+func\s*\(/.test(line)) {
+    cls.methods.push({ name: 'init', kind: 'init', detail: line, isStatic: false });
+    return;
+  }
+  // func get x / func set x（属性）
+  if ((m = line.match(/^(?:private\s+|public\s+|protected\s+|static\s+|override\s+)*func\s+(get|set)\s+([A-Za-z_]\w*)\s*\(/))) {
+    cls.methods.push({ name: m[2], kind: m[1] === 'get' ? 'getter' : 'setter', detail: line, isStatic: /\bstatic\b/.test(line) });
+    return;
+  }
+  // func [](int i) / func ()(int x)：下标 / 调用运算符（左操作数是 this）
+  if ((m = line.match(/^(?:private\s+|public\s+|protected\s+|static\s+|abstract\s+|override\s+)*func\s*\[\s*\]\s*\(/))) {
+    cls.methods.push({ name: '[]', kind: 'operator', detail: line, isStatic: /\bstatic\b/.test(line) });
+    return;
+  }
+  if ((m = line.match(/^(?:private\s+|public\s+|protected\s+|static\s+|abstract\s+|override\s+)*func\s*\(\s*\)\s*\(/))) {
+    cls.methods.push({ name: '()', kind: 'operator', detail: line, isStatic: /\bstatic\b/.test(line) });
+    return;
+  }
+  // func name(...) / func +(P o)（运算符方法：+ - * / % ** & | ^ << >> ~ ! == != < > <= >= ??）
+  if ((m = line.match(/^(?:private\s+|public\s+|protected\s+|static\s+|abstract\s+|override\s+)*func\s+([A-Za-z_]\w*|[-+*/%<>=!&|^~?@$]{1,4})\s*\(/))) {
+    const nm = m[1];
+    const isOp = !/^[A-Za-z_]\w*$/.test(nm);
+    cls.methods.push({ name: nm, kind: isOp ? 'operator' : 'method', detail: line, isStatic: /\bstatic\b/.test(line) });
+    return;
+  }
+  // 字段：类型 名字 [= 默认值]
+  if ((m = line.match(/^(?:private\s+|public\s+|protected\s+|static\s+|const\s+)*([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*(?:=|$)/))) {
+    cls.fields.push({ name: m[2], type: m[1], detail: line, isStatic: /\bstatic\b/.test(line) });
+  }
+}
+
+function classesOfFile(file) {
+  let st;
+  try { st = fs.statSync(file); } catch (e) { return new Map(); }
+  const hit = classCache.get(file);
+  if (hit && hit.mtime === st.mtimeMs) return hit.classes;
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return new Map(); }
+  const classes = parseClasses(text.split(/\r?\n/));
+  classCache.set(file, { mtime: st.mtimeMs, classes });
+  return classes;
+}
+
+// 本文档 + 它 import 的那些文件里的类，合成一张表
+function collectClasses(doc) {
+  const all = new Map();
+  const own = parseClasses(lineTexts(doc));
+  for (const [k, v] of own) all.set(k, v);
+  for (let i = 0; i < doc.lineCount; i++) {
+    const imp = parseImportLine(doc.lineAt(i).text);
+    if (!imp) continue;
+    const file = resolveImportFile(doc, imp.raw);
+    if (!file) continue;
+    for (const [k, v] of classesOfFile(file)) if (!all.has(k)) all.set(k, v);
+  }
+  return all;
+}
+
+function lineTexts(doc) {
+  const out = [];
+  for (let i = 0; i < doc.lineCount; i++) out.push(doc.lineAt(i).text);
+  return out;
+}
+
+// 类的全部成员（沿着 bases 递归，自己在前）
+function membersOf(name, classes, seen) {
+  seen = seen || new Set();
+  if (seen.has(name)) return [];
+  seen.add(name);
+  const cls = classes.get(name);
+  if (!cls) return [];
+  const out = [];
+  for (const b of cls.bases) for (const m of membersOf(b, classes, seen)) out.push(Object.assign({}, m, { from: b }));
+  for (const f of cls.fields) out.push(Object.assign({ kind: 'field' }, f, { from: name }));
+  for (const m of cls.methods) out.push(Object.assign({}, m, { from: name }));
+  return out;
+}
+
+// 光标落在哪个类里（this. / super. 用）
+function enclosingClass(classes, line) {
+  for (const cls of classes.values()) if (line >= cls.start && line <= cls.end) return cls;
+  return null;
+}
+
+// 变量名 → 类名（只看声明，够补全用了）
+function varTypes(doc, classes) {
+  const map = new Map();
+  for (let i = 0; i < doc.lineCount; i++) {
+    const line = stripComment(doc.lineAt(i).text);
+    let m;
+    if ((m = line.match(/^\s*(?:const\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\(/))) {
+      if (classes.has(m[3])) map.set(m[2], m[3]);
+      else if (classes.has(m[1])) map.set(m[2], m[1]);
+    } else if ((m = line.match(/^\s*(?:const\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*$/))) {
+      if (classes.has(m[1])) map.set(m[2], m[1]);
+    } else if ((m = line.match(/^\s*(?:var|let)\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\(/))) {
+      if (classes.has(m[2])) map.set(m[1], m[2]);
+    }
+  }
+  return map;
+}
+
+// 本文档里 `namespace X {` 块内的直接成员
+function namespaceMembers(doc, name) {
+  const lines = lineTexts(doc);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*namespace\s+([A-Za-z_][\w.]*)\s*\{/);
+    if (!m || m[1] !== name) continue;
+    let depth = 0, started = false;
+    for (let j = i; j < lines.length; j++) {
+      const code = stripComment(lines[j]);
+      if (!started) {
+        if (code.indexOf('{') < 0) continue;
+        started = true;
+      } else if (depth === 1 && code.trim()) {
+        const one = scanTopLevel([code.trim()]);   // 去掉缩进，当顶层解析
+        for (const s of one) out.push({ name: s.name, kind: s.kind, detail: code.trim() });
+      }
+      for (const ch of code) {
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+      }
+      if (started && depth <= 0) break;
+    }
+  }
+  return out;
+}
+
+function kindOf(kind) {
+  switch (kind) {
+    case 'func': case 'method': case 'operator': return vscode.CompletionItemKind.Function;
+    case 'class': return vscode.CompletionItemKind.Class;
+    case 'struct': return vscode.CompletionItemKind.Struct;
+    case 'interface': return vscode.CompletionItemKind.Interface;
+    case 'enum': return vscode.CompletionItemKind.Enum;
+    case 'namespace': return vscode.CompletionItemKind.Module;
+    case 'const': return vscode.CompletionItemKind.Constant;
+    case 'field': return vscode.CompletionItemKind.Field;
+    case 'getter': case 'setter': return vscode.CompletionItemKind.Property;
+    case 'init': return vscode.CompletionItemKind.Constructor;
+    default: return vscode.CompletionItemKind.Variable;
+  }
+}
+
+// ---------------- esc 可执行文件 ----------------
+function escExe() {
+  const cfg = vscode.workspace.getConfiguration('esc');
+  const manual = cfg.get('executable');
+  if (manual && manual.trim()) return manual.trim();
+  const name = process.platform === 'win32' ? 'esc.exe' : 'esc';
+  for (const f of vscode.workspace.workspaceFolders || []) {
+    const p = path.join(f.uri.fsPath, 'esc', name);
+    if (fs.existsSync(p)) return p;
+  }
+  return name;   // 交给 PATH
+}
+
+// ---------------- 诊断 ----------------
+function runCheck(doc) {
+  if (!diagCol || doc.languageId !== 'esc' || doc.isUntitled) return;
+  const exe = escExe();
+  cp.execFile(exe, ['--check', doc.uri.fsPath], { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+    if (!diagCol) return;
+    const out = (stdout || '') + (stderr || '');
+    const list = [];
+    const re = /^line (\d+):(\d+):\s*error:\s*(.*)$/gm;
+    let m;
+    while ((m = re.exec(out)) !== null) {
+      const ln = Math.max(0, Math.min(parseInt(m[1], 10) - 1, doc.lineCount - 1));
+      const col = Math.max(0, parseInt(m[2], 10) - 1);
+      const text = doc.lineAt(ln).text;
+      const start = Math.min(col, text.length);
+      list.push(new vscode.Diagnostic(
+        new vscode.Range(ln, start, ln, text.length),
+        m[3].trim(),
+        vscode.DiagnosticSeverity.Error
+      ));
+    }
+    // 只有一行 "error: ..." 没有行列信息时，挂到第 1 行，别让错误消失
+    if (list.length === 0 && /\berror:/.test(out) && doc.lineCount > 0) {
+      const first = out.split(/\r?\n/).find(l => /error:/.test(l)) || '';
+      list.push(new vscode.Diagnostic(
+        new vscode.Range(0, 0, 0, doc.lineAt(0).text.length),
+        first.replace(/^.*error:\s*/, '').trim(),
+        vscode.DiagnosticSeverity.Error
+      ));
+    }
+    diagCol.set(doc.uri, list);
+  });
+}
+
+// ---------------- 文档内符号 ----------------
+const DEF_RES = [
+  { re: /^\s*(?:export\s+)?(?:static\s+|private\s+|abstract\s+|override\s+)*func\s+([A-Za-z_]\w*)/, kind: 'func' },
+  { re: /^\s*(?:export\s+)?(?:abstract\s+)?(?:class|struct|interface)\s+([A-Za-z_]\w*)/, kind: 'class' },
+  { re: /^\s*enum\s+([A-Za-z_]\w*)/, kind: 'enum' },
+  { re: /^\s*namespace\s+([A-Za-z_]\w*)/, kind: 'namespace' },
+  { re: /^\s*(?:export\s+)?(operator\s*(?:\[\s*\]|\(\s*\)))\s*\(/, kind: 'operator' },
+  { re: /^\s*operator\s*([-+*/%<>=!&|^~?@$]{1,4})/, kind: 'operator' },
+  { re: /^\s*(?:export\s+)?(?:global\s+)?(?:var|let|int|float|bool|str|string|chr|array|dict|ptr)\s+([A-Za-z_]\w*)/, kind: 'var' }
+];
+
+function docSymbols(doc) {
+  const out = [];
+  for (let i = 0; i < doc.lineCount; i++) {
+    const text = doc.lineAt(i).text;
+    if (!text.trim() || /^\s*#/.test(text)) continue;
+    for (const d of DEF_RES) {
+      const m = text.match(d.re);
+      if (m) {
+        const sym = d.kind === 'operator' ? m[1].replace(/\s+/g, '') : m[1];
+        out.push({ name: sym, line: i, col: text.indexOf(m[1]), kind: d.kind, text: text.trim() });
+        // 一行声明多个变量：int a, b, c / int a = 1, b = 2 —— 后面的名字也算符号
+        if (d.kind === 'var') {
+          const rest = text.slice(text.indexOf(m[1]) + m[1].length);
+          for (const seg of rest.split(',')) {
+            const mm = seg.match(/^\s*([A-Za-z_]\w*)\s*(?:=|$)/);
+            if (mm && mm[1] !== m[1]) {
+              out.push({ name: mm[1], line: i, col: text.indexOf(seg) + seg.indexOf(mm[1]), kind: 'var', text: text.trim() });
+            }
+          }
+        }
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function wordAt(doc, pos) {
+  const r = doc.getWordRangeAtPosition(pos);
+  if (!r) return null;
+  return { word: doc.getText(r), range: r };
+}
+
+// 在本文档 + workspace 里其它 .esc 文件里找定义，返回第一个命中的位置
+async function locate(doc, word) {
+  for (const s of docSymbols(doc)) {
+    if (s.name === word) return new vscode.Location(doc.uri, new vscode.Position(s.line, s.col));
+  }
+  let files = [];
+  try {
+    files = await vscode.workspace.findFiles('**/*.esc', '**/node_modules/**', 80);
+  } catch (e) {
+    files = [];
+  }
+  for (const f of files) {
+    if (f.fsPath === doc.uri.fsPath) continue;
+    let text;
+    try {
+      text = fs.readFileSync(f.fsPath, 'utf8');
+    } catch (e) {
+      continue;
+    }
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      for (const d of DEF_RES) {
+        const m = lines[i].match(d.re);
+        if (m && m[1] === word) {
+          return new vscode.Location(f, new vscode.Position(i, lines[i].indexOf(word)));
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// ---------------- 补全项构造 ----------------
+function memberItem(m, labelPrefix) {
+  // func [] / func () / func & 这类运算符方法在 p. 后面补全没意义（本来就要写 p[0] / p(1) / a & b），
+  // 标签仍给个可读的 operator& / operator[] 形式，kind 用 Function
+  const isSubOp = (m.name === '[]' || m.name === '()');
+  const isOp = isSubOp || m.kind === 'operator';
+  const it = new vscode.CompletionItem(isOp ? 'operator' + m.name : m.name, kindOf(m.kind));
+  const tag = m.kind === 'getter' ? 'getter' : m.kind === 'setter' ? 'setter'
+    : m.kind === 'field' ? 'field' : m.kind === 'init' ? 'constructor' : m.kind === 'operator' ? 'operator' : 'method';
+  it.detail = (m.isStatic ? 'static ' : '') + tag + (m.from ? '  ·  ' + m.from : '') + '  ·  ' + (m.detail || '');
+  it.documentation = new vscode.MarkdownString('```esc\n' + (m.detail || m.name) + '\n```');
+  if (m.kind === 'field' && m.type) it.insertText = m.name;
+  it.sortText = (m.name.charAt(0) === '_' ? '1' : '0') + m.name;
+  return it;
+}
+
+function plainItem(s, fromLabel) {
+  const it = new vscode.CompletionItem(s.name, kindOf(s.kind));
+  it.detail = fromLabel ? (s.detail ? s.detail + '  ·  ' + fromLabel : fromLabel) : s.detail;
+  it.documentation = new vscode.MarkdownString('```esc\n' + (s.detail || s.name) + '\n```');
+  it.sortText = (s.name.charAt(0) === '_' ? '1' : '0') + s.name;
+  return it;
+}
+
+// ---------------- 激活 ----------------
+function activate(context) {
+  diagCol = vscode.languages.createDiagnosticCollection('esc');
+  context.subscriptions.push(diagCol);
+
+  const sel = { language: 'esc' };
+
+  // 诊断：打开 / 保存
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument(d => { if (d.languageId === 'esc') runCheck(d); })
+  );
+  context.subscriptions.push(
+    vscode.workspace.onDidSaveTextDocument(d => { if (d.languageId === 'esc') runCheck(d); })
+  );
+  context.subscriptions.push(
+    vscode.workspace.onDidCloseTextDocument(d => diagCol.delete(d.uri))
+  );
+  // 已经开着的文档也查一遍
+  for (const d of vscode.workspace.textDocuments) if (d.languageId === 'esc') runCheck(d);
+
+  // 命令：手动检查当前文件
+  context.subscriptions.push(
+    vscode.commands.registerCommand('esc.checkFile', () => {
+      const ed = vscode.window.activeTextEditor;
+      if (ed) runCheck(ed.document);
+    })
+  );
+
+  // 补全
+  context.subscriptions.push(
+    vscode.languages.registerCompletionItemProvider(sel, {
+      provideCompletionItems(doc, pos) {
+        // ---- 成员补全：xxx. ----
+        const before = doc.lineAt(pos.line).text.slice(0, pos.character);
+        const dot = before.match(/([A-Za-z_]\w*)\s*\.\s*$/);
+        if (dot) {
+          const owner = dot[1];
+          const classes = collectClasses(doc);
+          let members = [];
+          let ownerLabel = '';
+
+          if (owner === 'this' || owner === 'super') {
+            const cur = enclosingClass(classes, pos.line);
+            if (cur) {
+              if (owner === 'super') {
+                const base = cur.bases[0];
+                if (base) { members = membersOf(base, classes); ownerLabel = base; }
+              } else {
+                members = membersOf(cur.name, classes);
+                ownerLabel = cur.name;
+              }
+            }
+          } else if (varTypes(doc, classes).has(owner)) {
+            const type = varTypes(doc, classes).get(owner);
+            members = membersOf(type, classes);
+            ownerLabel = type;
+          } else if (classes.has(owner)) {
+            // 类名.：只有 static 成员
+            members = membersOf(owner, classes).filter(m => m.isStatic);
+            ownerLabel = owner;
+          } else {
+            // 模块命名空间：import ... as 别名，或者裸 import 时按文件名当命名空间
+            const mods = [];
+            for (let i = 0; i < doc.lineCount; i++) {
+              const imp = parseImportLine(doc.lineAt(i).text);
+              if (!imp) continue;
+              const nm = imp.alias || moduleNameOf(imp.raw);
+              if (nm !== owner) continue;
+              const file = resolveImportFile(doc, imp.raw);
+              if (!file) continue;
+              mods.push({ file, list: moduleExports(file) });
+            }
+            for (const s of namespaceMembers(doc, owner)) mods.push({ file: '', list: [Object.assign({}, s, { detail: s.detail, extra: 'namespace ' + owner })] });
+
+            const items = [];
+            const seen = new Set();
+            for (const m of mods) {
+              for (const s of m.list) {
+                if (seen.has(s.name)) continue;
+                seen.add(s.name);
+                items.push(plainItem(s, m.file ? path.basename(m.file) : (s.extra || '')));
+              }
+            }
+            return items;
+          }
+
+          const items = [];
+          const seen = new Set();
+          for (const m of members) {
+            if (seen.has(m.name)) continue;
+            seen.add(m.name);
+            items.push(memberItem(m, ownerLabel));
+          }
+          return items;   // 认不出 owner：不弹关键字，免得干扰
+        }
+
+        const items = [];
+        const seen = new Set();
+        const add = (label, kind, detail) => {
+          if (seen.has(label)) return;
+          seen.add(label);
+          const it = new vscode.CompletionItem(label, kind);
+          if (detail) it.detail = detail;
+          items.push(it);
+        };
+        for (const s of docSymbols(doc)) {
+          add(s.name === 'operator' ? 'operator' : s.name, kindOf(s.kind), s.text);
+        }
+        for (const k of KEYWORDS) add(k, vscode.CompletionItemKind.Keyword, 'keyword');
+        for (const b of BUILTINS) add(b, vscode.CompletionItemKind.Function, 'builtin');
+        for (const m of LIB_MODULES) add(m, vscode.CompletionItemKind.Module, 'import ' + m);
+        return items;
+      }
+    }, '.')
+  );
+
+  // 格式化：Shift+Alt+F → esc --fmt（写临时文件，取回 stdout）
+  context.subscriptions.push(
+    vscode.languages.registerDocumentFormattingEditProvider(sel, {
+      provideDocumentFormattingEdits(doc) {
+        if (doc.languageId !== 'esc') return [];
+        const tmp = path.join(os.tmpdir(), 'esc-fmt-' + process.pid + '-' + Date.now() + '.esc');
+        try {
+          fs.writeFileSync(tmp, doc.getText(), 'utf8');
+          const out = cp.execFileSync(escExe(), ['--fmt', tmp], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+          const full = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
+          return [vscode.TextEdit.replace(full, out)];
+        } catch (e) {
+          vscode.window.showWarningMessage('esc --fmt 失败：' + (e && e.message ? e.message : e));
+          return [];
+        } finally {
+          try { fs.unlinkSync(tmp); } catch (e) { }
+        }
+      }
+    })
+  );
+
+  // 调试：把当前行当断点，在终端里起 esc --debug
+  context.subscriptions.push(
+    vscode.commands.registerCommand('esc.debugFile', async () => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed || ed.document.languageId !== 'esc') {
+        vscode.window.showInformationMessage('先打开一个 .esc 文件再调试');
+        return;
+      }
+      await ed.document.save();          // 调试跑的是磁盘上的文件
+      const line = ed.selection.active.line + 1;
+      const term = vscode.window.createTerminal({ name: 'esc debug', cwd: path.dirname(ed.document.uri.fsPath) });
+      term.show();
+      term.sendText(`& "${escExe()}" --debug "${ed.document.uri.fsPath}" --break ${line}`);
+    })
+  );
+
+  // 跳转定义
+  context.subscriptions.push(
+    vscode.languages.registerDefinitionProvider(sel, {
+      async provideDefinition(doc, pos) {
+        const w = wordAt(doc, pos);
+        if (!w) return null;
+        return await locate(doc, w.word);
+      }
+    })
+  );
+
+  // 悬停：显示定义所在那一行
+  context.subscriptions.push(
+    vscode.languages.registerHoverProvider(sel, {
+      provideHover(doc, pos) {
+        const w = wordAt(doc, pos);
+        if (!w) return null;
+        for (const s of docSymbols(doc)) {
+          if (s.name === w.word) return new vscode.Hover(new vscode.MarkdownString('`' + s.kind + '` **' + s.name + '**\n\n```esc\n' + s.text + '\n```'));
+        }
+        if (BUILTINS.indexOf(w.word) >= 0) return new vscode.Hover(new vscode.MarkdownString('**' + w.word + '** — 内建函数'));
+        return null;
+      }
+    })
+  );
+
+  // 文档大纲
+  context.subscriptions.push(
+    vscode.languages.registerDocumentSymbolProvider(sel, {
+      provideDocumentSymbols(doc) {
+        const out = [];
+        for (const s of docSymbols(doc)) {
+          const kind = s.kind === 'func' ? vscode.SymbolKind.Function
+            : s.kind === 'class' ? vscode.SymbolKind.Class
+              : s.kind === 'enum' ? vscode.SymbolKind.Enum
+                : s.kind === 'namespace' ? vscode.SymbolKind.Namespace
+                  : s.kind === 'operator' ? vscode.SymbolKind.Operator
+                    : vscode.SymbolKind.Variable;
+          const r = new vscode.Range(s.line, s.col, s.line, s.col + s.name.length);
+          out.push(new vscode.DocumentSymbol(s.name, s.kind, kind, r, r));
+        }
+        return out;
+      }
+    })
+  );
+}
+
+function deactivate() {
+  if (diagCol) {
+    diagCol.dispose();
+    diagCol = null;
+  }
+}
+
+module.exports = {
+  activate, deactivate,
+  // 单元测试用的钩子（VS Code 不会用到）
+  __internals: {
+    parseImportLine, resolveImportFile, moduleExports, namespaceMembers, scanTopLevel,
+    parseClasses, membersOf, varTypes, moduleNameOf
+  }
+};

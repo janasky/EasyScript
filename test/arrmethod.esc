@@ -1,0 +1,69 @@
+array a = {3,1,2}
+print(a.push(4))
+print(a)
+print(a.pop())
+print(a)
+print(a.len())
+print(a.size())
+print(a.contains(2))
+print(a.index(1))
+print(a.index(9))
+
+a.sort()
+print(a)
+a.rsort()
+print(a)
+a.reverse()
+print(a)
+
+print(a.slice(0,2))
+print(a.concat({9,8}))
+print(a.concat(7))
+print(a.join("-"))
+print(a.sum())
+print(a.min())
+print(a.max())
+
+a.insert(1, 100)
+print(a)
+print(a.remove(1))
+print(a)
+a.clear()
+print(a)
+print(a.len())
+
+# 嵌套数组上的方法
+array g = {{1,2},{3,4}}
+print(g[0].push(3))
+print(g)
+print(g[1].len())
+print(g.len())
+print(g[1].join("|"))
+
+# 排序字符串
+array s = {"b","a","c"}
+s.sort()
+print(s)
+
+# 回调
+func sq(x) -> int { return x * x }
+func isEven(x) -> int { return x % 2 == 0 }
+func add2(acc, x) -> int { return acc + x }
+array nums = {1,2,3,4}
+print(nums.map(sq))
+print(nums.filter(isEven))
+print(nums.reduce(add2, 0))
+print(nums.map(sq).sum())
+print(nums.map(sq).filter(isEven))
+
+# each 累加外部变量
+int total = 0
+func acc(x) { print(f"看见 {x}") }
+nums.each(acc)
+
+# 链式
+print({1,2,3}.map(sq).join(","))
+print({5,3,1}.sorted().join(">"))
+print({1,2,3}.reversed())
+print(a.sorted())
+

@@ -1,0 +1,14 @@
+# export：模块里写了 export 就只公开写了的那些名字
+import _mods/expmod.esc
+print(add(1, 2))
+print(VERSION)
+print(Tag("x").name)
+
+# 带 as 时，命名空间里也只挂导出的
+import _mods/expmod.esc as ex
+print(ex.add(4, 5))
+print(ex.keys())
+
+# 没写 export 的老模块仍然全部公开
+import _mods/mod_a.esc as ma
+print(ma.twice(21), ma.version)

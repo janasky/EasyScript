@@ -1,0 +1,10 @@
+b64: aGVsbG8=
+b64cn: 5Lit5paH
+b64dec: hello
+b64dec2: 中文 test
+hex: 417a
+hexdec: Az
+hash: 193485963 0b885c8b
+url: a%20b%26c%E4%B8%AD
+urldec: a b&c中
+rle: 3a1b2c4d aaabccdddd

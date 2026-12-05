@@ -1,0 +1,72 @@
+# 行注释：这一行不算代码
+// 也可以用双斜杠
+
+/* 块注释
+   可以写很多行
+   都不会被解析 */
+
+let a = 5   # 行尾注释
+
+chr c = 'A'
+print(c)
+print(int(c))          # 65，字符转整数
+print(chr(66))         # B
+
+chr nl = '\n'
+chr back = '\\'
+chr quote = '\''
+print(back)
+print(quote)
+
+print("转义：a\tb\nc")
+print(r"原样输出：a\tb\nc")
+
+print(c == 'A')
+print(c < 'B')
+
+/* 下面测试各种情况 */
+let s = f"字符 {c} 的编码是 {int(c)}"
+print(s)
+
+print('a' + 1)
+print("x" + 'y' + "z")
+
+# ---------- chr 是真正的字符类型：存一个字符，可以是多字节 ----------
+chr z = '中'                # 汉字也是一个字符
+print(z)                    # 中
+print(int(z))               # 20013
+print(chr(20013))           # 中
+print(chr('汉'))            # 汉（字符串取首字符）
+chr w = "中文"
+print(w)                    # 中
+print(str(chr(20013)) + "字")
+
+# chr 当数字使：++ / -- / += 之后还是 chr，不会变成 int
+chr k = 'a'
+print(k++)
+print(int(k))               # 98
+k += 2
+print(k)
+print(int(k))               # 100（b + 2 = d）
+chr up = 'A'
+up--
+print(up)                   # @
+
+# 多字节字符也能 ++（按码点走）
+z++
+print(z)
+print(int(z))               # 20014
+
+# 字符串下标取出来的就是 chr，可以直接塞进 chr 变量
+str s2 = "中文abc"
+chr ch = s2[0]
+print(ch)
+print(int(ch))              # 20013
+
+# 比较：chr 和字符字面量 / 数字都按码点比
+print('a' == chr(97))
+print(chr(20013) == 20013)
+print('中' == chr(20013))
+
+
+# 把数组塞进 chr 是错误，见 char_error.esc

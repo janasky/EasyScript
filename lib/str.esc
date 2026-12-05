@@ -1,0 +1,126 @@
+# EasyScript 字符串库
+# import "../lib/str.esc" as s
+
+func repeat(str v, int n) -> str {
+    return v.repeat(n)
+}
+
+func join(array a, str sep) -> str {
+    return a.join(sep)
+}
+
+func upper(str s) -> str {
+    return s.upper()
+}
+
+func lower(str s) -> str {
+    return s.lower()
+}
+
+func trim(str s) -> str {
+    return s.trim()
+}
+
+func padLeft(str s, int n, str ch) -> str {
+    str r = s
+    while r.len() < n {
+        r = ch + r
+    }
+    return r
+}
+
+func padRight(str s, int n, str ch) -> str {
+    str r = s
+    while r.len() < n {
+        r = r + ch
+    }
+    return r
+}
+
+func splitLines(str s) -> array {
+    array raw = s.split("\n")
+    array r = {}
+    int i = 0
+    while i < raw.len() {
+        r.push(raw[i].rtrim())
+        i++
+    }
+    if r.len() > 0 && r[r.len() - 1] == "" { r.pop() }
+    return r
+}
+
+func joinLines(array a) -> str {
+    return a.join("\n")
+}
+
+func capitalize(str s) -> str {
+    if s.len() == 0 { return s }
+    if s.len() == 1 { return s.upper() }
+    return s[0:1].upper() + s[1:]
+}
+
+func reverseStr(str s) -> str {
+    str r = ""
+    int i = s.len() - 1
+    while i >= 0 {
+        r = r + s[i:i + 1]
+        i--
+    }
+    return r
+}
+
+func occurrences(str s, str sub) -> int {
+    int n = 0
+    if sub.len() == 0 { return 0 }
+    int i = 0
+    while i + sub.len() <= s.len() {
+        if s[i:i + sub.len()] == sub {
+            n++
+            i = i + sub.len()
+        } else {
+            i++
+        }
+    }
+    return n
+}
+
+func isDigits(str s) -> int {
+    if s.len() == 0 { return 0 }
+    int i = 0
+    while i < s.len() {
+        if s[i] < '0' || s[i] > '9' { return 0 }
+        i++
+    }
+    return 1
+}
+
+func startsWith(str s, str p) -> int {
+    if s.startsWith(p) { return 1 }
+    return 0
+}
+
+func endsWith(str s, str p) -> int {
+    if s.endsWith(p) { return 1 }
+    return 0
+}
+
+func contains(str s, str p) -> int {
+    if s.contains(p) { return 1 }
+    return 0
+}
+
+func toInt(str s) -> int {
+    return int(s)
+}
+
+func toFloat(str s) -> float {
+    return float(s)
+}
+
+func replaceAll(str s, str from, str to) -> str {
+    return s.replace(from, to)
+}
+
+func lineCount(str s) -> int {
+    return splitLines(s).len()
+}

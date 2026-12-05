@@ -1,0 +1,5 @@
+int a = int(input("a = "))
+print(a * 2)
+let name = input("name: ")
+print(f"hi, {name}")
+print(f"type of a: {a}")

@@ -1,0 +1,105 @@
+# EasyScript CSV 库
+# import "../lib/csv.esc" as csv
+
+func parseLine(str line) -> array {
+    array r = {}
+    str cur = ""
+    int inQ = 0
+    int i = 0
+    while i < line.len() {
+        str c = line[i:i + 1]
+        if inQ == 1 {
+            if c == "\"" {
+                if line[i + 1:i + 2] == "\"" {
+                    cur = cur + "\""
+                    i = i + 2
+                    continue
+                }
+                inQ = 0
+                i++
+                continue
+            }
+            cur = cur + c
+            i++
+            continue
+        }
+        if c == "\"" {
+            inQ = 1
+            i++
+            continue
+        }
+        if c == "," {
+            r.push(cur)
+            cur = ""
+            i++
+            continue
+        }
+        cur = cur + c
+        i++
+    }
+    r.push(cur)
+    return r
+}
+
+func toLine(array row) -> str {
+    str r = ""
+    int i = 0
+    while i < row.len() {
+        str v = str(row[i])
+        if v.contains(",") || v.contains("\"") || v.contains("\n") {
+            str q = "\""
+            int j = 0
+            while j < v.len() {
+                str c = v[j:j + 1]
+                if c == "\"" { q = q + "\"\"" } else { q = q + c }
+                j++
+            }
+            v = q + "\""
+        }
+        if i > 0 { r = r + "," }
+        r = r + v
+        i++
+    }
+    return r
+}
+
+func readCsv(str path) -> array {
+    array rows = {}
+    array lines = readText(path).split("\n")
+    int i = 0
+    while i < lines.len() {
+        str ln = lines[i].rtrim()
+        if ln.len() > 0 { rows.push(parseLine(ln)) }
+        i++
+    }
+    return rows
+}
+
+func writeCsv(str path, array rows) -> int {
+    array out = {}
+    int i = 0
+    while i < rows.len() {
+        out.push(toLine(rows[i]))
+        i++
+    }
+    writeFile(path, out.join("\n"))
+    return rows.len()
+}
+
+func toDicts(array rows) -> array {
+    array r = {}
+    if rows.len() < 2 { return r }
+    array head = rows[0]
+    int i = 1
+    while i < rows.len() {
+        dict d = {}
+        int j = 0
+        while j < head.len() && j < rows[i].len() {
+            d[str(head[j])] = rows[i][j]
+            j++
+        }
+        r.push(d)
+        i++
+    }
+    return r
+}

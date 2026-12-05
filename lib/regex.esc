@@ -1,0 +1,66 @@
+# EasyScript 正则库
+# import "regex.esc" as re
+#
+# 底层是解释器内置的 std::regex（ECMAScript 语法，按字节匹配，
+# 中文这种多字节字符请用 \xNN 或 [^\x00-\x7f] 之类的字节规则）。
+# 内置函数：reMatch / reFullMatch / reFind / reFindAll / reReplace /
+#          reReplaceFirst / reSplit / reGroups
+# 这里给的是一层更好用的包装，参数顺序统一成「先文本、后模式」。
+
+# 文本里有没有匹配：test(s, "\\d+")
+func test(str s, str p) -> int {
+    return reMatch(s, p)
+}
+
+# 整串是不是完全匹配：fullMatch("2024-01-02", "\\d{4}-\\d{2}-\\d{2}")
+func fullMatch(str s, str p) -> int {
+    return reFullMatch(s, p)
+}
+
+# 第一个匹配到的文本（没有就是 ""）
+func find(str s, str p) -> str {
+    return reFind(s, p)
+}
+
+# 所有匹配：findAll("a1 b22", "\\d+") -> ["1", "22"]
+func findAll(str s, str p) -> array {
+    return reFindAll(s, p)
+}
+
+# 全部替换：replace("a1b2", "\\d", "#") -> "a#b#"
+func replace(str s, str p, str to) -> str {
+    return reReplace(s, p, to)
+}
+
+# 只替换第一个
+func replaceFirst(str s, str p, str to) -> str {
+    return reReplaceFirst(s, p, to)
+}
+
+# 按模式切分：split("a,b; c", "[,;]\\s*") -> ["a", "b", "c"]
+func split(str s, str p) -> array {
+    return reSplit(s, p)
+}
+
+# 捕获组：[1..n]，没匹配到返回空数组
+func groups(str s, str p) -> array {
+    return reGroups(s, p)
+}
+
+# 把一整段文本里所有模式的匹配穿成一个字符串（方便 print）
+func describe(str s, str p) -> str {
+    array m = reFindAll(s, p)
+    if len(m) == 0 { return "no match" }
+    str out = ""
+    for int i = 0; i < len(m); i++ {
+        out = out + "[" + m[i] + "]"
+    }
+    return out + " (" + len(m) + ")"
+}
+
+# 常用模式
+const str EMAIL = "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+const str URL   = "https?://[^\\s]+"
+const str IPV4  = "\\d{1,3}(\\.\\d{1,3}){3}"
+const str PHONE = "1[3-9]\\d{9}"
+const str DATE  = "\\d{4}-\\d{2}-\\d{2}"

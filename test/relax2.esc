@@ -1,0 +1,48 @@
+# 限制解除（批 2）：多继承 / =~ !~ / 多 catch / 结构化异常 / 错误栈 / 正则认中文
+print("-- 多继承 --")
+interface Runner { func run() -> str }
+interface Named { func name() -> str }
+abstract class Base : Runner, Named {
+    int id = 1
+    func name() -> str { return "base" }
+}
+class Bot : Base, Runner {
+    func run() -> str { return "run-" + this.name() }
+}
+Bot b = Bot()
+print(b.run(), b.name(), b.id)
+print(b is Runner, b is Named, b is Base)
+
+class Plain { int x = 2 }
+class Dual : Bot, Plain {
+    func run() -> str { return "dual" }
+}
+Dual d = Dual()
+print(d.run(), d.x, d is Plain, d is Runner)
+
+print("-- =~ / !~ --")
+str s = "订单 2026-12-03 已发货"
+print(s =~ "\\d{4}-\\d{2}-\\d{2}", s !~ "退款")
+print("abc" =~ "b", "abc" !~ "b")
+
+print("-- 多 catch / 结构化异常 --")
+class MyErr { int code = 7 }
+try { throw MyErr() } catch (dict e) { print("wrong") } catch (MyErr e) { print("class catch", e.code) }
+try { throw {"code": 4001, "msg": "除零"} } catch (int e) { print("int") } catch (dict e) { print("dict", e.code, e.msg) }
+try { throw 42 } catch (str e) { print("str") } catch (int e) { print("int catch", e) }
+try { 1 / 0 } catch (e) { print("runtime:", e) }
+
+print("-- 错误栈 --")
+func boom() { throw "kaboom" }
+func wrap() { boom() }
+try { wrap() } catch (str e) {
+    print(e)
+    print(lastError().type, lastError().line > 0)
+    print(len(lastError().stack) > 0)
+}
+
+print("-- 正则认中文 --")
+print(reFindAll("张三丰 abc 李四123", "\\w+"))
+print(reFindAll("价 ８８ 元 12", "\\d+"))
+print(reMatch("张三", "^\\w+$"))
+print("done")

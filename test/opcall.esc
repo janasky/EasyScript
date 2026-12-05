@@ -1,0 +1,34 @@
+// operator()：对象当函数调
+class Adder {
+    int base = 10
+}
+operator()(Adder a, int x) -> int {
+    return a.base + x
+}
+operator()(Adder a, int x, int y) -> int {
+    return a.base + x * y
+}
+
+var ad = Adder()
+print(ad(5))
+print(ad(3, 4))
+print(ad(3, 4) * 2)
+
+// 内建的数组 / 字符串方法不受影响
+print({10, 20}.len())
+print("abc".upper())
+print({1, 2}.map(func (int x) -> int { return x * 2 }))
+
+// 类内写法：左操作数是 this
+class Mul {
+    int k = 3
+    func ()(int x) -> int {
+        return k * x
+    }
+    func ()(int x, int y) -> int {
+        return k * x + y
+    }
+}
+var mu = Mul()
+print(mu(7), mu(2, 1))
+print(mu(2, 1) + 1)

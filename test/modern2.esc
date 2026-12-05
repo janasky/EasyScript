@@ -1,0 +1,189 @@
+# ===== null 与安全导航 =====
+class Node {
+    int v = 0
+}
+Node n = null
+print(n == null)
+print(n?.v)
+Node m = Node()
+m.v = 5
+print(m?.v)
+
+# ===== else if =====
+func grade(int s) -> str {
+    if s >= 90 { return "A" }
+    else if s >= 80 { return "B" }
+    else if s >= 60 { return "C" }
+    else { return "D" }
+}
+print(grade(95))
+print(grade(85))
+print(grade(70))
+print(grade(10))
+
+# ===== try / finally =====
+func safeDiv(int a, int b) -> int {
+    try {
+        if b == 0 { throw "div by zero" }
+        return a / b
+    } catch e {
+        print("caught: " + e)
+        return -1
+    } finally {
+        print("cleanup")
+    }
+}
+print(safeDiv(10, 2))
+print(safeDiv(1, 0))
+
+# ===== 前缀 ++ / -- =====
+var i = 0
+print(++i)
+print(++i)
+print(--i)
+for ++i, i < 5, ++i { print("i=" + str(i)) }
+array nums = {10, 20}
+print(++nums[1])
+print(nums)
+
+# ===== 数组方法 =====
+array a = {3, 1, 2, 2}
+print(a.every(func(x) { return x > 0 }))
+print(a.some(func(x) { return x > 2 }))
+print(a.find(2))
+print(a.findIndex(2))
+print(a.find(func(x) { return x > 2 }))
+print(a.indexOf(2))
+print(a.unique())
+print(a.first())
+print(a.last())
+array b = a.clone()
+b[0] = 99
+print(a)
+print(b)
+print({}.first())
+print({}.last())
+
+# ===== 字符串方法 =====
+var s = "  Hi there  "
+print("[" + s.toUpper() + "]")
+print(s.toLower())
+print("[" + s.trimLeft() + "]")
+print("[" + s.trimRight() + "]")
+print(s.indexOf("there"))
+print("abc".reverse())
+
+# ===== 可变参数 =====
+func sumAll(int ...xs) -> int {
+    var t = 0
+    foreach v in xs { t = t + v }
+    return t
+}
+print(sumAll())
+print(sumAll(1, 2, 3))
+func tag(str head, int ...rest) -> str {
+    return head + "#" + str(len(rest))
+}
+print(tag("a"))
+print(tag("a", 1, 2))
+
+# ===== 静态方法 =====
+class Counter {
+    static int made = 0
+    int id = 0
+    static func make(int start) -> Counter {
+        Counter.made = Counter.made + 1
+        Counter c = Counter()
+        c.id = start + Counter.made
+        return c
+    }
+    func show() -> str { return "id=" + str(this.id) }
+}
+Counter a1 = Counter.make(100)
+Counter a2 = Counter.make(100)
+print(a1.show())
+print(a2.show())
+print(Counter.made)
+
+# ===== is / typeof =====
+class Base {
+    int x = 1
+}
+class Kid : Base {
+    int y = 2
+}
+Base o = Kid()
+print(o is Kid)
+print(o is Base)
+print(typeof(o))
+print(o is Base && o is Kid)
+
+# ===== 闭包 =====
+func make(int k) {
+    return func(x) { return x + k }
+}
+let add10 = make(10)
+let add20 = make(20)
+print(add10(1))
+print(add20(1))
+
+func counter() {
+    var c = 0
+    return func() {
+        c = c + 1
+        return c
+    }
+}
+let tick = counter()
+print(tick())
+print(tick())
+print(tick())
+
+# 循环里创建的闭包各自记住当时的值
+array fns = {}
+for j in 0..3 {
+    fns.push(func() { return j * 10 })
+}
+print(fns[0]())
+print(fns[1]())
+print(fns[2]())
+
+# while / do 里创建的闭包也按轮记住
+array wf = {}
+int wi = 0
+while wi < 3 {
+    let wv = wi * 100
+    wf.push(func() { return wv })
+    wi = wi + 1
+}
+print(wf[0](), wf[1](), wf[2]())
+
+array df = {}
+int di = 0
+do {
+    let dv = di * 1000
+    df.push(func() { return dv })
+    di = di + 1
+} while di < 3
+print(df[0](), df[1](), df[2]())
+
+# 闭包按引用捕获：改的就是外层那个变量（0.11 起的新语义）
+func outer() {
+    var m = 1
+    let f = func() { m = m + 10
+        return m }
+    print(f())
+    print(f())
+    return m
+}
+print(outer())
+
+# 方法里创建的闭包能用 this
+class Box {
+    int n = 7
+    func run() {
+        let g = func() { return this.n + 1 }
+        return g()
+    }
+}
+print(Box().run())

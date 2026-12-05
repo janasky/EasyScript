@@ -1,0 +1,9 @@
+// 负例：int 字段是值拷贝，&n 写不回去，必须报错而不是静默
+class B {
+    int n = 7
+    func at() -> ptr {
+        return &n
+    }
+}
+var b = B()
+ptr q = b.at()

@@ -1,0 +1,16 @@
+env: (none)
+now: 1796215310 ms: 1796215310507
+parts: [2026, 1, 1, 8, 0, 0, 4]
+exists esc.cpp: 1 0
+size: 1
+dir: 24
+has math: 1
+1
+mkdir: 1
+0
+1
+rename: 1 1
+remove: 1 0
+sleep test:
+0
+slept

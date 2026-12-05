@@ -1,0 +1,8 @@
+# 块内声明的变量出了块就不可见
+int outer1 = 1
+if 1 {
+    int inner = 2
+    outer1 = 3
+}
+print(outer1)
+print(inner)

@@ -1,0 +1,106 @@
+# 函数/方法重载、默认参数、引用参数、高阶函数
+
+# ===== 函数重载：按参数个数和类型区分 =====
+func describe(int n) -> str { return "int:" + f"{n}" }
+func describe(float n) -> str { return "float:" + f"{n}" }
+func describe(str n) -> str { return "str:" + n }
+func describe(int a, int b) -> str { return "pair:" + f"{a + b}" }
+
+print(describe(1))
+print(describe(1.5))
+print(describe("x"))
+print(describe(2, 3))
+
+# 重载 + 默认参数
+func area(int r) -> int { return r * r }
+func area(int w, int h) -> int { return w * h }
+func area(int w, int h, int d = 2) -> int { return w * h * d }
+print(area(3), area(2, 5), area(2, 5, 3))
+
+# ===== 方法重载 + 继承覆盖 =====
+class Adder {
+    func add(int a) -> int { return a + 1 }
+    func add(int a, int b) -> int { return a + b }
+    func tag() -> str { return "base" }
+}
+class Double : Adder {
+    func tag() -> str { return "double" }
+    func add(int a) -> int { return a + 100 }
+}
+let b = Adder()
+let d = Double()
+print(b.add(1), b.add(1, 2), b.tag())
+print(d.add(1), d.add(1, 2), d.tag())
+
+# ===== 引用参数：函数里改的是调用方的变量 =====
+func inc(int &v) -> void { v = v + 1 }
+func twice(int &v) -> void { v = v * 2 }
+func swap(int &x, int &y) -> void {
+    int t = x
+    x = y
+    y = t
+}
+int n = 1
+inc(n)
+twice(n)
+print(n)
+int p = 1
+int q = 2
+swap(p, q)
+print(p, q)
+
+# 数组按引用传：push 会改到原数组
+func pushTwo(array &arr) -> void {
+    arr.push(7)
+    arr.push(8)
+}
+array a = {1}
+pushTwo(a)
+print(a)
+
+# 遍历时用引用改元素
+func bumpAll(array &arr) -> void {
+    int i = 0
+    while i < arr.len() {
+        arr[i] = arr[i] + 10
+        i++
+    }
+}
+bumpAll(a)
+print(a)
+
+# ===== 高阶函数 =====
+func apply(fn, v) -> int { return fn(v) }
+let triple = func(x) { return x * 3 }
+print(apply(triple, 4))
+print(apply(func(x) { return x - 1 }, 4))
+
+# 函数值直接调用
+print(triple(2))
+
+# 回调链
+array nums = {1, 2, 3, 4}
+print(nums.map(triple))
+print(nums.filter(func(x) { return x % 2 == 0 }))
+# ===== 方法上的引用参数 =====
+class Acc {
+    int total = 0
+    func bump(int &v) -> void {
+        v = v + 1
+        this.total = this.total + 1
+    }
+    func swap(int &a, int &b) -> void {
+        var t = a
+        a = b
+        b = t
+    }
+}
+Acc c = Acc()
+var n = 5
+c.bump(n)
+print(n)
+print(c.total)
+var x = 1
+var y = 2
+c.swap(x, y)
+print("" + str(x) + "," + str(y))

@@ -1,0 +1,18 @@
+Dog{age: 0, breed: taidi, name: wang}
+wang makes a sound woof
+1
+6
+7
+taidi wang
+wang makes a sound woof
+7 99
+Pt{x: 3, y: 4}
+10
+3
+13
+C<B<A>> 1
+fib(10)=55 twice=14
+3
+7
+2
+15

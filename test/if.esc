@@ -1,0 +1,65 @@
+# ---------- 1. 单行形式 ----------
+if 1 > 0: print("单行 if 命中")
+
+int n = 1
+if n == 1: print("单行赋值/打印都行")
+
+# ---------- 2. 缩进块 + elif + else ----------
+int score = 85
+if score >= 90:
+    print("优秀")
+elif score >= 80:
+    print("良好")
+elif score >= 60:
+    print("及格")
+else:
+    print("不及格")
+
+# ---------- 3. 花括号形式 ----------
+if score > 100 {
+    print("不会执行")
+} else {
+    print("花括号 else 命中")
+}
+
+if score > 90 {
+    print("优秀")
+} elif score > 80 {
+    print("良好")
+} else {
+    print("其他")
+}
+
+# ---------- 4. 没命中的分支不能有副作用 ----------
+int x = 10
+if x > 100:
+    x = 999
+    print("不该出现")
+print(x)
+
+# ---------- 5. 嵌套 ----------
+if x == 10:
+    if x > 5:
+        print("嵌套内层命中")
+    else:
+        print("嵌套内层没命中")
+    print("嵌套外层继续")
+
+# ---------- 6. 块内声明变量，出块后仍可见（暂时是全局作用域） ----------
+if 1:
+    float ratio = 0.75
+    print(ratio)
+print(ratio * 2)
+
+# ---------- 7. 多行数组不受缩进影响 ----------
+let arr = {
+    1,
+    2.5,
+    3
+}
+print(arr)
+
+# ---------- 8. 只有 if，没有 else ----------
+if x < 0:
+    print("负数")
+print("结束")

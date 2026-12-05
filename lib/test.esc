@@ -1,0 +1,105 @@
+﻿# EasyScript 单元测试库（断言 + 计数 + 汇总）
+# import "../lib/test.esc" as tt
+# 用法：tt.eq(实际, 期望, "说明") / tt.ok(条件, "说明") / tt.near(...) / tt.summary()
+
+int T_TOTAL = 0
+int T_FAIL = 0
+array T_FAILS = {}
+
+func _pass() {
+    T_TOTAL = T_TOTAL + 1
+}
+
+func _fail(str msg) {
+    T_TOTAL = T_TOTAL + 1
+    T_FAIL = T_FAIL + 1
+    T_FAILS.push(msg)
+    print("FAIL: " + msg)
+}
+
+func eq(v, v2, str msg) {
+    if v == v2 {
+        _pass()
+    } else {
+        _fail(msg + "  实际=" + str(v) + " 期望=" + str(v2))
+    }
+}
+
+func ne(v, v2, str msg) {
+    if v != v2 {
+        _pass()
+    } else {
+        _fail(msg + "  不该等于 " + str(v2))
+    }
+}
+
+func ok(v, str msg) {
+    if v != 0 && v != null {
+        _pass()
+    } else {
+        _fail(msg + "  条件为假")
+    }
+}
+
+func notOK(v, str msg) {
+    if v == 0 || v == null {
+        _pass()
+    } else {
+        _fail(msg + "  条件为真")
+    }
+}
+
+func near(float a, float b, float eps, str msg) {
+    float d = a - b
+    if d < 0.0 { d = 0.0 - d }
+    if d <= eps {
+        _pass()
+    } else {
+        _fail(msg + "  实际=" + str(a) + " 期望≈" + str(b))
+    }
+}
+
+func contains(array a, v, str msg) {
+    int i = 0
+    int hit = 0
+    while i < a.len() {
+        if a[i] == v { hit = 1 }
+        i++
+    }
+    if hit == 1 {
+        _pass()
+    } else {
+        _fail(msg + "  数组里没有 " + str(v))
+    }
+}
+
+func throws(str msg, int code) {
+    if code != 0 {
+        _pass()
+    } else {
+        _fail(msg + "  期望报错，但没有")
+    }
+}
+
+func total() -> int { return T_TOTAL }
+func failed() -> int { return T_FAIL }
+
+func summary() -> int {
+    if T_FAIL == 0 {
+        print("全部通过: " + str(T_TOTAL) + " 项")
+        return 1
+    }
+    print("失败 " + str(T_FAIL) + "/" + str(T_TOTAL) + " 项：")
+    int i = 0
+    while i < T_FAILS.len() {
+        print("  - " + T_FAILS[i])
+        i++
+    }
+    return 0
+}
+
+func reset() {
+    T_TOTAL = 0
+    T_FAIL = 0
+    T_FAILS = {}
+}

@@ -1,0 +1,9 @@
+import ../lib/rand.esc as rnd
+
+func main() -> void {
+    int v = 134;
+    int rad = rnd.nextInt(&v, 1, 100);
+    print(rad)
+}
+
+main();

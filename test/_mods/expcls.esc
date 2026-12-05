@@ -1,0 +1,12 @@
+export class Pub {
+    int v = 1
+    func hi() -> str { return "pub" }
+}
+class Hidden {
+    int v = 2
+}
+export func hiddenVal() -> int {
+    Hidden h = Hidden()
+    return h.v
+}
+export func makeHidden() -> Hidden { return Hidden() }

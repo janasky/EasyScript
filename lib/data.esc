@@ -1,0 +1,173 @@
+# EasyScript 数据结构库（栈 / 队列 / 最小堆 / 并查集）
+# 注意：本语言的数组是「值语义」，函数拿到的是副本，改了不会影响外面的变量。
+# 因此这里的容器操作都返回新容器，必须接住返回值：
+#     array s = data.stack()
+#     s = data.push(s, 1)          # 入栈
+#     print(data.top(s))           # 看栈顶
+#     s = data.dropTop(s)          # 出栈
+
+# ---------- 栈 ----------
+func stack() -> array { return {} }
+func push(array s, v) -> array {
+    s.push(v)
+    return s
+}
+func dropTop(array s) -> array {
+    if s.len() > 0 { s.pop() }
+    return s
+}
+func top(array s) {
+    if s.len() == 0 { return null }
+    return s[s.len() - 1]
+}
+func size(array s) -> int { return s.len() }
+func isEmpty(array s) -> int {
+    if s.len() == 0 { return 1 }
+    return 0
+}
+
+# 模拟栈操作："1 2 3 pop pop" → 弹出顺序
+func stackSim(str ops) -> array {
+    array st = {}
+    array out = {}
+    array words = ops.split(" ")
+    int i = 0
+    while i < words.len() {
+        str w = words[i].trim()
+        if w.len() == 0 { i++; continue }
+        if w == "pop" {
+            if st.len() > 0 { out.push(st.pop()) }
+        } else {
+            st.push(w)
+        }
+        i++
+    }
+    return out
+}
+
+# ---------- 队列 ----------
+func queue() -> array { return {} }
+func enqueue(array q, v) -> array {
+    q.push(v)
+    return q
+}
+func dropFront(array q) -> array {
+    if q.len() > 0 { q.remove(0) }
+    return q
+}
+func front(array q) {
+    if q.len() == 0 { return null }
+    return q[0]
+}
+
+# ---------- 最小堆 ----------
+func _hup(array h, int i) -> array {
+    while i > 0 {
+        int p = (i - 1) / 2
+        if h[p] <= h[i] { break }
+        var t = h[p]
+        h[p] = h[i]
+        h[i] = t
+        i = p
+    }
+    return h
+}
+
+func _hdown(array h, int i) -> array {
+    int n = h.len()
+    while true {
+        int l = i * 2 + 1
+        int r = l + 1
+        int small = i
+        if l < n && h[l] < h[small] { small = l }
+        if r < n && h[r] < h[small] { small = r }
+        if small == i { break }
+        var t = h[i]
+        h[i] = h[small]
+        h[small] = t
+        i = small
+    }
+    return h
+}
+
+func heapPush(array h, v) -> array {
+    h.push(v)
+    return _hup(h, h.len() - 1)
+}
+
+func heapTop(array h) {
+    if h.len() == 0 { return null }
+    return h[0]
+}
+
+# 删掉堆顶，返回新堆（要取被删的值先 heapTop）
+func heapDrop(array h) -> array {
+    if h.len() == 0 { return h }
+    var last = h.pop()
+    if h.len() > 0 {
+        h[0] = last
+        h = _hdown(h, 0)
+    }
+    return h
+}
+
+func heapSort(array a) -> array {
+    array h = {}
+    int i = 0
+    while i < a.len() {
+        h = heapPush(h, a[i])
+        i++
+    }
+    array out = {}
+    while h.len() > 0 {
+        out.push(h[0])
+        h = heapDrop(h)
+    }
+    return out
+}
+
+# ---------- 并查集 ----------
+func ufNew(int n) -> array {
+    array p = {}
+    int i = 0
+    while i < n {
+        p.push(i)
+        i++
+    }
+    return p
+}
+
+func ufFind(array p, int x) -> int {
+    int r = x
+    while p[r] != r { r = p[r] }
+    return r
+}
+
+func ufUnion(array p, int a, int b) -> array {
+    int ra = ufFind(p, a)
+    int rb = ufFind(p, b)
+    if ra != rb { p[rb] = ra }
+    return p
+}
+
+func ufGroups(array p) -> int {
+    int n = 0
+    int i = 0
+    while i < p.len() {
+        if p[i] == i { n++ }
+        i++
+    }
+    return n
+}
+
+# 用并查集数连通块：edges 是 {{a, b}, ...}
+func countComponents(int n, array edges) -> int {
+    array p = ufNew(n)
+    int i = 0
+    while i < edges.len() {
+        array e = edges[i]
+        p = ufUnion(p, e[0], e[1])
+        i++
+    }
+    return ufGroups(p)
+}

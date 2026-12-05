@@ -1,0 +1,270 @@
+# EasyScript 编解码库
+# import "../lib/codec.esc" as codec
+# 说明：内部先把字符串按 UTF-8 拆成字节数组，所以中文也能正确编解码
+
+str _b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+str _hexchars = "0123456789abcdef"
+
+# 字符串 → UTF-8 字节数组
+func toBytes(str s) -> array {
+    array out = {}
+    int i = 0
+    while i < s.len() {
+        int cp = ord(s[i:i + 1])
+        if cp < 128 {
+            out.push(cp)
+        }
+        elif cp < 2048 {
+            out.push(192 + cp / 64)
+            out.push(128 + cp % 64)
+        }
+        elif cp < 65536 {
+            out.push(224 + cp / 4096)
+            out.push(128 + (cp / 64) % 64)
+            out.push(128 + cp % 64)
+        }
+        else {
+            out.push(240 + cp / 262144)
+            out.push(128 + (cp / 4096) % 64)
+            out.push(128 + (cp / 64) % 64)
+            out.push(128 + cp % 64)
+        }
+        i++
+    }
+    return out
+}
+
+# 字节数组 → 字符串
+func fromBytes(array b) -> str {
+    str out = ""
+    int i = 0
+    while i < b.len() {
+        int c = b[i]
+        int cp = c
+        int n = 1
+        if c >= 192 && c < 224 { n = 2; cp = c - 192 }
+        elif c >= 224 && c < 240 { n = 3; cp = c - 224 }
+        elif c >= 240 { n = 4; cp = c - 240 }
+        int k = 1
+        while k < n {
+            if i + k >= b.len() { break }
+            if n == 2 { cp = cp * 64 + (b[i + k] - 128) }
+            elif n == 3 { cp = cp * 64 + (b[i + k] - 128) }
+            else { cp = cp * 64 + (b[i + k] - 128) }
+            k++
+        }
+        if n == 2 { cp = cp }
+        out = out + chr(cp)
+        i = i + n
+    }
+    return out
+}
+
+# ---------- base64 ----------
+func base64Encode(str s) -> str {
+    array b = toBytes(s)
+    str out = ""
+    int i = 0
+    while i < b.len() {
+        int b0 = b[i]
+        int b1 = 0
+        int b2 = 0
+        int have = 1
+        if i + 1 < b.len() { b1 = b[i + 1]; have = 2 }
+        if i + 2 < b.len() { b2 = b[i + 2]; have = 3 }
+        out = out + _b64chars[b0 / 4:b0 / 4 + 1]
+        out = out + _b64chars[(b0 % 4) * 16 + b1 / 16:(b0 % 4) * 16 + b1 / 16 + 1]
+        if have >= 2 {
+            out = out + _b64chars[(b1 % 16) * 4 + b2 / 64:(b1 % 16) * 4 + b2 / 64 + 1]
+        } else {
+            out = out + "="
+        }
+        if have >= 3 {
+            out = out + _b64chars[b2 % 64:b2 % 64 + 1]
+        } else {
+            out = out + "="
+        }
+        i = i + 3
+    }
+    return out
+}
+
+func _b64val(str c) -> int {
+    int i = 0
+    while i < 64 {
+        if _b64chars[i:i + 1] == c { return i }
+        i++
+    }
+    return -1
+}
+
+func base64Decode(str s) -> str {
+    array b = {}
+    int i = 0
+    while i + 3 < s.len() + 1 {
+        int v0 = _b64val(s[i:i + 1])
+        int v1 = _b64val(s[i + 1:i + 2])
+        str c2 = s[i + 2:i + 3]
+        str c3 = s[i + 3:i + 4]
+        if v0 < 0 || v1 < 0 { break }
+        b.push(v0 * 4 + v1 / 16)
+        int v2 = -1
+        int v3 = -1
+        if c2 != "=" { v2 = _b64val(c2) }
+        if c3 != "=" { v3 = _b64val(c3) }
+        if v2 >= 0 { b.push((v1 % 16) * 16 + v2 / 4) }
+        if v2 >= 0 && v3 >= 0 { b.push((v2 % 4) * 64 + v3) }
+        i = i + 4
+    }
+    return fromBytes(b)
+}
+
+# ---------- hex ----------
+func hexEncode(str s) -> str {
+    array b = toBytes(s)
+    str out = ""
+    int i = 0
+    while i < b.len() {
+        int v = b[i]
+        out = out + _hexchars[v / 16:v / 16 + 1]
+        out = out + _hexchars[v % 16:v % 16 + 1]
+        i++
+    }
+    return out
+}
+
+func _hexVal(str c) -> int {
+    int i = 0
+    while i < 16 {
+        if _hexchars[i:i + 1] == c { return i }
+        i++
+    }
+    return -1
+}
+
+func hexDecode(str s) -> str {
+    array b = {}
+    int i = 0
+    while i + 1 < s.len() {
+        int hi = _hexVal(s[i:i + 1].lower())
+        int lo = _hexVal(s[i + 1:i + 2].lower())
+        if hi < 0 || lo < 0 { break }
+        b.push(hi * 16 + lo)
+        i = i + 2
+    }
+    return fromBytes(b)
+}
+
+# ---------- 哈希 ----------
+# djb2 变体，返回 32 位无符号整数（用 int 承载）
+func hash32(str s) -> int {
+    array b = toBytes(s)
+    int h = 5381
+    int i = 0
+    while i < b.len() {
+        h = (h * 33 + b[i]) % 4294967296
+        i++
+    }
+    return h
+}
+
+func hashHex(str s) -> str {
+    int h = hash32(s)
+    str out = ""
+    int i = 0
+    while i < 8 {
+        int v = (h / 268435456) % 16
+        out = out + _hexchars[v:v + 1]
+        h = h % 268435456 * 16
+        i++
+    }
+    return out
+}
+
+# ---------- URL ----------
+func urlEncode(str s) -> str {
+    array b = toBytes(s)
+    str out = ""
+    int i = 0
+    while i < b.len() {
+        int c = b[i]
+        int plain = 0
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126 { plain = 1 }
+        if plain {
+            out = out + chr(c)
+        } else {
+            out = out + "%" + _hexchars[c / 16:c / 16 + 1].upper() + _hexchars[c % 16:c % 16 + 1].upper()
+        }
+        i++
+    }
+    return out
+}
+
+func urlDecode(str s) -> str {
+    array b = {}
+    int i = 0
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if c == "%" && i + 2 < s.len() {
+            int hi = _hexVal(s[i + 1:i + 2].lower())
+            int lo = _hexVal(s[i + 2:i + 3].lower())
+            if hi >= 0 && lo >= 0 {
+                b.push(hi * 16 + lo)
+                i = i + 3
+                continue
+            }
+        }
+        if c == "+" {
+            b.push(32)
+        } else {
+            int cp = ord(c)
+            if cp < 128 { b.push(cp) } else {
+                array tb = toBytes(c)
+                int k = 0
+                while k < tb.len() { b.push(tb[k]); k++ }
+            }
+        }
+        i++
+    }
+    return fromBytes(b)
+}
+
+# ---------- 简单 RLE 压缩 ----------
+func rleEncode(str s) -> str {
+    if s.len() == 0 { return "" }
+    str out = ""
+    str cur = s[0:1]
+    int n = 1
+    int i = 1
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if c == cur { n++ } else {
+            out = out + str(n) + cur
+            cur = c
+            n = 1
+        }
+        i++
+    }
+    out = out + str(n) + cur
+    return out
+}
+
+func rleDecode(str s) -> str {
+    str out = ""
+    int i = 0
+    while i < s.len() {
+        str d = ""
+        while i < s.len() {
+            str c = s[i:i + 1]
+            if c >= "0" && c <= "9" { d = d + c; i++ } else { break }
+        }
+        if i < s.len() && d.len() > 0 {
+            str ch = s[i:i + 1]
+            int n = int(d)
+            int k = 0
+            while k < n { out = out + ch; k++ }
+            i++
+        }
+    }
+    return out
+}

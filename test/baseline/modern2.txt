@@ -1,0 +1,67 @@
+﻿true
+null
+5
+A
+B
+C
+D
+cleanup
+5
+caught: div by zero
+cleanup
+-1
+1
+2
+1
+i=2
+3
+i=3
+4
+i=4
+5
+21
+[10, 21]
+true
+1
+2
+2
+3
+2
+[3, 1, 2]
+3
+2
+[3, 1, 2, 2]
+[99, 1, 2, 2]
+null
+null
+[  HI THERE  ]
+  hi there  
+[hi there  ]
+[hi there]
+3
+cba
+0
+6
+a#0
+a#2
+id=101
+id=102
+2
+true
+true
+Kid
+true
+11
+21
+1
+2
+3
+0
+10
+20
+0 100 200
+0 1000 2000
+11
+21
+21
+8

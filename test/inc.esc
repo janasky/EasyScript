@@ -1,0 +1,42 @@
+# i++ / i-- 当表达式：先用再加（返回加/减之前的值）
+int i = 5
+print(f"i++ 得到 {i++}")     # 5
+print(f"之后 i={i}")          # 6
+
+int j = 5
+print(f"j-- 得到 {j--}")     # 5
+print(f"之后 j={j}")          # 4
+
+# 参与算术
+int a = 1
+int b = a++ + 10
+print(f"a={a} b={b}")        # a=2 b=11
+
+# 数组元素
+array arr = {10, 20, 30}
+print(f"arr[1]++ 得到 {arr[1]++)}")
+print(arr)
+
+# 条件里
+int n = 0
+while n++ < 3:
+    print(f"n={n}")
+print(f"退出时 n={n}")
+
+# float
+float f = 1.5
+print(f"f-- 得到 {f--}")
+print(f"之后 f={f}")
+
+# 死分支里不改
+int z = 0
+if 0:
+    z++
+    z--
+print(f"z={z}")
+
+# 单独作语句也照样跑
+int m = 0
+m--
+m++
+print(f"m={m}")

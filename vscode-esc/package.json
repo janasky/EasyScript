@@ -1,0 +1,71 @@
+{
+  "name": "esc-language",
+  "displayName": "EasyScript",
+  "description": "EasyScript (esc) 语言支持：语法高亮、括号匹配、代码片段、错误诊断、补全（类成员/getter/模块别名/运算符/运算符方法）、格式化（esc --fmt）、断点调试入口、跳转定义、文档大纲、文件图标",
+  "version": "0.6.3",
+  "publisher": "easyscript",
+  "engines": { "vscode": "^1.70.0" },
+  "categories": ["Programming Languages"],
+  "keywords": ["esc", "easyscript", "script"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:esc"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "esc",
+        "aliases": ["EasyScript", "esc"],
+        "extensions": [".esc"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "esc",
+        "scopeName": "source.esc",
+        "path": "./syntaxes/esc.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "esc",
+        "path": "./snippets/esc.json"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "esc-icons",
+        "label": "EasyScript Icons",
+        "path": "./icons/esc-icon-theme.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "esc.checkFile",
+        "title": "EasyScript: 检查当前文件 (esc --check)"
+      },
+      {
+        "command": "esc.debugFile",
+        "title": "EasyScript: 用当前行当断点调试 (esc --debug)"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "esc.debugFile",
+          "when": "resourceExtname == .esc",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "EasyScript",
+      "properties": {
+        "esc.executable": {
+          "type": "string",
+          "default": "",
+          "description": "esc 解释器路径。留空则先用 <工作区>/esc/esc.exe，再退回 PATH 里的 esc。"
+        }
+      }
+    }
+  }
+}

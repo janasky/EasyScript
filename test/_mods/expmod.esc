@@ -1,0 +1,9 @@
+# 只导出 add / VERSION / Tag，secret 和 hidden 对外不可见
+export func add(int a, int b) -> int { return a + b }
+func secret() -> int { return 42 }
+export int VERSION = 3
+int hidden = 7
+export class Tag {
+    str name = ""
+    init func(str n) { name = n }
+}

@@ -1,0 +1,99 @@
+struct Point {
+    int x
+    int y
+}
+Point p = Point(1, 2)
+print(p)
+print(p.x)
+p.x = 10
+p.x += 5
+p.x++
+print(p.x)
+ptr q = &p.x
+*q = 99
+print(p.x)
+Point copy = p
+copy.x = 1
+print(p.x, copy.x)
+print(copy)
+
+# ===== 字段默认值 =====
+struct Box {
+    int w = 2
+    int h = 5
+    str tag = "box"
+}
+print(Box())
+print(Box(7))
+
+# ===== 方法 + this + init 构造 =====
+struct Rect {
+    int w
+    int h
+    func init(int a, int b) -> void {
+        this.w = a
+        this.h = b
+    }
+    func area() -> int {
+        return this.w * this.h
+    }
+    func grow(int k) -> void {
+        this.w += k
+        this.h += k
+    }
+    func scaled(int k) -> Rect {
+        return Rect(this.w * k, this.h * k)
+    }
+}
+Rect r = Rect(3, 4)
+print(r, r.area())
+r.grow(1)
+print(r, r.area())
+print(r.scaled(2))
+
+# ===== 相等：按类型名和字段比 =====
+print(r == Rect(4, 5))
+print(r != Rect(4, 5))
+print(r == Rect(0, 0))
+
+# ===== 当参数传、当返回值 =====
+func sumPt(Point a, Point b) -> Point {
+    return Point(a.x + b.x, a.y + b.y)
+}
+print(sumPt(Point(1, 2), Point(3, 4)))
+
+# ===== 嵌套结构体 =====
+struct Line {
+    Point a
+    Point b
+    func len2() -> int {
+        int dx = this.b.x - this.a.x
+        int dy = this.b.y - this.a.y
+        return dx * dx + dy * dy
+    }
+}
+Line l = Line(Point(0, 0), Point(3, 4))
+print(l)
+print(l.len2())
+print(l.b.x)
+
+# ===== 字段是数组 / 字典 =====
+struct Bag {
+    array items
+    dict meta
+}
+Bag bg = Bag({1, 2, 3}, {"k": "v"})
+print(bg)
+bg.items.push(4)
+print(bg.items)
+bg.meta["n"] = 2
+print(bg.meta)
+
+# 值传递：函数里改的是副本
+func bumpX(Point t) -> void {
+    t.x = 999
+}
+bumpX(p)
+print(p.x)
+
+# 改 const 是错误，见 struct_error.esc

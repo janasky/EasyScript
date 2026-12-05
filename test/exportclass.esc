@@ -1,0 +1,6 @@
+# export 管 class / struct：导出的能 new，没导出的主脚本看不见，但模块自己的函数照样能用
+import _mods/expcls.esc
+print(Pub().hi())            # pub
+print(Pub().v)               # 1
+print(hiddenVal())           # 2（模块函数里私有类照常用）
+print(makeHidden().v)        # 2（能返回私有类对象）

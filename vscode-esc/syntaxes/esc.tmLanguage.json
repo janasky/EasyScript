@@ -1,0 +1,159 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "EasyScript",
+  "scopeName": "source.esc",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#builtins" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.esc",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.esc",
+          "begin": "([fFrR])?\"",
+          "end": "\"",
+          "beginCaptures": { "1": { "name": "storage.type.string-prefix.esc" } },
+          "patterns": [
+            { "name": "constant.character.escape.esc", "match": "\\\\." }
+          ]
+        }
+      ]
+    },
+    "chars": {
+      "patterns": [
+        {
+          "name": "string.quoted.single.esc",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            { "name": "constant.character.escape.esc", "match": "\\\\." }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.esc",
+          "match": "\\b0[xX][0-9a-fA-F]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.esc",
+          "match": "\\b\\d+\\.\\d+([eE][+-]?\\d+)?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.esc",
+          "match": "\\b\\d+\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "meta.alias.esc",
+          "begin": "\\b(using)\\b",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.esc"
+            }
+          },
+          "end": "(?=\\n)",
+          "patterns": [
+            {
+              "name": "keyword.control.esc",
+              "match": "\\breplace\\b"
+            },
+            {
+              "name": "entity.name.type.alias.esc",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+            }
+          ]
+        },
+        {
+          "name": "keyword.control.esc",
+          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|try|catch|finally|throw|is|defer|abstract|interface|get|set|static)\\b"
+        },
+        {
+          "name": "storage.type.function.esc",
+          "match": "\\b(func)\\b"
+        },
+        {
+          "name": "keyword.other.esc",
+          "match": "\\b(import|as|global|const|struct|class|enum|new|delete|sizeof|super|private|protected|public|namespace)\\b"
+        },
+        {
+          "name": "variable.language.this.esc",
+          "match": "\\bthis\\b"
+        },
+        {
+          "name": "keyword.other.type.esc",
+          "match": "\\b(int|float|str|chr|array|dict|ptr|void|var|let|bool|type|typeof)\\b(?!\\s*\\()"
+        },
+        {
+          "name": "constant.language.esc",
+          "match": "\\b(true|false|null)\\b"
+        },
+        {
+          "name": "keyword.operator.arrow.esc",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.fat-arrow.esc",
+          "match": "=>"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.esc",
+          "match": "\\b(int|float|str|chr|array|dict|ptr|void|var|let|bool)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.esc",
+          "match": "\\b(print|input|len|typeOf|str|int|float|chr|ord|format|range|enumerate|zip|sorted|sleep|exit|assert|panic|abs|sqrt|pow|floor|ceil|round|min|max|rand|randInt|lastError|stackTrace|reMatch|reFullMatch|reFind|reFindAll|reReplace|reReplaceFirst|reSplit|reGroups|time|clock|open|readFile|writeFile|appendFile|getenv|readDir|exists|fileSize|removeFile|renameFile|mkdir|isDir|isFile|now|nowMs|timeParts|makeTime|cwd)\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.esc",
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.esc",
+          "match": "\\.\\.=?|\\?\\.|\\+\\+|--|\\+=|-=|\\*=|/=|%=|==|!=|=~|!~|>=|<=|&&|\\|\\||\\*\\*|\\.\\.\\.|[+\\-*/%<>=!&|~^?]"
+        },
+        {
+          "name": "punctuation.esc",
+          "match": "[\\{\\}\\[\\]\\(\\),;:]"
+        }
+      ]
+    }
+  }
+}

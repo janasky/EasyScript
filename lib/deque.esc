@@ -1,0 +1,67 @@
+# EasyScript 双端队列（两头都能进能出）
+# import "../lib/deque.esc" as deque
+# let d = deque.newDeque()
+# d.pushBack(1)
+# d.pushFront(0)
+
+class Deque {
+    array items = {}
+
+    func pushBack(v) -> void {
+        this.items.push(v)
+    }
+
+    func pushFront(v) -> void {
+        this.items.insert(0, v)
+    }
+
+    func popBack() {
+        if this.items.len() == 0 { return null }
+        return this.items.pop()
+    }
+
+    func popFront() {
+        if this.items.len() == 0 { return null }
+        return this.items.remove(0)
+    }
+
+    func front() {
+        if this.items.len() == 0 { return null }
+        return this.items[0]
+    }
+
+    func back() {
+        if this.items.len() == 0 { return null }
+        return this.items[this.items.len() - 1]
+    }
+
+    func get(int i) {
+        if i < 0 || i >= this.items.len() { return null }
+        return this.items[i]
+    }
+
+    func len() -> int {
+        return this.items.len()
+    }
+
+    func isEmpty() -> int {
+        if this.items.len() == 0 { return 1 }
+        return 0
+    }
+
+    func clear() -> void {
+        this.items = {}
+    }
+
+    func toArray() -> array {
+        return this.items
+    }
+
+    func toString() -> str {
+        return f"Deque{this.items}"
+    }
+}
+
+func newDeque() -> Deque {
+    return Deque()
+}

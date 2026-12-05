@@ -1,0 +1,6 @@
+func pair3<T>(T a, T b) -> array {
+    T x = a
+    T y = b
+    return {x, y}
+}
+print(pair3(1, "b"))

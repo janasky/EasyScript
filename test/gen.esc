@@ -1,0 +1,39 @@
+func count(int n) {
+    int i = 0
+    while i < n {
+        yield i
+        i++
+    }
+}
+
+var g = count(3)
+print(g.next())
+print(g.next())
+print(g.next())
+print(g.done())
+print(g.next())
+print(g.done())
+print(count(3))
+for v in count(3) {
+    print(v)
+}
+
+func fib(int n) {
+    int a = 0
+    int b = 1
+    int i = 0
+    while i < n {
+        yield a
+        int t = a + b
+        a = b
+        b = t
+        i++
+    }
+}
+var s = ""
+for v in fib(6) { s = s + str(v) + " " }
+print(s)
+print(type(fib(2)))
+var total = 0
+for v in count(4) { total += v }
+print(total)

@@ -1,0 +1,168 @@
+# EasyScript 数学库
+# import "../lib/math.esc" as m
+
+const float PI = 3.14159265358979
+const float E  = 2.71828182845905
+
+func abs(x) {
+    if x < 0 { return -x }
+    return x
+}
+
+func min(a, b) {
+    if a < b { return a }
+    return b
+}
+
+func max(a, b) {
+    if a > b { return a }
+    return b
+}
+
+func clamp(x, lo, hi) {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+func sign(x) {
+    if x > 0 { return 1 }
+    if x < 0 { return -1 }
+    return 0
+}
+
+func floor(float x) -> int {
+    int n = int(x)
+    if x < 0.0 && x != n { return n - 1 }
+    return n
+}
+
+func ceil(float x) -> int {
+    int n = int(x)
+    if x > 0.0 && x != n { return n + 1 }
+    return n
+}
+
+func round(float x) -> int {
+    return floor(x + 0.5)
+}
+
+func sqrt(float x) -> float {
+    if x <= 0.0 { return 0.0 }
+    float g = x
+    int i = 0
+    while i < 80 {
+        g = (g + x / g) / 2.0
+        if abs(g * g - x) < 1e-9 { break }
+        i++
+    }
+    return g
+}
+
+func pow(float b, float e) -> float {
+    float r = 1.0
+    int n = abs(e)
+    int i = 0
+    while i < n {
+        r = r * b
+        i++
+    }
+    if e < 0 { return 1.0 / r }
+    return r
+}
+
+func gcd(int a, int b) -> int {
+    a = abs(a)
+    b = abs(b)
+    while b != 0 {
+        int t = a % b
+        a = b
+        b = t
+    }
+    return a
+}
+
+func lcm(int a, int b) -> int {
+    if a == 0 || b == 0 { return 0 }
+    return abs(a / gcd(a, b) * b)
+}
+
+func fact(int n) -> int {
+    if n < 0 { return 0 }
+    int r = 1
+    int i = 2
+    while i <= n {
+        r = r * i
+        i++
+    }
+    return r
+}
+
+func isPrime(int n) -> int {
+    if n < 2 { return 0 }
+    if n < 4 { return 1 }
+    if n % 2 == 0 { return 0 }
+    int i = 3
+    while i * i <= n {
+        if n % i == 0 { return 0 }
+        i = i + 2
+    }
+    return 1
+}
+
+func hypot(float a, float b) -> float {
+    return sqrt(a * a + b * b)
+}
+
+func dist(float x1, float y1, float x2, float y2) -> float {
+    return hypot(x2 - x1, y2 - y1)
+}
+
+func deg2rad(float d) -> float {
+    return d * 3.14159265358979 / 180.0
+}
+
+func rad2deg(float r) -> float {
+    return r * 180.0 / 3.14159265358979
+}
+
+# ln：先把 x 折进 [1,2)，再用 2*(t + t^3/3 + t^5/5 + ...)
+func ln(float x) -> float {
+    if x <= 0.0 { return 0.0 }
+    int k = 0
+    while x >= 2.0 {
+        x = x / 2.0
+        k++
+    }
+    while x < 1.0 {
+        x = x * 2.0
+        k--
+    }
+    float t = (x - 1.0) / (x + 1.0)
+    float t2 = t * t
+    float term = t
+    float sum = 0.0
+    int i = 1
+    while i <= 61 {
+        sum = sum + term / i
+        term = term * t2
+        i = i + 2
+    }
+    return 2.0 * sum + k * 0.693147180559945
+}
+
+func log10(float x) -> float {
+    return ln(x) / 2.302585092994046
+}
+
+func exp(float x) -> float {
+    float sum = 1.0
+    float term = 1.0
+    int i = 1
+    while i <= 40 {
+        term = term * x / i
+        sum = sum + term
+        i++
+    }
+    return sum
+}

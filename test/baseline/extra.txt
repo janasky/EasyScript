@@ -1,0 +1,11 @@
+﻿extra loaded
+3.1416
+10
+[]
+0
+caught: line 7:20: undefined var nosuchvar
+继续
+true
+hello file
+true
+hello file + more

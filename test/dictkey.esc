@@ -1,0 +1,9 @@
+dict d = {1: "a", 2: "b"}
+print("lit:", d, d[1], d[2], d["1"])
+dict e = {}
+e[1] = "x"
+e["1"] = "y"
+print("same key:", e, e[1])
+print("arr still arr:", {1, 2}, {1, 2, 3}.len())
+dict f = {1.5: "f"}
+print("float key:", f, f[1.5])

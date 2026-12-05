@@ -1,0 +1,105 @@
+import "../lib/rand.esc" as rnd
+
+# 同种子 -> 同一串数
+int s1 = 0
+int s2 = 0
+rnd.seed(&s1, 42)
+rnd.seed(&s2, 42)
+int same = 1
+int k = 0
+while k < 8 {
+    if rnd.nextRaw(&s1) != rnd.nextRaw(&s2) { same = 0 }
+    k = k + 1
+}
+print("same seed repeatable:", same)
+
+# 不同种子 -> 不同串
+int d = 0
+rnd.seed(&d, 7)
+int x = rnd.nextRaw(&d)
+rnd.seed(&d, 8)
+int y = rnd.nextRaw(&d)
+print("diff seed differs:", x != y)
+
+# nextInt 落在闭区间里
+int r = 0
+rnd.seed(&r, 123)
+int inRange = 1
+k = 0
+while k < 500 {
+    int v = rnd.nextInt(&r, 3, 7)
+    if v < 3 { inRange = 0 }
+    if v > 7 { inRange = 0 }
+    k = k + 1
+}
+print("nextInt in range:", inRange)
+
+# nextFloat 落在 [0, 1)
+int fl = 0
+rnd.seed(&fl, 9)
+int fok = 1
+k = 0
+while k < 500 {
+    float fv = rnd.nextFloat(&fl)
+    if fv < 0.0 { fok = 0 }
+    if fv >= 1.0 { fok = 0 }
+    k = k + 1
+}
+print("nextFloat in [0,1):", fok)
+
+# shuffle 原地打乱，元素一个不少
+int sh = 0
+rnd.seed(&sh, 5)
+int arr = {1, 2, 3, 4, 5}
+arr = rnd.shuffle(&sh, arr)
+int sum = 0
+int i = 0
+while i < len(arr) {
+    sum = sum + arr[i]
+    i = i + 1
+}
+print("shuffle keeps all:", len(arr), sum)
+
+# sample 取不重复的 n 个，原数组不动
+int sm = 0
+rnd.seed(&sm, 3)
+int src = {10, 20, 30, 40}
+array two = rnd.sample(&sm, src, 2)
+print("sample:", len(two), two[0] != two[1], len(src))
+
+# weighted：只有一个非零权重 -> 必中那个；全 0 -> -1
+int w = 0
+rnd.seed(&w, 1)
+print("weighted one-hot:", rnd.weighted(&w, {0, 0, 1}))
+print("weighted all zero:", rnd.weighted(&w, {0, 0, 0}))
+
+# pick 从数组里挑一个
+int pk = 0
+rnd.seed(&pk, 11)
+array pool = {"a", "b", "c"}
+int hit = 0
+k = 0
+while k < 200 {
+    var one = rnd.pick(&pk, pool)
+    if one == "a" { hit = hit + 1 }
+    if one == "b" { hit = hit + 1 }
+    if one == "c" { hit = hit + 1 }
+    k = k + 1
+}
+print("pick always in pool:", hit)
+
+# roll 2d1 只能出 2
+int rl = 0
+rnd.seed(&rl, 2)
+print("roll 2d1:", rnd.roll(&rl, 2, 1))
+
+# gauss 不该跑到离谱的地方
+int g = 0
+rnd.seed(&g, 4)
+float gs = rnd.nextGauss(&g, 0.0, 1.0)
+print("gauss sane:", gs > -6.0, gs < 6.0)
+
+# 懒人版：自动播种后范围仍然对
+rnd.autoSeed()
+int lz = rnd.randInt(1, 6)
+print("lazy in range:", lz >= 1, lz <= 6)

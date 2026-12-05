@@ -1,0 +1,377 @@
+{
+  "if": {
+    "prefix": "if",
+    "body": [
+      "if ${1:cond} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "if 语句"
+  },
+  "ifelse": {
+    "prefix": "ife",
+    "body": [
+      "if ${1:cond} {",
+      "\t$2",
+      "} else {",
+      "\t$0",
+      "}"
+    ],
+    "description": "if / else"
+  },
+  "elif": {
+    "prefix": "elif",
+    "body": [
+      "elif ${1:cond} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "elif 分支"
+  },
+  "elseif": {
+    "prefix": "elseif",
+    "body": [
+      "else if ${1:cond} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "else if 分支"
+  },
+  "while": {
+    "prefix": "while",
+    "body": [
+      "while ${1:cond} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "while 循环"
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "for ${1:i} = ${2:0} ; ${1:i} < ${3:n} ; ${1:i}++ {",
+      "\t$0",
+      "}"
+    ],
+    "description": "计数循环"
+  },
+  "foreach": {
+    "prefix": "foreach",
+    "body": [
+      "foreach ${1:v} in ${2:arr} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "遍历循环"
+  },
+  "func": {
+    "prefix": "func",
+    "body": [
+      "func ${1:name}(${2}) -> ${3:int} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "函数定义"
+  },
+  "struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "\t${2:int} ${3:field}${4: = 0}",
+      "\t",
+      "\tfunc init(${5:int} v) -> void {",
+      "\t\tthis.${3:field} = ${6:v}",
+      "\t}",
+      "}",
+      "",
+      "${7:Name} ${8:n} = ${1:Name}(${9})"
+    ],
+    "description": "结构体定义（带 init）"
+  },
+  "class": {
+    "prefix": "class",
+    "body": [
+      "class ${1:Name} {",
+      "\t${2:int} ${3:field} = 0",
+      "\t",
+      "\tfunc init(${4:int} v) -> void {",
+      "\t\tthis.${3:field} = ${5:v}",
+      "\t}",
+      "\t",
+      "\tfunc ${6:show}() -> str {",
+      "\t\treturn f\"${1:Name}(${3:field}={this.${3:field}})\"",
+      "\t}",
+      "}",
+      "",
+      "${1:Name} ${7:o} = ${1:Name}(${8:1})"
+    ],
+    "description": "类定义（带 init 和方法）"
+  },
+  "classx": {
+    "prefix": "classx",
+    "body": [
+      "class ${1:Sub} : ${2:Base} {",
+      "\tfunc init(${3}) -> void {",
+      "\t\tsuper.init(${4})",
+      "\t}",
+      "\t",
+      "\tfunc ${5:speak}() -> str {",
+      "\t\treturn super.${5:speak}() + \"${6}\"",
+      "\t}",
+      "}"
+    ],
+    "description": "子类定义（继承 + super）"
+  },
+  "enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Color} { ${2:RED}, ${3:GREEN}, ${4:BLUE} }"
+    ],
+    "description": "枚举定义"
+  },
+  "throw": {
+    "prefix": "throw",
+    "body": [
+      "throw \"${1:message}\""
+    ],
+    "description": "抛出错误"
+  },
+  "try": {
+    "prefix": "try",
+    "body": [
+      "try {",
+      "\t${1}",
+      "} catch ${2:e} {",
+      "\tprint(${2:e})",
+      "}"
+    ],
+    "description": "try / catch"
+  },
+  "tryf": {
+    "prefix": "tryf",
+    "body": [
+      "try {",
+      "\t${1}",
+      "} finally {",
+      "\t${2}",
+      "}"
+    ],
+    "description": "try / finally"
+  },
+  "trycf": {
+    "prefix": "trycf",
+    "body": [
+      "try {",
+      "\t${1}",
+      "} catch ${2:e} {",
+      "\tprint(${2:e})",
+      "} finally {",
+      "\t${3}",
+      "}"
+    ],
+    "description": "try / catch / finally"
+  },
+  "varargs": {
+    "prefix": "varargs",
+    "body": [
+      "func ${1:sumAll}(int ...${2:xs}) -> ${3:int} {",
+      "\tvar ${4:t} = ${5:0}",
+      "\tforeach v in ${2:xs} { ${4:t} = ${4:t} + v }",
+      "\treturn ${4:t}",
+      "}"
+    ],
+    "description": "可变参数函数"
+  },
+  "staticfunc": {
+    "prefix": "staticfunc",
+    "body": [
+      "static func ${1:make}(${2}) -> ${3:Name} {",
+      "\t${4:Name} ${5:o} = ${4:Name}()",
+      "\treturn ${5:o}",
+      "}"
+    ],
+    "description": "静态方法"
+  },
+  "lambda": {
+    "prefix": "lambda",
+    "body": [
+      "func(${1:x}) { return ${2:x} }"
+    ],
+    "description": "匿名函数（lambda）"
+  },
+  "alias": {
+    "prefix": "using",
+    "body": [
+      "using ${1:别名} replace ${2:目标}"
+    ],
+    "description": "名字别名：两个名字指向同一份"
+  },
+  "closure": {
+    "prefix": "closure",
+    "body": [
+      "func ${1:counter}() {",
+      "\tvar ${2:c} = 0",
+      "\treturn func() {",
+      "\t\t${2:c} = ${2:c} + 1",
+      "\t\treturn ${2:c}",
+      "\t}",
+      "}"
+    ],
+    "description": "闭包（捕获并累积）"
+  },
+  "safenav": {
+    "prefix": "?.",
+    "body": [
+      "${1:o}?.${2:field}"
+    ],
+    "description": "安全导航（null 不报错）"
+  },
+  "range": {
+    "prefix": "rangefor",
+    "body": [
+      "for ${1:i} in ${2:0}..${3:n} {",
+      "\t${4}",
+      "}"
+    ],
+    "description": "区间 for 循环"
+  },
+  "destruct": {
+    "prefix": "letx",
+    "body": [
+      "let [${1:a}, ${2:b}] = ${3:expr}"
+    ],
+    "description": "数组解构赋值"
+  },
+  "import": {
+    "prefix": "import",
+    "body": [
+      "import \"${1:../lib/math.esc}\" as ${2:math}"
+    ],
+    "description": "导入模块"
+  },
+  "arrow": {
+    "prefix": "arrow",
+    "description": "箭头函数（表达式体）",
+    "body": [
+      "(${1:x}) => ${2:x * 2}"
+    ]
+  },
+  "arrowb": {
+    "prefix": "arrowb",
+    "description": "箭头函数（语句体）",
+    "body": [
+      "(${1:x}) => {",
+      "    ${2:print(x)}",
+      "}"
+    ]
+  },
+  "defer": {
+    "prefix": "defer",
+    "description": "defer 块（函数返回时按后进先出执行）",
+    "body": [
+      "defer {",
+      "    ${1:print(\"cleanup\")}",
+      "}"
+    ]
+  },
+  "getter": {
+    "prefix": "getter",
+    "description": "getter：读 o.name 时自动调用",
+    "body": [
+      "func get ${1:name}() -> ${2:int} {",
+      "    return this.${3:_name}",
+      "}"
+    ]
+  },
+  "setter": {
+    "prefix": "setter",
+    "description": "setter：写 o.name = v 时自动调用",
+    "body": [
+      "func set ${1:name}(${2:int} v) {",
+      "    this.${3:_name} = v",
+      "}"
+    ]
+  },
+  "staticvar": {
+    "prefix": "staticvar",
+    "description": "函数级静态局部变量（跨调用保持）",
+    "body": [
+      "static ${1:int} ${2:n} = ${3:0}"
+    ]
+  },
+  "namedarg": {
+    "prefix": "namedarg",
+    "description": "命名实参调用（顺序随意）",
+    "body": [
+      "${1:fn}(${2:b} = ${3:1}, ${4:a} = ${5:2})"
+    ]
+  },
+  "abstract": {
+    "prefix": "abstract",
+    "description": "抽象类：方法只写签名",
+    "body": [
+      "abstract class ${1:Base} : ${2:Shape} {",
+      "    func ${3:area}() -> ${4:int}",
+      "}"
+    ]
+  },
+  "interface": {
+    "prefix": "interface",
+    "description": "接口声明",
+    "body": [
+      "interface ${1:Shape} {",
+      "    func ${2:area}() -> ${3:int}",
+      "}"
+    ]
+  },
+  "opover": {
+    "prefix": "opover",
+    "description": "运算符重载",
+    "body": [
+      "func ${1:+}(${2:Vec} o) -> ${3:Vec} {",
+      "    ${4:return this}",
+      "}"
+    ]
+  },
+  "multassign": {
+    "prefix": "multassign",
+    "description": "多重赋值",
+    "body": [
+      "${1:a}, ${2:b} = ${3:1}, ${4:2}"
+    ]
+  },
+  "multiret": {
+    "prefix": "multiret",
+    "description": "多值返回（打包成数组）",
+    "body": [
+      "return ${1:1}, ${2:2}"
+    ]
+  },
+  "regex": {
+    "prefix": "regex",
+    "description": "导入正则库并测试匹配",
+    "body": [
+      "import \"regex.esc\" as re",
+      "",
+      "print(re.test(${1:text}, \"${2:\\\\d+}\"))"
+    ]
+  },
+  "namespace": {
+    "prefix": "namespace",
+    "body": [
+      "namespace ${1:math} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "命名空间"
+  },
+  "generic": {
+    "prefix": "funcg",
+    "body": [
+      "func ${1:maxOf}<${2:T}>(${3:T a}, ${4:T b}) -> ${2:T} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "泛型函数"
+  }
+}

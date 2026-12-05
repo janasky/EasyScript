@@ -1,0 +1,26 @@
+# pass：占位，什么都不做
+pass
+
+if 0:
+    pass
+else:
+    print("else 命中")
+
+if 1:
+    pass
+elif 1:
+    print("elif 不会命中")
+else:
+    pass
+
+# 单行形式
+if 1: pass
+
+# 花括号形式
+if 0 {
+    pass
+} else {
+    print("花括号 else 命中")
+}
+
+print("结束")

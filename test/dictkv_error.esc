@@ -1,0 +1,7 @@
+# dict<K, V>：键类型也要一致
+func kv<K, V>(dict<K, V> m) -> int {
+    return m.count()
+}
+print(kv({"a": 1, "b": 2}))
+print(kv({1: "x", 2: "y"}))
+print(kv({"a": 1, 2: 3}))

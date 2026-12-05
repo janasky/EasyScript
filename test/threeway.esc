@@ -1,0 +1,15 @@
+# 三路比较器：返回 <0 / 0 / >0 就按三路用；返回 bool 的谓词照旧
+func asc(int x, int y) -> int { return x - y }
+func desc(int x, int y) -> int { return y - x }
+array a = {3, 1, 2}
+print(a.sorted(asc))
+print(a.sorted(desc))
+print(a.sorted((x, y) => x < y))
+print(a.sorted((x, y) => x > y))
+print(sorted(a, asc))
+array b = {5, 3, 9, 1}
+b.sort(asc)
+print(b)
+array words = {"pear", "apple", "fig"}
+print(words.sorted(func(x, y) { return x.len() - y.len() }))
+print(words.sorted((x, y) => x.len() < y.len()))

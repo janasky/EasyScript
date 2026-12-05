@@ -1,0 +1,106 @@
+# EasyScript 标准库
+
+全部是纯 `.esc` 脚本。
+
+```esc
+import "../lib/xxx.esc" as 别名     # 相对当前脚本
+import "xxx.esc" as 别名            # 只给文件名：会自动搜 脚本目录/lib、exe目录/lib、../lib、$ESC_LIB
+```
+
+| 文件 | 说明 | 主要函数 |
+|---|---|---|
+| math.esc | 数学 | abs/min/max/clamp/sign/floor/ceil/round/sqrt/pow/gcd/lcm/fact/isPrime/hypot/dist/deg2rad/rad2deg/ln/log10/exp，常量 PI/E |
+| array.esc | 数组 | range/range2/rangeStep/fill/avg/zip/uniq/first/last/take/drop/flatten/chunk/countIn/sumOf/minOf/maxOf |
+| str.esc | 字符串 | repeat/join/upper/lower/trim/padLeft/padRight/splitLines/joinLines/capitalize/reverseStr/occurrences/isDigits/startsWith/endsWith/contains/toInt/toFloat/replaceAll/lineCount |
+| io.esc | 文件 | readLines/writeLines/appendLine/countLines/exists/readAll/writeAll/appendAll |
+| fmt.esc | 格式化 | fixed/comma/percent/humanSize/alignRight/alignLeft |
+| rand.esc | 随机数（xorshift32） | seed/nextRaw/nextInt/nextIdx/nextBool/nextFloat/nextFloatRange/chance/nextGauss/pick/shuffle/sample/weighted/roll（状态用 ptr 传入）；另有免指针的 autoSeed/randInt/randBool/randFloat/randChance/randPick/randShuffle/randSample/randGauss |
+| num.esc | 数论/进制 | isEven/isOdd/sumDigits/digits/toBase/fromBase/fib/fibList/primesUpTo/factors/isPerfect |
+| algo.esc | 排序/查找 | bubbleSort/insertionSort/selectionSort/quickSort/mergeSort/binarySearch/lowerBound/indexOf |
+| set.esc | 集合（数组实现） | toSet/setHas/setAdd/setRemove/setUnion/setIntersect/setDiff/isSubset/setEqual |
+| dict.esc | 字典工具 | keySorted/getOr/pick/omit/invert/toPairs/fromPairs/mergeAll/countValues/hasAll |
+| path.esc | 路径字符串 | basename/dirname/ext/stripExt/isAbs/joinPath/withExt |
+| json.esc | JSON | encode/decode（支持对象、数组、字符串、数字、true/false/null 与转义） |
+| csv.esc | CSV | parseLine/toLine/readCsv/writeCsv/toDicts |
+| mat.esc | 矩阵 | shape/zeros/identity/transpose/matMul/matVec/trace/sumAll/scale/add/mul |
+| time.esc | 时间日期 | pad2/dateOf/timeOf/stamp/weekdayName/today/nowStamp/duration/durationMs/yearOf/monthOf/dayOf/parseStamp |
+| sys.esc | 环境与目录 | envOr/homeDir/tempDir/cwdPath/pathExists/listDir/listByExt/ensureDir/info/groupByExt |
+| text.esc | 文本处理 | tpl/wordCount/countChar/wrap/truncate/slug/escapeHtml/unescapeHtml/center/table |
+| stats.esc | 统计 | mean/sumOf/variance/stddev/median/mode/percentile/rangeOf/cov/corr/summarize |
+| data.esc | 数据结构（函数式） | 栈(push/dropTop/top)、队列(enqueue/dropFront/front)、最小堆(heapPush/heapTop/heapDrop/heapSort)、并查集(ufNew/ufFind/ufUnion/countComponents) |
+| stack.esc | 栈（class 版，可原地改） | newStack() → push/pop/peek/len/isEmpty/clear/toArray/toString |
+| queue.esc | 队列（class 版） | newQueue() → push/pop/front/back/len/isEmpty/clear/toArray/toString |
+| deque.esc | 双端队列 | newDeque() → pushFront/pushBack/popFront/popBack/front/back/get/len/isEmpty/clear/toArray/toString |
+| heap.esc | 二叉堆 | newMinHeap()/newMaxHeap()/heapify(数组, 是否小顶) → push/pop/peek/len/isEmpty/clear/toArray/toString |
+| bitset.esc | 位集合 | newBitSet(n) → set/clearBit/flip/get/reset/count/len/isEmpty/toArray/toString |
+| list.esc | 动态列表 | newList()/listOf(数组) → push/pushAll/get/set/insertAt/removeAt/indexOf/has/first/last/len/isEmpty/clear/reverse/sort/join/slice/map/filter/toArray/toString |
+| codec.esc | 编解码 | toBytes/fromBytes/base64Encode/base64Decode/hexEncode/hexDecode/hash32/hashHex/urlEncode/urlDecode/rleEncode/rleDecode |
+| log.esc | 日志 | setLevel/setTag/debug/info/warn/error/infoKV/count/lines/clearLog |
+| test.esc | 单元测试 | eq/ne/ok/notOK/near/contains/throws/total/failed/summary/reset |
+| regex.esc | 正则 | test/fullMatch/find/findAll/replace/replaceFirst/split/groups/describe，常量 EMAIL/URL/IPV4/PHONE/DATE（底层是内置 reXxx，按字符匹配，中文算一个字符） |
+
+## 用法示例
+
+```esc
+import "../lib/math.esc" as m
+import "../lib/fmt.esc" as f
+import "../lib/json.esc" as json
+import "../lib/rand.esc" as rnd
+import "stats.esc" as stats
+
+print(m.sqrt(16.0), f.fixed(3.14159, 2))
+print(stats.mean({1, 2, 3}), stats.stddev({1, 2, 3}))
+
+int st = 1
+rnd.seed(&st, 42)
+print(rnd.nextInt(&st, 1, 100))
+
+dict d = json.decode("{\"a\": [1, 2], \"b\": \"x\"}")
+print(d, json.encode(d))
+```
+
+## 两套容器的区别
+
+`data.esc` 是**函数式**的：容器用数组表示，每个操作都返回新数组，要接回来写
+`s = data.push(s, x)`；适合纯函数流程、传参不改调用方。
+
+`stack.esc` / `queue.esc` / `deque.esc` / `heap.esc` / `bitset.esc` / `list.esc`
+是**对象式**的：`newXxx()` 造对象，方法原地改自己的字段，直接 `s.push(x)` 即可。
+
+```esc
+import "stack.esc" as stack
+import "heap.esc" as heap
+import "bitset.esc" as bs
+
+let s = stack.newStack()
+s.push(1)
+s.push(2)
+print(s.pop(), s.len(), s.isEmpty())
+
+let h = heap.newMinHeap()          # 小顶堆；newMaxHeap() 是大顶堆
+h.push(5)
+h.push(1)
+print(h.peek(), h.pop())           # 1 1
+
+let b = bs.newBitSet(64)
+b.set(3)
+b.set(9)
+print(b.count(), b.get(3), b.toArray())
+```
+
+空容器上 `pop()/peek()/front()/back()` 返回 `null`，不报错；越界的
+`get/set/insertAt/removeAt` 静默忽略或返回 `null`。
+
+## 写库时要注意的几条
+
+1. **数组/字典是值语义**：函数里改参数只是改副本。要么返回新容器（`s = data.push(s, x)`），
+   要么用 `ptr` 取地址。`data`、`set`、`dict` 这几个库都是「操作返回新值」风格。
+2. **模块级变量和常量现在对模块内的函数可见了**，函数里能直接读 `BASE`、写计数器
+   （`T_TOTAL = T_TOTAL + 1` 会落到模块变量上）。
+3. **前向引用已支持**：函数体里调用本文件后面定义的函数没问题，互相递归也可以。
+4. **跨模块同名函数互不干扰**：模块里的函数按「模块路径#名字」注册，
+   `sys.info` 和 `log.info` 可以共存。
+5. `bool` 不是合法类型名，要写 `int`；`Variant` 也不能当类型名，用 `var`。
+6. 声明语句会强制建局部变量（`float m = ...` 不会覆盖模块级的 `m`）。
+
+参考用例：`test/lib.esc`、`test/lib2.esc`、`test/libmodules.esc`（time/sys/text/stats/data/codec/log/test 一次验收）、`test/containers.esc`（六个容器）。

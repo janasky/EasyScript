@@ -1,0 +1,10 @@
+one few many
+small
+other
+small
+null
+neg zero pos
+[1, 2, 3]
+[0, 1, 4, 9]
+[a, b] [s]
+[5, 6]

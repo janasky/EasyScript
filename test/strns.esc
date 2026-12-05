@@ -1,0 +1,5 @@
+# 模块名和类型关键字撞了（str.esc）：裸 import 后 str.upper(...) 照样能用
+import lib/str.esc
+print(str.upper("abc"))         # ABC
+print(str.repeat("ab", 3))      # ababab
+print(upper("abc"))             # 裸注入也还在

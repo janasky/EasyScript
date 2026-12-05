@@ -1,0 +1,25 @@
+# namespace 里的 class / struct / enum 只活在自己的命名空间里
+namespace geo {
+    class Vec {
+        int x = 1
+        func norm() { return this.x * 2 }
+    }
+    struct P { int a; int b }
+    enum Color { RED, GREEN }
+    func makeIt() { return Vec(5) }
+    func col() { return Color.GREEN }
+}
+
+print(geo.makeIt().x)
+print(geo.col())
+print(geo.Color.RED, geo.Color.GREEN)
+
+var v = geo.Vec(9)
+print(v.x, v.norm())
+print(geo.P(1, 2))
+
+# 全局和命名空间里可以有同名类，各走各的
+class Vec {
+    int x = 100
+}
+print(Vec().x, geo.Vec(7).x)

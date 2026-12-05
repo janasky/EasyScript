@@ -1,0 +1,66 @@
+# using 别名 replace 目标：两个名字指向同一份，读谁写谁都落在目标上
+
+int total = 10
+using sum replace total
+print(total, sum)              # 10 10
+sum = sum + 5
+print(total, sum)              # 15 15
+total = 100
+print(total, sum)              # 100 100
+
+# 别名链：a -> b -> c
+var c = 1
+using b replace c
+using a replace b
+a = 9
+print(a, b, c)                 # 9 9 9
+
+# 数组/字典通过别名改，原件跟着变
+var arr = {1, 2}
+using lst replace arr
+lst.push(3)
+print(arr)                     # [1, 2, 3]
+
+var d = {"k": 1}
+using cfg replace d
+cfg["k"] = 7
+print(d.k)                     # 7
+
+# 函数名也能起别名，当回调传进去一样用
+func double(int x) -> int { return x * 2 }
+using twice replace double
+print(double(3), twice(4))     # 6 8
+print({1, 2, 3}.map(twice))    # [2, 4, 6]
+
+# 内置函数 / 类型转换也能起别名
+using up replace upper
+print(up("abc"))               # ABC
+using s2 replace str
+print(s2(42))                  # 42
+
+# 引用参数经别名照样写回
+func bump(int &v) { v = v + 100 }
+var q = 1
+using qq replace q
+bump(qq)
+print(q)                       # 101
+
+# 函数体里写的 using 在调用时生效
+func peek() {
+    using p replace q
+    return p
+}
+print(peek())                  # 101
+
+# 真名优先：同名局部变量盖住别名
+func shadow() {
+    var a = 777
+    return a
+}
+print(shadow(), a)             # 777 9
+
+# 自增也走别名
+var n = 1
+using m replace n
+m++
+print(n, m)                    # 2 2

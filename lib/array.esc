@@ -1,0 +1,143 @@
+# EasyScript 数组库
+# import "../lib/array.esc" as a
+
+func range(int n) -> array {
+    array r = {}
+    int i = 0
+    while i < n {
+        r.push(i)
+        i++
+    }
+    return r
+}
+
+func range2(int a, int b) -> array {
+    array r = {}
+    int i = a
+    while i < b {
+        r.push(i)
+        i++
+    }
+    return r
+}
+
+func rangeStep(int a, int b, int step) -> array {
+    array r = {}
+    if step == 0 { return r }
+    int i = a
+    if step > 0 {
+        while i < b { r.push(i); i = i + step }
+    } else {
+        while i > b { r.push(i); i = i + step }
+    }
+    return r
+}
+
+func fill(int n, v) -> array {
+    array r = {}
+    int i = 0
+    while i < n {
+        r.push(v)
+        i++
+    }
+    return r
+}
+
+func avg(array a) -> float {
+    if a.len() == 0 { return 0.0 }
+    return 1.0 * a.sum() / a.len()
+}
+
+func zip(array a, array b) -> array {
+    array r = {}
+    int n = a.len()
+    if b.len() < n { n = b.len() }
+    int i = 0
+    while i < n {
+        r.push({a[i], b[i]})
+        i++
+    }
+    return r
+}
+
+func uniq(array a) -> array {
+    array r = {}
+    int i = 0
+    while i < a.len() {
+        if !r.contains(a[i]) { r.push(a[i]) }
+        i++
+    }
+    return r
+}
+
+func first(array a) {
+    if a.len() == 0 { return null }
+    return a[0]
+}
+
+func last(array a) {
+    if a.len() == 0 { return null }
+    return a[a.len() - 1]
+}
+
+func take(array a, int n) -> array {
+    if n <= 0 { return {} }
+    if n > a.len() { n = a.len() }
+    return a[0:n]
+}
+
+func drop(array a, int n) -> array {
+    if n <= 0 { return a }
+    if n >= a.len() { return {} }
+    return a[n:]
+}
+
+func flatten(array a) -> array {
+    array r = {}
+    int i = 0
+    while i < a.len() {
+        array sub = a[i]
+        int j = 0
+        while j < sub.len() {
+            r.push(sub[j])
+            j++
+        }
+        i++
+    }
+    return r
+}
+
+func chunk(array a, int n) -> array {
+    array r = {}
+    if n <= 0 { return r }
+    int i = 0
+    while i < a.len() {
+        r.push(a.slice(i, i + n))
+        i = i + n
+    }
+    return r
+}
+
+func countIn(array a, v) -> int {
+    int n = 0
+    int i = 0
+    while i < a.len() {
+        if a[i] == v { n++ }
+        i++
+    }
+    return n
+}
+
+func sumOf(array a) {
+    return a.sum()
+}
+
+func maxOf(array a) {
+    if a.len() == 0 { return null }
+    return a.max()
+}
+
+func minOf(array a) {
+    if a.len() == 0 { return null }
+    return a.min()
+}

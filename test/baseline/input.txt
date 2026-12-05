@@ -1,0 +1,3 @@
+a = 0
+name: hi, 
+type of a: 0

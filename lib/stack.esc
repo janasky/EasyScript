@@ -1,0 +1,48 @@
+# EasyScript 栈（后进先出）
+# import "../lib/stack.esc" as stack
+# let s = stack.newStack()
+# s.push(1)
+# print(s.pop())
+
+class Stack {
+    array items = {}
+
+    func push(v) -> void {
+        this.items.push(v)
+    }
+
+    func pop() {
+        if this.items.len() == 0 { return null }
+        return this.items.pop()
+    }
+
+    func peek() {
+        if this.items.len() == 0 { return null }
+        return this.items[this.items.len() - 1]
+    }
+
+    func len() -> int {
+        return this.items.len()
+    }
+
+    func isEmpty() -> int {
+        if this.items.len() == 0 { return 1 }
+        return 0
+    }
+
+    func clear() -> void {
+        this.items = {}
+    }
+
+    func toArray() -> array {
+        return this.items
+    }
+
+    func toString() -> str {
+        return f"Stack{this.items}"
+    }
+}
+
+func newStack() -> Stack {
+    return Stack()
+}

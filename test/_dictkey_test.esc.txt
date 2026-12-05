@@ -1,0 +1,4 @@
+lit: {1: a, 2: b} a b a
+same key: {1: y} y
+arr still arr: [1, 2] 3
+float key: {1.5: f} f

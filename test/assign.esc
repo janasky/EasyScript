@@ -1,0 +1,59 @@
+# 复合赋值
+int a = 10
+a += 5
+print(f"a={a}")
+a -= 3
+print(f"a={a}")
+a *= 2
+print(f"a={a}")
+a /= 4
+print(f"a={a}")
+a %= 5
+print(f"a={a}")
+
+float f = 1.5
+f += 0.25
+print(f"f={f}")
+f *= 2
+print(f"f={f}")
+
+str s = "ab"
+s += "cd"
+print(f"s={s}")
+
+# 后缀 ++
+int i = 0
+i++
+i++
+print(f"i={i}")
+float g = 1.5
+g++
+print(f"g={g}")
+
+# 数组元素
+array arr = {1, 2, 3}
+arr[1]++
+arr[1] += 10
+print(arr)
+
+# for 三段用复合赋值 / ++
+for int k = 0, k < 3, k++ {
+    print(f"k={k}")
+}
+for int m = 0; m < 4; m += 2:
+    print(f"m={m}")
+
+# 空 for：等价 while 1，靠 break 出来
+int n = 0
+for ; ; {
+    n += 1
+    if n >= 3 { break }
+}
+print(f"n={n}")
+
+# 只空 step
+for int q = 0, q < 2, {
+    print(f"q={q}")
+    q++
+}
+print("done")

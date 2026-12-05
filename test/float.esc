@@ -1,0 +1,34 @@
+# 整除 vs 浮点除
+print(7 / 2)            # 3   都是整数 -> 整除
+print(7 / 2.0)          # 3.5 有一边是浮点 -> 浮点除
+print(7.0 / 2)          # 3.5
+print(-7 / 2)           # -3  C++ 向零截断
+
+float f = 1.5
+print(f)
+print(f * 2)            # 3
+print(f + 1)            # 2.5
+print(f / 2)            # 0.75
+
+int n = 10
+print(n / 4)            # 2
+print(n / 4.0)          # 2.5
+print(float(n) / 4)     # 2.5
+
+print(1.0 / 3)          # 0.333333333333
+print(int(1.9))         # 1 截断
+print(int(-1.9))        # -1
+print(0.1 + 0.2)        # 0.3（%.12g 抹掉浮点尾数）
+print(0.1 + 0.2 == 0.3) # 1
+
+print(f == 1.5)
+print(f > 1)
+
+let arr = {1, 2.5, 3}
+print(arr)
+print(arr[1] * 2)
+
+let s = f"f={f}, 7/2={7/2}, 7/2.0={7/2.0}"
+print(s)
+
+# 除零是错误，见 float_error.esc

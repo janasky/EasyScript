@@ -1,0 +1,159 @@
+# EasyScript 矩阵/向量库（二维用数组的数组表示）
+# import "../lib/mat.esc" as mat
+
+func shape(array m) -> array {
+    if m.len() == 0 { return {0, 0} }
+    return {m.len(), m[0].len()}
+}
+
+func zeros(int r, int c) -> array {
+    array out = {}
+    int i = 0
+    while i < r {
+        array row = {}
+        int j = 0
+        while j < c {
+            row.push(0)
+            j++
+        }
+        out.push(row)
+        i++
+    }
+    return out
+}
+
+func identity(int n) -> array {
+    array out = zeros(n, n)
+    int i = 0
+    while i < n {
+        out[i][i] = 1
+        i++
+    }
+    return out
+}
+
+func transpose(array m) -> array {
+    array sh = shape(m)
+    array out = zeros(sh[1], sh[0])
+    int i = 0
+    while i < sh[0] {
+        int j = 0
+        while j < sh[1] {
+            out[j][i] = m[i][j]
+            j++
+        }
+        i++
+    }
+    return out
+}
+
+func matMul(array a, array b) -> array {
+    array sa = shape(a)
+    array sb = shape(b)
+    if sa[1] != sb[0] { return {} }
+    array out = zeros(sa[0], sb[1])
+    int i = 0
+    while i < sa[0] {
+        int j = 0
+        while j < sb[1] {
+            float s = 0.0
+            int k = 0
+            while k < sa[1] {
+                s = s + a[i][k] * b[k][j]
+                k++
+            }
+            out[i][j] = s
+            j++
+        }
+        i++
+    }
+    return out
+}
+
+func matVec(array m, array v) -> array {
+    array out = {}
+    int i = 0
+    while i < m.len() {
+        float s = 0.0
+        int j = 0
+        while j < v.len() {
+            s = s + m[i][j] * v[j]
+            j++
+        }
+        out.push(s)
+        i++
+    }
+    return out
+}
+
+func trace(array m) -> float {
+    float s = 0.0
+    int i = 0
+    while i < m.len() {
+        s = s + m[i][i]
+        i++
+    }
+    return s
+}
+
+func sumAll(array m) -> float {
+    float s = 0.0
+    int i = 0
+    while i < m.len() {
+        int j = 0
+        while j < m[i].len() {
+            s = s + m[i][j]
+            j++
+        }
+        i++
+    }
+    return s
+}
+
+func scale(array m, float k) -> array {
+    array out = {}
+    int i = 0
+    while i < m.len() {
+        array row = {}
+        int j = 0
+        while j < m[i].len() {
+            row.push(m[i][j] * k)
+            j++
+        }
+        out.push(row)
+        i++
+    }
+    return out
+}
+
+func add(array a, array b) -> array {
+    array out = {}
+    int i = 0
+    while i < a.len() {
+        array row = {}
+        int j = 0
+        while j < a[i].len() {
+            row.push(a[i][j] + b[i][j])
+            j++
+        }
+        out.push(row)
+        i++
+    }
+    return out
+}
+
+func mul(array a, array b) -> array {
+    array out = {}
+    int i = 0
+    while i < a.len() {
+        array row = {}
+        int j = 0
+        while j < a[i].len() {
+            row.push(a[i][j] * b[i][j])
+            j++
+        }
+        out.push(row)
+        i++
+    }
+    return out
+}

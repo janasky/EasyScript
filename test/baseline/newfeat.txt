@@ -1,0 +1,49 @@
+﻿2
+11
+13
+-11
+40
+4
+大
+Hello World
+HELLO WORLD
+hello world
+[a, b, c]
+aXc
+true
+2
+ababab
+bcd
+true
+true
+[中, 文, 字]
+a+b
+tom
+19
+{name: tom, age: 20, city: xinchang}
+3
+true
+[name, age, city]
+[tom, 20, xinchang]
+默认
+xinchang
+{name: tom, age: 20}
+键 name
+键 age
+2
+3
+3
+3
+onetwo
+two
+many
+0-0
+1-0
+3
+null
+false
+假
+[10, 20, 30]
+[2, 4]
+1>2>3
+true

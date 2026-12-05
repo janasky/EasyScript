@@ -1,0 +1,94 @@
+# 29 项新特性验收：批 2（语法 / 语义）
+print("-- 链式比较 --")
+int x = 3
+print(1 < x < 5, 1 < x < 2, 5 > x > 1)
+
+print("-- in --")
+print(2 in {1, 2, 3}, 9 in {1, 2, 3}, "a" in {"a": 1}, "ell" in "hello")
+
+print("-- 多重赋值 / 多值返回 --")
+int p = 0
+int q = 0
+p, q = 1, 2
+print(p, q)
+p, q = q, p
+print(p, q)
+func two() -> array {
+    return 10, 20
+}
+var t = two()
+print(t)
+int t1 = 0
+int t2 = 0
+t1, t2 = 10, 20
+print(t1, t2)
+
+print("-- f-string 精度 --")
+float r = 1.0 / 3.0
+print(f"{r:.2f} | {255:x} | {0.256:%} | {42:05d}")
+print(f"{{literal}} {1 + 1}")
+
+print("-- 字段默认值引用同类字段 --")
+class Box {
+    int a = 2
+    int b = a * 3
+}
+Box bx = Box()
+print(bx.a, bx.b)
+
+print("-- sort 比较器 / slice 负数 --")
+array nums = {3, 1, 4, 2}
+print(nums.sorted((x, y) => x < y))
+print(nums.sorted((x, y) => x > y))
+print(nums.slice(-2), nums.slice(1, -1))
+
+print("-- 默认值引用前参 / 命名实参 --")
+func h(int a, int b = a * 2) -> int {
+    return a + b
+}
+print(h(1), h(1, 10))
+func g2(int a, int b) -> int {
+    return a * 10 + b
+}
+print(g2(b = 3, a = 4))
+
+print("-- 箭头函数 / 闭包 --")
+func makeAdder(int n) {
+    return (v) => v + n
+}
+var add5 = makeAdder(5)
+print(add5(10))
+print({1, 2, 3}.map((v) => v * 10))
+
+print("-- 方法当值 --")
+class Counter2 {
+    int n = 0
+    func init(int v) { this.n = v }
+    func times(int k) -> int {
+        return this.n * k
+    }
+}
+Counter2 c2 = Counter2(7)
+var fn = c2.times
+print(fn(3), fn(5))
+
+print("-- defer --")
+func dfs() {
+    print("body")
+    defer { print("defer A") }
+    defer { print("defer B") }
+    print("body end")
+}
+dfs()
+
+print("-- static 局部 --")
+func counter() -> int {
+    static int n = 0
+    n = n + 1
+    return n
+}
+print(counter(), counter(), counter())
+
+print("-- assert --")
+assert(1 + 1 == 2)
+print("assert ok")

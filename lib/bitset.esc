@@ -1,0 +1,101 @@
+# EasyScript 位集合（一大片 0/1，整数下标）
+# import "../lib/bitset.esc" as bs
+# let b = bs.newBitSet(128)
+# b.set(3)
+# print(b.get(3), b.count())
+
+class BitSet {
+    array words = {}
+    int nbits = 0
+    int nwords = 0
+
+    func init(int n) -> void {
+        this.nbits = n
+        this.nwords = (n + 31) / 32
+        this.words = {}
+        int i = 0
+        while i < this.nwords {
+            this.words.push(0)
+            i++
+        }
+    }
+
+    func inRange(int i) -> int {
+        if i < 0 { return 0 }
+        if i >= this.nbits { return 0 }
+        return 1
+    }
+
+    func set(int i) -> void {
+        if this.inRange(i) == 0 { return }
+        int w = i / 32
+        this.words[w] = this.words[w] | (1 << (i % 32))
+    }
+
+    func clearBit(int i) -> void {
+        if this.inRange(i) == 0 { return }
+        int w = i / 32
+        this.words[w] = this.words[w] & ~(1 << (i % 32))
+    }
+
+    func flip(int i) -> void {
+        if this.inRange(i) == 0 { return }
+        int w = i / 32
+        this.words[w] = this.words[w] ^ (1 << (i % 32))
+    }
+
+    func get(int i) -> int {
+        if this.inRange(i) == 0 { return 0 }
+        int w = i / 32
+        if ((this.words[w] >> (i % 32)) & 1) == 1 { return 1 }
+        return 0
+    }
+
+    func reset() -> void {
+        this.init(this.nbits)
+    }
+
+    func count() -> int {
+        int total = 0
+        int i = 0
+        while i < this.words.len() {
+            int x = this.words[i]
+            while x != 0 {
+                if (x & 1) == 1 { total++ }
+                x = x >> 1
+            }
+            i++
+        }
+        return total
+    }
+
+    func len() -> int {
+        return this.nbits
+    }
+
+    func isEmpty() -> int {
+        if this.count() == 0 { return 1 }
+        return 0
+    }
+
+    # 把所有为 1 的下标收集成数组
+    func toArray() -> array {
+        array r = {}
+        int i = 0
+        while i < this.nbits {
+            if this.get(i) == 1 { r.push(i) }
+            i++
+        }
+        return r
+    }
+
+    func toString() -> str {
+        return f"BitSet{this.toArray()}"
+    }
+}
+
+func newBitSet(int n) -> BitSet {
+    let b = BitSet()
+    b.init(n)
+    return b
+}

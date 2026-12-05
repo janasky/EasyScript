@@ -1,0 +1,91 @@
+# EasyScript 时间库（依赖内置 now / nowMs / timeParts / makeTime / sleep）
+# import "../lib/time.esc" as tm
+
+func pad2(int n) -> str {
+    if n < 0 { return str(n) }
+    if n < 10 { return "0" + str(n) }
+    return str(n)
+}
+
+func dateOf(int ts) -> str {
+    array p = timeParts(ts)
+    return format("%d-%s-%s", p[0], pad2(p[1]), pad2(p[2]))
+}
+
+func timeOf(int ts) -> str {
+    array p = timeParts(ts)
+    return format("%s:%s:%s", pad2(p[3]), pad2(p[4]), pad2(p[5]))
+}
+
+func stamp(int ts) -> str {
+    return dateOf(ts) + " " + timeOf(ts)
+}
+
+func weekdayName(int ts) -> str {
+    array p = timeParts(ts)
+    array names = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+    int w = p[6]
+    if w < 0 || w > 6 { return "" }
+    return names[w]
+}
+
+func today() -> str {
+    return dateOf(now())
+}
+
+func nowStamp() -> str {
+    return stamp(now())
+}
+
+# 把秒数说成人话：3700 → "1小时1分40秒"
+func duration(int sec) -> str {
+    int v = sec
+    if v < 0 { v = -v }
+    int d = v / 86400
+    int h = (v % 86400) / 3600
+    int m = (v % 3600) / 60
+    int s = v % 60
+    str r = ""
+    if d > 0 { r = r + str(d) + "天" }
+    if h > 0 { r = r + str(h) + "小时" }
+    if m > 0 { r = r + str(m) + "分" }
+    if s > 0 || r.len() == 0 { r = r + str(s) + "秒" }
+    return r
+}
+
+# 毫秒级耗时文本：1234 → "1.23s"，12 → "12ms"
+func durationMs(int ms) -> str {
+    if ms < 1000 { return str(ms) + "ms" }
+    return format("%.2fs", ms / 1000.0)
+}
+
+func yearOf(int ts) -> int { array p = timeParts(ts); return p[0] }
+func monthOf(int ts) -> int { array p = timeParts(ts); return p[1] }
+func dayOf(int ts) -> int { array p = timeParts(ts); return p[2] }
+
+# 从 "2026-01-01" 或 "2026-01-01 08:30:00" 还原时间戳
+func parseStamp(str s) -> int {
+    str t = s.trim()
+    str datePart = t
+    str timePart = ""
+    int sp = t.find(" ")
+    if sp > 0 {
+        datePart = t[0:sp]
+        timePart = t[sp + 1:]
+    }
+    array ds = datePart.split("-")
+    if ds.len() < 3 { return 0 }
+    int y = int(ds[0])
+    int mo = int(ds[1])
+    int d = int(ds[2])
+    int h = 0
+    int mi = 0
+    int sec = 0
+    if timePart.len() > 0 {
+        array tsx = timePart.split(":")
+        if tsx.len() >= 1 { h = int(tsx[0]) }
+        if tsx.len() >= 2 { mi = int(tsx[1]) }
+        if tsx.len() >= 3 { sec = int(tsx[2]) }
+    }
+    return makeTime(y, mo, d, h, mi, sec)
+}

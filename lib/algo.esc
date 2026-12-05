@@ -1,0 +1,131 @@
+# EasyScript 排序/查找库
+# import "../lib/algo.esc" as algo
+
+func bubbleSort(array a) -> array {
+    array r = a.clone()
+    int n = r.len()
+    int i = 0
+    while i < n {
+        int j = 0
+        while j < n - 1 - i {
+            if r[j + 1] < r[j] {
+                var t = r[j]
+                r[j] = r[j + 1]
+                r[j + 1] = t
+            }
+            j++
+        }
+        i++
+    }
+    return r
+}
+
+func insertionSort(array a) -> array {
+    array r = a.clone()
+    int i = 1
+    while i < r.len() {
+        var key = r[i]
+        int j = i - 1
+        while j >= 0 && r[j] > key {
+            r[j + 1] = r[j]
+            j--
+        }
+        r[j + 1] = key
+        i++
+    }
+    return r
+}
+
+func selectionSort(array a) -> array {
+    array r = a.clone()
+    int i = 0
+    while i < r.len() {
+        int m = i
+        int j = i + 1
+        while j < r.len() {
+            if r[j] < r[m] { m = j }
+            j++
+        }
+        if m != i {
+            var t = r[i]
+            r[i] = r[m]
+            r[m] = t
+        }
+        i++
+    }
+    return r
+}
+
+func quickSort(array a) -> array {
+    if a.len() <= 1 { return a }
+    var pivot = a[0]
+    array left = {}
+    array right = {}
+    int i = 1
+    while i < a.len() {
+        if a[i] < pivot { left.push(a[i]) } else { right.push(a[i]) }
+        i++
+    }
+    array mid = {pivot}
+    return quickSort(left) + mid + quickSort(right)
+}
+
+func mergeSort(array a) -> array {
+    if a.len() <= 1 { return a }
+    int mid = a.len() / 2
+    array l = mergeSort(a[0:mid])
+    array r = mergeSort(a[mid:])
+    array out = {}
+    int i = 0
+    int j = 0
+    while i < l.len() && j < r.len() {
+        if l[i] <= r[j] {
+            out.push(l[i])
+            i++
+        } else {
+            out.push(r[j])
+            j++
+        }
+    }
+    while i < l.len() {
+        out.push(l[i])
+        i++
+    }
+    while j < r.len() {
+        out.push(r[j])
+        j++
+    }
+    return out
+}
+
+# 有序数组里找 x，返回下标，找不到 -1
+func binarySearch(array a, x) -> int {
+    int lo = 0
+    int hi = a.len() - 1
+    while lo <= hi {
+        int mid = (lo + hi) / 2
+        if a[mid] == x { return mid }
+        if a[mid] < x { lo = mid + 1 } else { hi = mid - 1 }
+    }
+    return -1
+}
+
+# 第一个 >= x 的下标
+func lowerBound(array a, x) -> int {
+    int lo = 0
+    int hi = a.len()
+    while lo < hi {
+        int mid = (lo + hi) / 2
+        if a[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
+
+func indexOf(array a, x) -> int {
+    int i = 0
+    while i < a.len() {
+        if a[i] == x { return i }
+        i++
+    }
+    return -1
+}

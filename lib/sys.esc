@@ -1,0 +1,116 @@
+# EasyScript 系统库（依赖内置 getenv / readDir / exists / fileSize / mkdir / removeFile / renameFile / cwd）
+# import "../lib/sys.esc" as sys
+
+func envOr(str name, str def) -> str {
+    return getenv(name, def)
+}
+
+func homeDir() -> str {
+    str h = getenv("USERPROFILE", "")
+    if h.len() == 0 { h = getenv("HOME", "") }
+    return h
+}
+
+func tempDir() -> str {
+    return getenv("TEMP", ".")
+}
+
+func cwdPath() -> str {
+    return cwd()
+}
+
+func pathExists(str p) -> int {
+    return exists(p)
+}
+
+func listDir(str p) -> array {
+    array r = readDir(p)
+    return r.sorted()
+}
+
+func listByExt(str p, str ext) -> array {
+    array all = readDir(p)
+    array r = {}
+    str e = ext.lower()
+    if e.len() > 0 && e[0:1] != "." { e = "." + e }
+    int i = 0
+    while i < all.len() {
+        str n = str(all[i])
+        if n.lower().endsWith(e) { r.push(n) }
+        i++
+    }
+    return r.sorted()
+}
+
+# 逐级创建目录：ensureDir("a/b/c") 会把 a、a/b、a/b/c 都建上
+func ensureDir(str p) -> int {
+    if p.len() == 0 { return 0 }
+    if exists(p) { return 1 }
+    str norm = p
+    int i = 0
+    while i < norm.len() {
+        str c = norm[i:i + 1]
+        if c == "\\" { norm = norm[0:i] + "/" + norm[i + 1:] }
+        i++
+    }
+    array parts = norm.split("/")
+    str cur = ""
+    int start = 0
+    if parts.len() > 0 && parts[0].len() == 0 { start = 1; cur = "/" }
+    int k = start
+    while k < parts.len() {
+        if parts[k].len() == 0 { k++; continue }
+        if cur.len() == 0 { cur = parts[k] }
+        elif cur == "/" { cur = cur + parts[k] }
+        else { cur = cur + "/" + parts[k] }
+        if exists(cur) == 0 { mkdir(cur) }
+        k++
+    }
+    if exists(p) { return 1 }
+    return 0
+}
+
+# 文件信息：{name, dir, ext, size, isFile}
+func info(str p) -> dict {
+    dict d = {}
+    d["path"] = p
+    d["size"] = fileSize(p)
+    d["exists"] = exists(p)
+    int s = -1
+    int i = 0
+    while i < p.len() {
+        str c = p[i:i + 1]
+        if c == "/" || c == "\\" { s = i }
+        i++
+    }
+    if s >= 0 {
+        d["dir"] = p[0:s]
+        d["name"] = p[s + 1:]
+    } else {
+        d["dir"] = "."
+        d["name"] = p
+    }
+    return d
+}
+
+# 按扩展名给目录里的文件分类：{".esc": [a, b], ...}
+func groupByExt(str p) -> dict {
+    array all = readDir(p)
+    dict r = {}
+    int i = 0
+    while i < all.len() {
+        str n = str(all[i])
+        int dot = n.find(".")
+        str e = "(none)"
+        if dot > 0 { e = n[dot:] }
+        if r.has(e) {
+            array cur = r[e]
+            cur.push(n)
+            r[e] = cur
+        } else {
+            r[e] = {n}
+        }
+        i++
+    }
+    return r
+}

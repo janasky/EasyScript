@@ -1,0 +1,19 @@
+# 泛型实参一致性（同类型走通）
+func pair<T>(T a, T b) {
+    return str(a) + "/" + str(b)
+}
+print(pair(1, 2))
+print(pair(1, 2.5))
+print(pair("x", "y"))
+
+func sumAll<T>(array<T> xs) -> int {
+    var s = 0
+    foreach x in xs { s = s + x }
+    return s
+}
+print(sumAll({1, 2, 3}))
+
+func two<T, U>(T a, U b) {
+    return str(a) + "-" + str(b)
+}
+print(two(1, "a"))

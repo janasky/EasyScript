@@ -1,0 +1,67 @@
+﻿# EasyScript 日志库
+# import "../lib/log.esc" as log
+# 级别：debug(0) info(1) warn(2) error(3)，默认阈值 info
+import "../lib/time.esc" as t
+
+int LOG_LEVEL = 1
+str LOG_TAG = ""
+int LOG_COUNT = 0
+array LOG_LINES = {}
+
+func stampNow() -> str {
+    return t.nowStamp()
+}
+
+func levelName(int lv) -> str {
+    if lv <= 0 { return "DEBUG" }
+    elif lv == 1 { return "INFO" }
+    elif lv == 2 { return "WARN" }
+    return "ERROR"
+}
+
+func setLevel(int lv) {
+    LOG_LEVEL = lv
+    return LOG_LEVEL
+}
+
+func setTag(str tag) {
+    LOG_TAG = tag
+    return LOG_TAG
+}
+
+func _emit(int lv, str msg) {
+    if lv < LOG_LEVEL { return 0 }
+    str line = "[" + stampNow() + "] [" + levelName(lv) + "]"
+    if LOG_TAG.len() > 0 { line = line + " [" + LOG_TAG + "]" }
+    line = line + " " + msg
+    print(line)
+    LOG_COUNT = LOG_COUNT + 1
+    LOG_LINES.push(line)
+    return
+}
+
+func debug(str msg) { _emit(0, msg) }
+func info(str msg) { _emit(1, msg) }
+func warn(str msg) { _emit(2, msg) }
+func error(str msg) { _emit(3, msg) }
+
+# 键值对日志：infoKV("启动", {"port": 8080})
+func infoKV(str msg, dict kv) {
+    str parts = msg
+    array ks = kv.keys().sorted()
+    int i = 0
+    while i < ks.len() {
+        if i == 0 { parts = parts + " " } else { parts = parts + ", " }
+        parts = parts + ks[i] + "=" + str(kv[ks[i]])
+        i++
+    }
+    info(parts)
+}
+
+func count() -> int { return LOG_COUNT }
+func lines() -> array { return LOG_LINES }
+func clearLog() -> int {
+    LOG_LINES = {}
+    LOG_COUNT = 0
+    return 1
+}

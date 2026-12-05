@@ -1,0 +1,5 @@
+module top-level runs once
+addBase: 15 17
+tag: demo demo other
+const visible in ns: 10 demo
+again okay: 11

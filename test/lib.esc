@@ -1,0 +1,46 @@
+import "../lib/math.esc" as m
+import "../lib/array.esc" as ar
+import "../lib/str.esc" as s
+import "../lib/io.esc" as io
+import "../lib/fmt.esc" as f
+import "../lib/rand.esc" as rnd
+
+print("--- math")
+print(m.gcd(12, 18), m.lcm(4, 6), m.fact(5), m.isPrime(97), m.isPrime(91))
+print(m.sign(-3), m.sign(0), m.hypot(3.0, 4.0), m.dist(0.0, 0.0, 3.0, 4.0))
+print(m.ln(10.0), m.log10(1000.0), m.exp(1.0), m.deg2rad(180.0))
+print("--- fmt")
+print(f.fixed(3.14159, 2), f.fixed(-2.5, 1), f.fixed(0.5, 0))
+print(f.comma(1234567), f.comma(-987), f.percent(0.256, 1), f.humanSize(1536))
+print("[" + f.alignRight("ab", 5) + "]", "[" + f.alignLeft("ab", 5) + "]")
+print("--- array")
+print(ar.range(5), ar.range2(2, 5), ar.rangeStep(10, 0, -2))
+print(ar.avg({1, 2, 3, 4}))
+print(ar.zip({1, 2, 3}, {"a", "b"}))
+print(ar.uniq({1, 2, 2, 3, 1}))
+print(ar.take({1, 2, 3, 4}, 2), ar.drop({1, 2, 3, 4}, 2))
+print(ar.flatten({{1, 2}, {3, 4}}))
+print(ar.chunk({1, 2, 3, 4, 5}, 2))
+print(ar.countIn({1, 2, 2, 3}, 2), ar.first({9, 8}), ar.last({9, 8}))
+print("--- str")
+print(s.padLeft("7", 3, "0"), s.padRight("hi", 4, "."))
+print(s.capitalize("easy script"), s.reverseStr("abc"))
+print(s.occurrences("banana", "an"), s.isDigits("12345"), s.isDigits("12a"))
+print(s.splitLines("a\nb\r\nc\n"))
+print(s.toInt("42"), s.toFloat("1.5"))
+print(s.startsWith("hello", "he"), s.endsWith("hello", "lo"), s.contains("hello", "ell"))
+print("--- io")
+io.writeLines("tmp_lib.txt", {"x", "y", "z"})
+print(io.readLines("tmp_lib.txt"), io.countLines("tmp_lib.txt"))
+io.appendLine("tmp_lib.txt", "w")
+print(io.readLines("tmp_lib.txt"))
+print(io.exists("tmp_lib.txt"), io.exists("nosuch.txt"))
+print("--- rand")
+int st = 1
+rnd.seed(&st, 42)
+print(rnd.nextInt(&st, 1, 100), rnd.nextInt(&st, 1, 100), rnd.nextInt(&st, 1, 100))
+print(rnd.nextFloat(&st) < 1.0, rnd.chance(&st, 1.0))
+int arr = {5, 3, 8, 1, 9}
+arr = rnd.shuffle(&st, arr)
+print(arr, rnd.pick(&st, {"a", "b", "c"}), rnd.weighted(&st, {0, 1, 0}), rnd.roll(&st, 2, 6))
+print("结束")

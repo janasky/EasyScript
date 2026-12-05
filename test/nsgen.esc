@@ -1,0 +1,45 @@
+# namespace：把 func / 变量收进一个名字里，外面用 名字.xxx 访问
+namespace math {
+    int PI = 3
+    func square(int x) -> int { return x * x }
+    func twice(int x) -> int { return square(x) * 2 }
+
+    namespace inner {
+        func half(int x) -> int { return x / 2 }
+        int NV = 5
+    }
+}
+print(math.PI, math.square(4), math.twice(3))
+print(math.inner.half(9), math.inner.NV)
+
+math.PI = 7
+print(math.PI, math.square(2))
+
+# 命名空间里的函数能直接读本命名空间的常量
+namespace geo {
+    float k = 1.5
+    func area(float r) -> float { return k * r * r }
+}
+print(geo.area(2.0), geo.k)
+
+# 和外面的同名函数互不干扰
+func area(int x) -> int { return x * 10 }
+print(area(2), geo.area(2.0))
+
+# 泛型：<T> 只是文档（值都是 Variant），具体类型重载优先于泛型
+func maxOf<T>(T a, T b) -> T {
+    if a > b { return a }
+    return b
+}
+print(maxOf(3, 7), maxOf("a", "z"))
+
+func firstOf<T>(array<T> xs) -> T { return xs[0] }
+print(firstOf({10, 20}), firstOf({"x", "y"}))
+
+func pick(int a, int b) -> int { return 100 }
+func pick<T>(T a, T b) -> int { return 200 }
+print(pick(1, 2))
+
+array<int> nums = {4, 5}
+dict<str, int> m = {"a": 1}
+print(nums, m.a, len(nums))

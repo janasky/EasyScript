@@ -1,0 +1,98 @@
+# EasyScript 字典工具库
+# import "../lib/dict.esc" as dk
+
+func keySorted(dict d) -> array {
+    array ks = d.keys()
+    return ks.sorted()
+}
+
+func getOr(dict d, str k, var v) {
+    if d.has(k) { return d[k] }
+    return v
+}
+
+func pick(dict d, array ks) -> dict {
+    dict r = {}
+    int i = 0
+    while i < ks.len() {
+        str k = str(ks[i])
+        if d.has(k) { r[k] = d[k] }
+        i++
+    }
+    return r
+}
+
+func omit(dict d, array ks) -> dict {
+    dict r = {}
+    array all = d.keys()
+    int i = 0
+    while i < all.len() {
+        if !ks.contains(all[i]) { r[all[i]] = d[all[i]] }
+        i++
+    }
+    return r
+}
+
+func invert(dict d) -> dict {
+    dict r = {}
+    array ks = d.keys()
+    int i = 0
+    while i < ks.len() {
+        r[str(d[ks[i]])] = ks[i]
+        i++
+    }
+    return r
+}
+
+func toPairs(dict d) -> array {
+    array r = {}
+    array ks = d.keys()
+    int i = 0
+    while i < ks.len() {
+        r.push({ks[i], d[ks[i]]})
+        i++
+    }
+    return r
+}
+
+func fromPairs(array ps) -> dict {
+    dict r = {}
+    int i = 0
+    while i < ps.len() {
+        array p = ps[i]
+        r[str(p[0])] = p[1]
+        i++
+    }
+    return r
+}
+
+func mergeAll(array ds) -> dict {
+    dict r = {}
+    int i = 0
+    while i < ds.len() {
+        dict d = ds[i]
+        r.merge(d)
+        i++
+    }
+    return r
+}
+
+func countValues(array a) -> dict {
+    dict r = {}
+    int i = 0
+    while i < a.len() {
+        str k = str(a[i])
+        if r.has(k) { r[k] = r[k] + 1 } else { r[k] = 1 }
+        i++
+    }
+    return r
+}
+
+func hasAll(dict d, array ks) -> int {
+    int i = 0
+    while i < ks.len() {
+        if !d.has(str(ks[i])) { return 0 }
+        i++
+    }
+    return 1
+}

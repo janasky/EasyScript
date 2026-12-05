@@ -1,0 +1,8 @@
+print(format("%d-%s", 5, "x"))
+print(format("%5d|%-5d|%05d|", 42, 42, 42))
+print(format("%.2f %.0f %f", 3.14159, 2.7, 1.5))
+print(format("%x %X %o %c", 255, 255, 8, 65))
+print(format("%.3s|%-6s|", "abcdef", "hi"))
+print(format("100%% %s", "ok"))
+print(format("%d %d %d", 1))
+print(format("no args"))

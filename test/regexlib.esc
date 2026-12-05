@@ -1,0 +1,18 @@
+# 29 项新特性验收：批 4（正则库 + 裸路径 import）
+print("-- 正则 --")
+import "regex.esc" as re
+
+print(re.test("abc123", "\\d+"), re.test("abc", "^\\d+$"))
+print(re.fullMatch("2024-01-02", re.DATE))
+print(re.find("tel 13812345678 end", re.PHONE))
+print(re.findAll("a1 b22 c333", "\\d+"))
+print(re.replace("a1b2c3", "\\d", "#"))
+print(re.replaceFirst("a1b2", "\\d", "#"))
+print(re.split("a,b; c", "[,;]\\s*"))
+print(re.groups("2024-01-02", "(\\d+)-(\\d+)-(\\d+)"))
+print(re.describe("x 1 y 22 z 333", "\\d+"))
+
+print("-- 裸路径 import（不带引号） --")
+import _mods/extra.esc
+print(pi)
+print(twice(21))

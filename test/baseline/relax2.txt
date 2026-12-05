@@ -1,0 +1,21 @@
+﻿-- 多继承 --
+run-base base 1
+true true true
+dual 2 true true
+-- =~ / !~ --
+true true
+true false
+-- 多 catch / 结构化异常 --
+class catch 7
+dict 4001 除零
+int catch 42
+runtime: line 33:12: divide by zero
+-- 错误栈 --
+kaboom
+str true
+true
+-- 正则认中文 --
+[张三丰, abc, 李四123]
+[８８, 12]
+true
+done

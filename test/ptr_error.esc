@@ -1,0 +1,4 @@
+# 空指针解引用
+ptr bad = null
+print(*bad)
+print("不该到这里")

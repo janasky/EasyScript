@@ -1,0 +1,89 @@
+# enum / throw / 解构 / 区间 for / typeof / format / count / 字符串转数字
+
+# ===== enum =====
+enum Color { RED, GREEN, BLUE }
+enum Level { LOW = 1, MID, HIGH = 10, TOP }
+print(Color.RED, Color.GREEN, Color.BLUE)
+print(Level.LOW, Level.MID, Level.HIGH, Level.TOP)
+print(MID)
+if Color.GREEN == 1 { print("green=1") }
+
+# 枚举当字典用
+array names = {}
+foreach k, v in Color { names.push(k) }
+print(names)
+
+# ===== throw =====
+func checkAge(int age) -> void {
+    if age < 0 { throw "age must be >= 0" }
+    print("ok", age)
+}
+checkAge(18)
+try {
+    checkAge(-1)
+} catch e {
+    print("caught:", e)
+}
+print("still running")
+
+# 除零也能接住
+try {
+    int x = 10 / 0
+} catch e {
+    print("div:", e)
+}
+
+# ===== 解构 =====
+let [a, b] = {1, 2}
+print(a, b)
+let [x, y, z] = {10, 20, 30}
+print(x + y + z)
+let [first, rest] = {"head", "tail"}
+print(first, rest)
+func pair() -> array { return {7, 8} }
+let [p1, p2] = pair()
+print(p1, p2)
+
+# ===== 区间 for =====
+array out = {}
+for i in 0..5 { out.push(i) }
+print(out)
+out = {}
+for i in 0..=4 { out.push(i) }
+print(out)
+int n = 3
+out = {}
+for i in 1..n { out.push(i * i) }
+print(out)
+int sum = 0
+for i in 1..=100 { sum = sum + i }
+print(sum)
+# 区间里照样能 break / continue
+out = {}
+for i in 0..10 {
+    if i == 2 { continue }
+    if i == 5 { break }
+    out.push(i)
+}
+print(out)
+
+# ===== typeof / format =====
+print(typeof(1), typeof(1.5), typeof("s"), typeof(true), typeof(null))
+print(format("{} + {} = {}", 1, 2, 3))
+print(format("{1}-{0}", "a", "b"))
+print(format("%d%%", 50))
+print(format("{{x}}"))
+
+# ===== count / toInt / toFloat =====
+array arr = {1, 2, 2, 3, 2}
+print(arr.count(), arr.count(2), arr.count(9))
+str s = "banana"
+print(s.count(), s.count("an"), s.count("x"))
+print("42".toInt(), "-17".toInt(), "  8 ".toInt(), "abc".toInt())
+print("2.5".toFloat(), "x".toFloat())
+
+# ===== 字典双变量遍历 =====
+dict d = {"a": 1, "b": 2}
+foreach k, v in d { print(k, "=", v) }
+dict total = {}
+foreach k in d { print("key", k) }

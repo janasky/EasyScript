@@ -1,0 +1,36 @@
+﻿-- 链式比较 --
+true false true
+-- in --
+true false true true
+-- 多重赋值 / 多值返回 --
+1 2
+2 1
+[10, 20]
+10 20
+-- f-string 精度 --
+0.33 | ff | 25.6% |    42
+{literal} 2
+-- 字段默认值引用同类字段 --
+2 6
+-- sort 比较器 / slice 负数 --
+[1, 2, 3, 4]
+[4, 3, 2, 1]
+[4, 2] [1, 4]
+-- 默认值引用前参 / 命名实参 --
+3 11
+43
+-- 箭头函数 / 闭包 --
+15
+[10, 20, 30]
+-- 方法当值 --
+21 35
+-- defer --
+body
+body end
+defer B
+defer A
+-- static 局部 --
+1 2 3
+-- assert --
+1
+assert ok

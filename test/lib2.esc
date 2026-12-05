@@ -1,0 +1,74 @@
+import "../lib/num.esc" as num
+import "../lib/algo.esc" as algo
+import "../lib/set.esc" as set
+import "../lib/dict.esc" as dk
+import "../lib/path.esc" as path
+import "../lib/json.esc" as json
+import "../lib/csv.esc" as csv
+import "../lib/mat.esc" as mat
+import "../lib/fmt.esc" as fmt
+
+print("== num ==")
+print(num.isEven(4), num.isOdd(7), num.sumDigits(1234), num.digits(-120))
+print(num.toBase(255, 16), num.fromBase("ff", 16), num.toBase(-10, 2))
+print(num.fib(10), num.fibList(8), num.primesUpTo(30))
+print(num.factors(360), num.isPerfect(28), num.isPerfect(29))
+
+print("== algo ==")
+array a = {5, 2, 9, 1, 7, 3}
+print(algo.bubbleSort(a))
+print(algo.insertionSort(a))
+print(algo.selectionSort(a))
+print(algo.quickSort(a))
+print(algo.mergeSort(a))
+array s = algo.mergeSort(a)
+print(algo.binarySearch(s, 7), algo.binarySearch(s, 4))
+print(algo.lowerBound(s, 5), algo.indexOf(s, 3))
+print(algo.mergeSort({"pear", "apple", "fig"}))
+
+print("== set ==")
+array x = set.toSet({1, 2, 2, 3, 3, 3})
+print(x, set.setHas(x, 2), set.setHas(x, 5))
+print(set.setAdd(x, 5), set.setRemove(x, 2))
+print(set.setUnion({1, 2}, {2, 3}), set.setIntersect({1, 2, 3}, {2, 3, 4}))
+print(set.setDiff({1, 2, 3}, {2}), set.isSubset({1}, {1, 2}), set.setEqual({1, 2}, {2, 1}))
+
+print("== dict ==")
+dict d = {"b": 2, "a": 1, "c": 3}
+print(dk.keySorted(d), dk.getOr(d, "z", 0), dk.getOr(d, "a", 0))
+print(dk.pick(d, {"a", "b"}), dk.omit(d, {"c"}))
+print(dk.invert({"a": 1}), dk.toPairs(d))
+print(dk.fromPairs({{"k1", 10}, {"k2", 20}}))
+print(dk.mergeAll({dk.pick(d, {"a"}), {"b": 9}}))
+print(dk.countValues({"x", "y", "x", "z", "x"}), dk.hasAll(d, {"a", "b"}), dk.hasAll(d, {"a", "q"}))
+
+print("== path ==")
+str p = "E:/code/proj/main.es"
+print(path.basename(p), "|", path.dirname(p), "|", path.ext(p), "|", path.stripExt(p))
+print(path.isAbs(p), path.isAbs("x/y"), path.joinPath("a", "b"))
+print(path.joinPath("a/", "b"), path.joinPath("a", "/b"), path.withExt(p, "txt"))
+
+print("== json ==")
+print(json.encode({"name": "esc", "n": 3, "ok": 1, "tags": {"a", "b"}}))
+print(json.encode({1, 2.5, "hi \"there\"", null}))
+print(json.decode("{\"a\": 1, \"b\": [1, 2, 3], \"c\": {\"d\": \"x\"}, \"e\": true}"))
+print(json.decode("[1, -2.5, \"s\", false, null]").len())
+print(json.encode(json.decode("{\"k\": [1, 2]}")))
+
+print("== csv ==")
+print(csv.parseLine("a,b,c"))
+print(csv.parseLine("1,\"x,y\",2"))
+print(csv.toLine({"p", "q,r", "s \"t\""}))
+csv.writeCsv("csv_out.csv", {{"name", "age"}, {"tom", 20}, {"amy", 21}})
+array rows = csv.readCsv("csv_out.csv")
+print(rows, rows.len())
+print(csv.toDicts(rows))
+
+print("== mat ==")
+array m1 = {{1, 2}, {3, 4}}
+array m2 = mat.identity(2)
+print(m1, mat.transpose(m1))
+print(mat.matMul(m1, m2), mat.matVec(m1, {1, 1}))
+print(mat.trace(m1), mat.sumAll(m1), mat.scale(m1, 2))
+print(mat.shape(mat.matMul(m1, {{1, 0, 1}, {0, 1, 0}})))
+print(fmt.fixed(mat.trace(m1), 2))

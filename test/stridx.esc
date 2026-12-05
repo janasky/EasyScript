@@ -1,0 +1,39 @@
+# 字符串下标：读
+str s = "hello"
+print(s[0])
+print(s[4])
+print(f"中间: {s[2]}")
+print(int(s[0]))
+print(s[0] + 1)
+
+# 字符串下标：写
+s[0] = chr(72)
+print(s)
+s[1] = "#"
+print(s)
+s[2] = 33
+print(s)
+
+# 复合赋值 / ++ 到字符串元素
+str t = "abc"
+t[0]++
+print(t)
+t[1] += 2
+print(t)
+
+# ++ 表达式取旧值
+str u = "abc"
+print(u[0]++)
+print(u)
+
+# 数组里放字符串再取字符
+array arr = {"ab", "cd"}
+print(arr[0][1])
+arr[1][0] = "X"
+print(arr)
+
+# 字面量字符串也能下标
+print("xyz"[1])
+
+
+# 越界是错误，见 stridx_error.esc

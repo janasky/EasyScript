@@ -1,0 +1,116 @@
+# EasyScript 二叉堆 / 优先队列
+# import "../lib/heap.esc" as heap
+# let h = heap.newMinHeap()     # 小顶堆：pop 出来是当前最小值
+# let h2 = heap.newMaxHeap()    # 大顶堆
+# h.push(3)
+# print(h.pop())
+
+class Heap {
+    array a = {}
+    int isMin = 1
+
+    # 比较：x 是否应该排在 y 前面
+    func less(var x, var y) -> int {
+        if this.isMin == 1 {
+            if x < y { return 1 }
+            return 0
+        }
+        if x > y { return 1 }
+        return 0
+    }
+
+    func siftUp(int i) -> void {
+        while i > 0 {
+            int parent = (i - 1) / 2
+            if this.less(this.a[i], this.a[parent]) == 0 { break }
+            let t = this.a[i]
+            this.a[i] = this.a[parent]
+            this.a[parent] = t
+            i = parent
+        }
+    }
+
+    func siftDown(int i) -> void {
+        while 1 {
+            int l = i * 2 + 1
+            int r = i * 2 + 2
+            int best = i
+            if l < this.a.len() && this.less(this.a[l], this.a[best]) == 1 { best = l }
+            if r < this.a.len() && this.less(this.a[r], this.a[best]) == 1 { best = r }
+            if best == i { break }
+            let t = this.a[i]
+            this.a[i] = this.a[best]
+            this.a[best] = t
+            i = best
+        }
+    }
+
+    func push(v) -> void {
+        this.a.push(v)
+        this.siftUp(this.a.len() - 1)
+    }
+
+    func pop() {
+        if this.a.len() == 0 { return null }
+        let top = this.a[0]
+        let last = this.a.pop()
+        if this.a.len() > 0 {
+            this.a[0] = last
+            this.siftDown(0)
+        }
+        return top
+    }
+
+    func peek() {
+        if this.a.len() == 0 { return null }
+        return this.a[0]
+    }
+
+    func len() -> int {
+        return this.a.len()
+    }
+
+    func isEmpty() -> int {
+        if this.a.len() == 0 { return 1 }
+        return 0
+    }
+
+    func clear() -> void {
+        this.a = {}
+    }
+
+    # 按堆序做一次遍历（不排序，只保证父子关系）
+    func toArray() -> array {
+        return this.a
+    }
+
+    func toString() -> str {
+        if this.isMin == 1 { return f"MinHeap{this.a}" }
+        return f"MaxHeap{this.a}"
+    }
+}
+
+func newMinHeap() -> Heap {
+    let h = Heap()
+    h.isMin = 1
+    return h
+}
+
+func newMaxHeap() -> Heap {
+    let h = Heap()
+    h.isMin = 0
+    return h
+}
+
+# 用一堆数建堆，O(n)
+func heapify(array nums, int isMin) -> Heap {
+    let h = Heap()
+    h.isMin = isMin
+    h.a = nums
+    int i = h.a.len() / 2 - 1
+    while i >= 0 {
+        h.siftDown(i)
+        i--
+    }
+    return h
+}

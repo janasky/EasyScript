@@ -1,0 +1,19 @@
+array a = {10,20,30}
+for i, v in a {
+    print(f"{i}:{v}")
+}
+foreach i, str v in {"x","y"}:
+    print(f"{i}={v}")
+for idx, ch in "中文a" {
+    print(f"{idx}->{ch}")
+}
+array grid = {{1,2},{3,4}}
+for r, row in grid {
+    for c, cell in row {
+        print(f"[{r}][{c}]={cell}")
+    }
+}
+# 只写下标也行：i 仍是元素值，另一个变量省略不写
+int s = 0
+for i, v in a { s += i * v }
+print(f"s={s}")

@@ -1,0 +1,115 @@
+# ========== 位运算 / 三目 ==========
+int a = 0b1010
+print(a & 6)
+print(a | 1)
+print(a ^ 7)
+print(~a)
+print(a << 2)
+print(16 >> 2)
+print(a > 5 ? "大" : "小")
+
+# ========== 字符串点方法 ==========
+str s = "  Hello World  "
+print(s.trim())
+print(s.trim().upper())
+print(s.trim().lower())
+print("a,b,c".split(","))
+print("abc".replace("b", "X"))
+print("abc".contains("bc"))
+print("abc".find("c"))
+print("ab".repeat(3))
+print("abcdef".substr(1, 3))
+print("abc".startsWith("ab"))
+print("abc".endsWith("bc"))
+print("中文字".chars())
+print("a-b".split("-").join("+"))
+
+# ========== 字典 ==========
+dict d = {"name": "tom", age: 18}
+print(d["name"])
+print(d["age"] + 1)
+d["age"] = 20
+d["city"] = "xinchang"
+print(d)
+print(d.len())
+print(d.has("name"))
+print(d.keys())
+print(d.values())
+print(d.get("nope", "默认"))
+print(d.remove("city"))
+print(d)
+foreach k in d:
+    print("键 " + k)
+
+# ========== global / 块作用域 ==========
+int g = 1
+func bump() -> int {
+    global g
+    g = g + 1
+    return g
+}
+print(bump())
+print(bump())
+print(g)
+
+int outer1 = 1
+if 1 {
+    int inner = 2
+    outer1 = 3
+}
+print(outer1)
+
+# ========== switch fallthrough ==========
+func tag(n) -> str {
+    str r = ""
+    switch n {
+        case 1:
+            r += "one"
+            fallthrough
+        case 2:
+            r += "two"
+        case 3:
+            r += "three"
+        default:
+            r += "many"
+    }
+    return r
+}
+print(tag(1))
+print(tag(2))
+print(tag(5))
+
+# ========== 标签 ==========
+outer: for i = 0, i < 3, i++ {
+    for j = 0, j < 3, j++ {
+        if j == 1 {
+            continue outer
+        }
+        if i == 2 {
+            break outer
+        }
+        print(f"{i}-{j}")
+    }
+}
+
+# ========== do-while 缩进块 ==========
+int n = 0
+do
+    n++
+while n < 3
+print(n)
+
+# ========== null ==========
+str nothing = null
+print(nothing)
+print(nothing == null)
+print(null ? "真" : "假")
+
+# ========== 匿名函数 ==========
+print({1,2,3}.map(func(x) { return x * 10 }))
+print({1,2,3,4}.filter(func(x) { return x % 2 == 0 }))
+
+# ========== 链式 sort / 浮点相等 ==========
+array arr = {3, 1, 2}
+print(arr.sort().join(">"))
+print(0.1 + 0.2 == 0.3)

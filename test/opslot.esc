@@ -1,0 +1,45 @@
+// operator[] 返回 ptr：一个方法同时管读写（返回的是槽，不是值）
+class Vec {
+    array d = {1, 2, 3}
+    func [](int i) -> ptr {
+        return &d[i]
+    }
+}
+var v = Vec()
+print(v[0], v[2])
+v[1] = 99
+print(v.d)
+v[2] += 10
+print(v[2])
+v[0]++
+print(v.d)
+
+// 字典字段：连新键都能建
+class M {
+    dict m = {"a": 1}
+    func [](str k) -> ptr {
+        return &m[k]
+    }
+}
+var m = M()
+m["a"] = 7
+print(m.m)
+m["b"] = 8
+print(m.m["b"])
+
+// 嵌套容器
+class Grid {
+    array rows = {{1, 2}, {3, 4}}
+    func [](int r) -> ptr {
+        return &rows[r]
+    }
+}
+var g = Grid()
+g[1] = {9, 8}
+print(g.rows)
+
+// 普通 &变量[i] 仍然是老样子
+array plain = {5, 6}
+ptr pp = &plain[0]
+*pp = 50
+print(plain[0])

@@ -1,0 +1,65 @@
+# break / continue 测试
+
+# 1) break：i 到 3 就退出
+int i = 0
+while i < 5:
+    if i == 3:
+        break
+    print(i)
+    i = i + 1
+print("1 done")
+
+# 2) continue：跳过 2
+int j = 0
+while j < 5:
+    j = j + 1
+    if j == 2:
+        continue
+    print(j)
+print("2 done")
+
+# 3) 嵌套：break 只退内层
+int a = 0
+while a < 2:
+    int b = 0
+    while b < 5:
+        if b == 1:
+            break
+        print(f"a={a} b={b}")
+        b = b + 1
+    a = a + 1
+print("3 done")
+
+# 4) 花括号块里的 break
+int k = 0
+while 1 {
+    k = k + 1
+    if k > 2 { break }
+    print(k)
+}
+print("4 done")
+
+# 5) 单行 while 里 break
+int m = 0
+while m < 3: break
+print(f"5 m={m}")
+
+# 6) 不执行的分支里的 break 不算数
+if 0:
+    while 1:
+        break
+print("6 done")
+
+# 7) if/elif 里 continue
+int n = 0
+while n < 5:
+    n = n + 1
+    if n == 1:
+        print("one")
+    elif n == 2:
+        continue
+    else:
+        print(n)
+print("7 done")
+
+# 顶层 break 是错误，见 break_error.esc

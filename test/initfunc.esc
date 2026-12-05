@@ -1,0 +1,58 @@
+# init func(...)：结构体和类都支持，老的 func init(...) 也照旧
+struct Point {
+    int x
+    int y = 0
+    init func(int a, int b) {
+        this.x = a
+        this.y = b
+    }
+    func len2() -> int { return this.x * this.x + this.y * this.y }
+}
+
+Point p = Point(3, 4)
+print("struct: " + str(p.x) + "," + str(p.y) + "," + str(p.len2()))
+
+class Animal {
+    str name
+    init func(str n) {
+        this.name = n
+    }
+    func speak() -> str { return this.name }
+}
+
+class Dog : Animal {
+    str breed
+    init func(str n, str b) {
+        super.init(n)
+        this.breed = b
+    }
+    func speak() -> str { return super.speak() + "-" + this.breed }
+}
+
+Dog d = Dog("wang", "taidi")
+print("class: " + d.speak())
+
+struct Old {
+    int v
+    func init(int a) -> void { this.v = a }
+}
+Old o = Old(7)
+print("old: " + str(o.v))
+
+class Counter {
+    private int n = 0
+    static int made = 0
+    init func() {
+        Counter.made = Counter.made + 1
+        this.n = 1
+    }
+    func get() -> int { return this.n }
+}
+Counter c = Counter()
+print("mods: " + str(c.get()) + "," + str(Counter.made))
+
+struct HasInitField {
+    int init = 5
+}
+HasInitField h = HasInitField(9)
+print("field named init: " + str(h.init))

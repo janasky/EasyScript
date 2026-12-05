@@ -1,0 +1,36 @@
+func sum2<T>(array<T> xs) -> T {
+    T s = xs[0]
+    int i = 1
+    while i < xs.len() {
+        s = s + xs[i]
+        i++
+    }
+    return s
+}
+print(sum2({1, 2, 3}))
+print(sum2({1.5, 2.5}))
+print(sum2({"a", "b"}))
+
+func first<T>(T a, T b) -> T {
+    T x = a
+    return x
+}
+print(first(7, 8))
+print(first("x", "y"))
+
+func id2<T>(T a) -> T {
+    T t = a
+    return t
+}
+print(type(id2(1.5)))
+print(type(id2(3)))
+
+class Dog {
+    str nm = "wang"
+}
+func pick<T>(array<T> xs) -> T {
+    T one = xs[0]
+    return one
+}
+array<Dog> ds = {Dog()}
+print(pick(ds).nm)

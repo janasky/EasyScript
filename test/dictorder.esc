@@ -1,0 +1,31 @@
+# 字典按插入顺序走：打印 / keys / values / items / foreach / map / filter / pick / omit / invert
+var d = {"b": 2, "a": 1, "c": 3}
+print(d)
+print(d.keys())
+print(d.values())
+print(d.items())
+
+d["z"] = 26
+d.remove("a")
+print("after add/remove:", d)
+
+foreach k, v in d { print("iter", k, v) }
+d.forEach((k, v) => print("each", k, v))
+print("map:", d.map((k, v) => k + str(v)))
+print("filter:", d.filter((k, v) => v > 2))
+print("pick:", d.pick({"z", "b"}))
+print("omit:", d.omit({"b"}))
+print("invert:", d.invert())
+
+var e = d.clone()
+print("clone:", e)
+
+d.clear()
+d["y"] = 1
+d["x"] = 2
+print("refill:", d)
+
+# enum 也吃这一套：按声明顺序
+enum Color { RED, GREEN, BLUE }
+print(Color.keys())
+print(Color.name(1), Color.value("BLUE"), Color.name(99))

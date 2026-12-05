@@ -1,0 +1,29 @@
+func arr_min(array arr) -> int {
+    int min = arr[0]
+    int size = arr.len()
+    int index = 0
+    while index < size {
+        if arr[index] < min {
+            min = arr[index]
+        }
+        index += 1
+    }
+    return min
+}
+
+func sort(array arr) -> array {
+    array a = arr.clone()
+    array ans = {}
+    int size = a.len()
+    int index = 0
+    while index < size {
+        int min = arr_min(a)
+        int min_index = a.indexOf(min)
+        ans.push(min)
+        a.remove(min_index)
+        index += 1
+    }
+    return ans
+}
+
+print(sort({5, 2, 9, 1, 5, 6}))

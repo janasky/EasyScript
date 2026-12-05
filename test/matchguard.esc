@@ -1,0 +1,46 @@
+# match：块体 + 绑定守卫
+var x = 1
+var r = match x {
+    1: { var t = 5; t * 2 }
+    default: 0
+}
+print(r)
+
+func cls(int n) -> str {
+    return match n {
+        n if n > 100: "huge"
+        n if n > 10: "big"
+        n if n > 0: "small"
+        default: "none"
+    }
+}
+print(cls(500), cls(50), cls(5), cls(-1))
+
+func twice(int n) -> int {
+    return match n {
+        n if n > 10: { var m = n * 2; m + 1 }
+        default: 0
+    }
+}
+print(twice(20), twice(1))
+
+# 块体里最后一条表达式才是值，前面的是副作用
+var side = 0
+var q = match 1 {
+    1: { side = 99; side + 1 }
+    default: -1
+}
+print(q, side)
+
+# 守卫沿用外层变量
+var limit = 5
+func over(int n) -> bool {
+    return match n {
+        m if m > limit: true
+        default: false
+    }
+}
+print(over(9), over(2))
+
+# 无命中给 null
+print(match 42 { 1: "a" })

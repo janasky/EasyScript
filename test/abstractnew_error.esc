@@ -1,0 +1,6 @@
+# 负例：抽象类不能实例化
+abstract class Animal {
+    func speak() -> str
+}
+Animal a = Animal()
+print(a.speak())

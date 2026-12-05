@@ -1,0 +1,8 @@
+import "../lib/math.esc" as m
+print("hello, 打包测试")
+print("args=", args, "argc=", argc)
+print(m.sqrt(9.0))
+for i in {1,2,3} {
+    if i == 2 { continue }
+    print("i=" + i)
+}

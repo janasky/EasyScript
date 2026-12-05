@@ -1,0 +1,124 @@
+# 标准容器：栈 / 队列 / 双端队列 / 堆 / 位集合 / 列表
+import "../lib/stack.esc" as stack
+import "../lib/queue.esc" as queue
+import "../lib/deque.esc" as deque
+import "../lib/heap.esc" as heap
+import "../lib/bitset.esc" as bs
+import "../lib/list.esc" as list
+
+# ===== 栈：后进先出 =====
+let s = stack.newStack()
+s.push(1)
+s.push(2)
+s.push(3)
+print(s.len(), s.peek())
+print(s.pop())
+print(s.toArray())
+print(s.isEmpty())
+s.clear()
+print(s.isEmpty(), s.pop())
+
+# 括号匹配：栈的典型用法
+func balanced(str text) -> int {
+    let st = stack.newStack()
+    int i = 0
+    while i < text.len() {
+        str c = text[i]
+        if c == "(" { st.push(c) }
+        elif c == ")" {
+            if st.isEmpty() == 1 { return 0 }
+            st.pop()
+        }
+        i++
+    }
+    if st.isEmpty() == 1 { return 1 }
+    return 0
+}
+print(balanced("(a(b)c)"), balanced("(a(b)c"))
+
+# ===== 队列：先进先出 =====
+let q = queue.newQueue()
+q.push(1)
+q.push(2)
+q.push(3)
+print(q.len(), q.front(), q.back())
+print(q.pop(), q.pop())
+print(q.toArray(), q.len())
+
+# 压很多次再取，验证队头压缩不丢数据
+let q2 = queue.newQueue()
+int i = 0
+while i < 200 {
+    q2.push(i)
+    i++
+}
+i = 0
+int sum = 0
+while q2.isEmpty() == 0 {
+    sum += q2.pop()
+    i++
+}
+print(i, sum)
+
+# ===== 双端队列：两头都能进出 =====
+let d = deque.newDeque()
+d.pushBack(2)
+d.pushBack(3)
+d.pushFront(1)
+print(d.toArray())
+print(d.front(), d.back(), d.get(1))
+print(d.popFront(), d.popBack(), d.toArray())
+
+# ===== 堆：优先队列 =====
+let h = heap.newMinHeap()
+array nums = {5, 1, 4, 2, 3, 9, 0}
+i = 0
+while i < nums.len() {
+    h.push(nums[i])
+    i++
+}
+array out = {}
+while h.isEmpty() == 0 {
+    out.push(h.pop())
+}
+print(out)
+
+let mx = heap.newMaxHeap()
+i = 0
+while i < nums.len() {
+    mx.push(nums[i])
+    i++
+}
+out = {}
+while mx.isEmpty() == 0 {
+    out.push(mx.pop())
+}
+print(out)
+
+# 用一堆数直接建堆
+let hh = heap.heapify({7, 3, 5, 1}, 1)
+print(hh.peek(), hh.len())
+
+# ===== 位集合 =====
+let b = bs.newBitSet(64)
+b.set(1)
+b.set(5)
+b.set(63)
+print(b.count(), b.get(5), b.get(6))
+b.flip(5)
+print(b.toArray(), b.count())
+b.clearBit(1)
+print(b.toArray(), b.isEmpty())
+
+# ===== 列表：按位置增删 =====
+let l = list.listOf({1, 2, 3})
+l.insertAt(1, 9)
+print(l.toString())
+print(l.removeAt(0), l.indexOf(3), l.len())
+l.sort()
+print(l.join(","))
+print(l.map(func(x) { return x * 2 }))
+print(l.filter(func(x) { return x > 2 }))
+
+let empty = list.newList()
+print(empty.isEmpty(), empty.first(), empty.removeAt(0))

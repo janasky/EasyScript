@@ -1,0 +1,13 @@
+# string 类型别名 + 一行声明多个变量
+string s = "abc"
+print(s, s.len())
+int a = 1, b = 2, c
+print(a, b, c)
+float f1 = 1.5, f2 = 2.5
+print(f1 + f2)
+str t = 123, u = 456
+print(t + u)
+array p = {1}, q = {2, 3}
+print(p, q)
+bool ok = 1, no = 0
+print(ok, no)

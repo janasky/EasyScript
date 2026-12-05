@@ -1,0 +1,2 @@
+const int version = 2
+func twice(int x) -> int { return x * 2 }

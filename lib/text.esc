@@ -1,0 +1,192 @@
+﻿# EasyScript 文本处理库
+# import "../lib/text.esc" as text
+
+# 模板替换：tpl("hi {name}", {"name": "esc"}) → "hi esc"，缺的键原样保留
+func tpl(str templ, dict vars) -> str {
+    str out = ""
+    int i = 0
+    while i < templ.len() {
+        str c = templ[i:i + 1]
+        if c == "{" {
+            int e = i
+            while e < templ.len() && templ[e:e + 1] != "}" { e++ }
+            if e < templ.len() {
+                str key = templ[i + 1:e]
+                if vars.has(key) {
+                    out = out + str(vars[key])
+                    i = e + 1
+                    continue
+                }
+            }
+        }
+        out = out + c
+        i++
+    }
+    return out
+}
+
+func wordCount(str s) -> int {
+    str t = s.replace("\n", " ").replace("\t", " ").replace("\r", " ")
+    array parts = t.split(" ")
+    int n = 0
+    int i = 0
+    while i < parts.len() {
+        if parts[i].trim().len() > 0 { n++ }
+        i++
+    }
+    return n
+}
+
+func countChar(str s, str c) -> int {
+    int n = 0
+    int i = 0
+    while i < s.len() {
+        if s[i:i + 1] == c { n++ }
+        i++
+    }
+    return n
+}
+
+# 按宽度折行，尽量在空格处断
+func wrap(str s, int width) -> array {
+    array out = {}
+    if width <= 0 { out.push(s); return out }
+    array words = s.split(" ")
+    str line = ""
+    int i = 0
+    while i < words.len() {
+        str w = words[i]
+        if line.len() == 0 { line = w }
+        elif line.len() + 1 + w.len() <= width { line = line + " " + w }
+        else {
+            out.push(line)
+            line = w
+        }
+        i++
+    }
+    if line.len() > 0 { out.push(line) }
+    return out
+}
+
+func truncate(str s, int n, str tail) -> str {
+    if s.len() <= n { return s }
+    if n <= 0 { return tail }
+    return s[0:n] + tail
+}
+
+func slug(str s) -> str {
+    str low = s.lower().trim()
+    str out = ""
+    int dash = 0
+    int i = 0
+    while i < low.len() {
+        str c = low[i:i + 1]
+        if (c >= "a" && c <= "z") || (c >= "0" && c <= "9") {
+            out = out + c
+            dash = 0
+        } else {
+            if out.len() > 0 && dash == 0 {
+                out = out + "-"
+                dash = 1
+            }
+        }
+        i++
+    }
+    while out.len() > 0 && out[out.len() - 1:out.len()] == "-" { out = out[0:out.len() - 1] }
+    return out
+}
+
+func escapeHtml(str s) -> str {
+    str r = s.replace("&", "&amp;")
+    r = r.replace("<", "&lt;")
+    r = r.replace(">", "&gt;")
+    r = r.replace("\"", "&quot;")
+    return r
+}
+
+func unescapeHtml(str s) -> str {
+    str r = s.replace("&lt;", "<")
+    r = r.replace("&gt;", ">")
+    r = r.replace("&quot;", "\"")
+    r = r.replace("&amp;", "&")
+    return r
+}
+
+func center(str s, int w) -> str {
+    int pad = w - s.len()
+    if pad <= 0 { return s }
+    int left = pad / 2
+    int right = pad - left
+    str l = ""
+    str r = ""
+    int i = 0
+    while i < left { l = l + " "; i++ }
+    i = 0
+    while i < right { r = r + " "; i++ }
+    return l + s + r
+}
+
+# 右侧补空格到指定宽度
+func _pad(str s, int w) -> str {
+    str r = s
+    while r.len() < w { r = r + " " }
+    return r
+}
+
+# 简单表格：headers + rows，返回字符串数组（每行一条）
+func table(array headers, array rows) -> array {
+    array widths = {}
+    int i = 0
+    while i < headers.len() {
+        widths.push(headers[i].len())
+        i++
+    }
+    i = 0
+    while i < rows.len() {
+        array row = rows[i]
+        int j = 0
+        while j < row.len() && j < widths.len() {
+            str cell = str(row[j])
+            if cell.len() > widths[j] { widths[j] = cell.len() }
+            j++
+        }
+        i++
+    }
+    array out = {}
+    str line = ""
+    i = 0
+    while i < headers.len() {
+        str cell = _pad(str(headers[i]), widths[i])
+        if i > 0 { line = line + "  " }
+        line = line + cell
+        i++
+    }
+    out.push(line)
+    str sep = ""
+    i = 0
+    while i < widths.len() {
+        str s = ""
+        int k = 0
+        while k < widths[i] { s = s + "-"; k++ }
+        if i > 0 { sep = sep + "  " }
+        sep = sep + s
+        i++
+    }
+    out.push(sep)
+    i = 0
+    while i < rows.len() {
+        array row = rows[i]
+        str ln = ""
+        int j = 0
+        while j < row.len() {
+            str cell = str(row[j])
+            if j < widths.len() { cell = _pad(cell, widths[j]) }
+            if j > 0 { ln = ln + "  " }
+            ln = ln + cell
+            j++
+        }
+        out.push(ln)
+        i++
+    }
+    return out
+}

@@ -1,0 +1,76 @@
+# EasyScript 格式化库
+# import "../lib/fmt.esc" as f
+
+# 保留 n 位小数（四舍五入），返回字符串
+func fixed(float x, int n) -> str {
+    float v = x
+    int neg = 0
+    if v < 0.0 { neg = 1; v = -v }
+    int scale = 1
+    int i = 0
+    while i < n {
+        scale = scale * 10
+        i++
+    }
+    int iv = int(v * scale + 0.5)
+    str s = "" + iv
+    if n > 0 {
+        while s.len() <= n {
+            s = "0" + s
+        }
+        s = s[0:s.len() - n] + "." + s[s.len() - n:]
+    }
+    if neg == 1 { return "-" + s }
+    return s
+}
+
+# 千分位：1234567 -> 1,234,567
+func comma(int n) -> str {
+    int v = n
+    int neg = 0
+    if v < 0 { neg = 1; v = -v }
+    str s = "" + v
+    str r = ""
+    int cnt = 0
+    int i = s.len() - 1
+    while i >= 0 {
+        r = s[i:i + 1] + r
+        cnt++
+        if cnt % 3 == 0 && i > 0 { r = "," + r }
+        i--
+    }
+    if neg == 1 { return "-" + r }
+    return r
+}
+
+func percent(float x, int n) -> str {
+    return fixed(x * 100.0, n) + "%"
+}
+
+func humanSize(int bytes) -> str {
+    array units = {"B", "KB", "MB", "GB", "TB"}
+    float v = 1.0 * bytes
+    int i = 0
+    while v >= 1024.0 && i < 4 {
+        v = v / 1024.0
+        i++
+    }
+    return fixed(v, 1) + " " + units[i]
+}
+
+# 宽度对齐（左补空格）
+func alignRight(str s, int w) -> str {
+    str r = s
+    while r.len() < w {
+        r = " " + r
+    }
+    return r
+}
+
+func alignLeft(str s, int w) -> str {
+    str r = s
+    while r.len() < w {
+        r = r + " "
+    }
+    return r
+}

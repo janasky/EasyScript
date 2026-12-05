@@ -1,0 +1,20 @@
+int a, b
+print(a, b)
+
+int c, d = 3, 4
+print(c, d)
+
+int e = 1, f = 2, g
+print(e, f, g)
+
+float x, y = 1.5, 2.5
+print(x, y)
+
+str s, t
+print("[" + s + "][" + t + "]")
+
+array p, q = {1}, {2, 3}
+print(p, q)
+
+var u, v = 9, 10
+print(u, v)

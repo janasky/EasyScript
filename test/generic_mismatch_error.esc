@@ -1,0 +1,3 @@
+# 同一个 T 收到 int 和 str：报错
+func same<T>(T a, T b) { return 1 }
+print(same(1, "a"))

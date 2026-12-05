@@ -1,0 +1,41 @@
+# 多级下标写回：中间那一级问 operator[] 的读版本，要返回 ptr 才写得回去
+class Grid {
+    array rows = {{1, 2}, {3, 4}}
+    func [](int i) -> ptr { return &this.rows[i] }
+    func [](int i, array v) { this.rows[i] = v }
+}
+var g = Grid()
+print(g[1][0])
+g[1][0] = 9
+print(g.rows)
+g[1] = {7, 8}
+print(g.rows)
+
+# 顶层 operator[] 返回 ptr：函数帧出栈之后照样能读能写
+class Box { array d = {1, 2, 3} }
+operator[](Box b, int i) -> ptr { return &b.d[i] }
+var x = Box()
+print(x[1])
+x[1] = 42
+print(x.d)
+x[0] += 5
+print(x.d)
+
+# 多参下标 v[a, b]：读两个版本按参数个数挑
+class Lookup {
+    dict d = {"a": 1}
+    func [](str k, int def) -> int {
+        if this.d.has(k): return this.d[k]
+        return def
+    }
+    func [](str k, int def, int v) { this.d[k] = v }
+}
+var l = Lookup()
+print(l["a", 0])
+print(l["zz", 7])
+l["a", 0] = 5
+print(l["a", 0])
+l["a", 0] += 10
+print(l["a", 0])
+l["zz", 9] = 7
+print(l["zz", 0])

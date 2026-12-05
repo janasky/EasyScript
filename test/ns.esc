@@ -1,0 +1,4 @@
+import "_mods/mod_a.esc" as ma
+print(ma.version)
+print(ma.twice(5))
+print(ma["version"])

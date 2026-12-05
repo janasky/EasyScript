@@ -1,0 +1,12 @@
+# 空数组上取值：pop / min / max / first / last 都给 null，不报错
+array e = {}
+print(e.pop(), e.min(), e.max(), e.first(), e.last())
+print(e.len())
+
+# 有元素时照常
+array a = {3, 1}
+print(a.min(), a.max(), a.pop(), a)
+
+# 空字典取不存在的键也走同一个 null
+dict d = {}
+print(d["nope"], d.name(1), d.value("nope"))

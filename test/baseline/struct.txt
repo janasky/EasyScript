@@ -1,0 +1,22 @@
+﻿Point{x: 1, y: 2}
+1
+16
+99
+99 1
+Point{x: 1, y: 2}
+Box{h: 5, tag: box, w: 2}
+Box{h: 5, tag: box, w: 7}
+Rect{h: 4, w: 3} 12
+Rect{h: 5, w: 4} 20
+Rect{h: 10, w: 8}
+true
+false
+false
+Point{x: 4, y: 6}
+Line{a: Point{x: 0, y: 0}, b: Point{x: 3, y: 4}}
+25
+3
+Bag{items: [1, 2, 3], meta: {k: v}}
+[1, 2, 3, 4]
+{k: v, n: 2}
+99

@@ -1,0 +1,44 @@
+# 闭包按引用捕获：闭包和外层变量共用同一份存储
+var n = 1
+let inc = func() { n = n + 1
+    return n }
+print(inc(), inc())
+print(n)
+
+# 外层改，闭包立刻看到
+var m = 10
+let peek = func() { return m }
+m = 99
+print(peek())
+
+# 每次调用 makeCounter 各有各的 c
+func makeCounter() {
+    var c = 0
+    return func() { c = c + 1
+        return c }
+}
+let a = makeCounter()
+let b = makeCounter()
+print(a(), a(), b())
+print(a())
+
+# 两个闭包共享同一个变量
+var box = 5
+let f1 = func() { box = box + 100 }
+let f2 = func() { return box }
+f1()
+print(f2())
+
+# 循环里创建的闭包：各轮各管各的，且不会把容器写坏
+var arr = {}
+for j in 0..3 {
+    arr.push(j)
+}
+print(arr, len(arr))
+
+var fns = {}
+for k in 0..3 {
+    fns.push(func() { return k * 10 })
+}
+print(len(fns))
+print(fns[0](), fns[1](), fns[2]())

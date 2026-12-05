@@ -1,0 +1,35 @@
+array a = {1,2,3}
+# 死分支里的方法不执行
+if 0 { a.push(99) }
+print(a)
+
+# f-string 里用方法
+print(f"长度={a.len()} 和={a.sum()}")
+
+# 数组按引用传：函数里 push 会改到调用方那个数组
+func addAll(arr) -> array {
+    arr.push(4)
+    return arr
+}
+print(addAll(a))
+print(a)
+
+# 函数名当值
+func sq(x) -> int { return x*x }
+print(sq)
+array f = {sq}
+print(f)
+
+# 二维数组按第一列排序
+array rows = {{3,"c"},{1,"a"},{2,"b"}}
+rows.sort()
+print(rows)
+
+# 空数组上安全的方法
+array e = {}
+print(e.sum())
+print(e.len())
+print("[" + e.join("-") + "]")
+print(e.map(sq))
+
+# 对字符串用数组方法、空数组取 min/pop 见 arredge_error.esc / emptyarray_error.esc

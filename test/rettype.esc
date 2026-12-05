@@ -1,0 +1,19 @@
+# -> bool：返回值转成真的 true/false（打印也是 true/false）
+func isBig(int n) -> bool { return n > 10 }
+print(isBig(20), isBig(3))
+
+# -> func：返回函数值，能当值存、能再调用、能当回调
+func double(int x) -> int { return x * 2 }
+func pick() -> func {
+    return double
+}
+var f = pick()
+print(f(21))
+var arr = {1, 2}
+print(arr.map(pick()))
+
+class Holder {
+    func get() -> func { return double }
+}
+var h = Holder()
+print(h.get()(5))

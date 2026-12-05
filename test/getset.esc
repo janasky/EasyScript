@@ -1,0 +1,32 @@
+# getter / setter：get x / set x 写成属性，方法体内裸字段名直接读改
+class Box {
+    private int _v = 0
+    func get v() -> int { return _v }
+    func set v(int x) { _v = x * 10 }
+    func bump(int n) -> void { _v = _v + n }
+}
+Box b = Box()
+b.v = 3
+print(b.v)
+b.bump(5)
+print(b.v)
+
+# 参数和字段同名：参数优先，字段要写 this.
+class Same {
+    int v = 1
+    func get big() -> int { return v * 100 }
+    func set big(int v) { this.v = v }
+}
+Same sm = Same()
+print(sm.big)
+sm.big = 7
+print(sm.big)
+
+# getter 里也能调别的方法
+class T {
+    int n = 2
+    func square() -> int { return n * n }
+    func get sq() -> int { return this.square() }
+}
+T t = T()
+print(t.sq)

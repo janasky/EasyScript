@@ -1,0 +1,10 @@
+// 负例：只定义了读版本，写回必须报错，不能静默丢掉
+class S {
+    array d = {1, 2, 3}
+    func [](int i) -> int {
+        return d[i]
+    }
+}
+var s = S()
+print(s[1])
+s[1] = 9

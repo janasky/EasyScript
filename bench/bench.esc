@@ -1,0 +1,35 @@
+# EasyScript 基准：每项固定次数，打印毫秒。数字只和本机有关，
+# 用来对比「改了解释器之后快慢有没有变化」，不参与 run_all 的通过判定。
+func add(a, b) -> int { return a + b }
+func fib(n) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }
+
+int t0 = 0
+int s = 0
+
+t0 = nowMs()
+for i = 0, i < 300000, i++ { s = s + i % 7 }
+print(format("循环 30 万次       : %5d ms  (%d)", nowMs() - t0, s))
+
+t0 = nowMs()
+int r = 0
+for i = 0, i < 200000, i++ { r = add(r, 1) }
+print(format("函数调用 20 万次   : %5d ms  (%d)", nowMs() - t0, r))
+
+t0 = nowMs()
+array a = {}
+for i = 0, i < 200000, i++ { a.push(i) }
+print(format("数组 push 20 万    : %5d ms  (len=%d)", nowMs() - t0, a.len()))
+
+t0 = nowMs()
+dict d = {}
+for i = 0, i < 20000, i++ { d[str(i)] = i }
+print(format("字典写入 2 万      : %5d ms  (size=%d)", nowMs() - t0, d.len()))
+
+t0 = nowMs()
+str txt = ""
+for i = 0, i < 2000, i++ { txt = txt + "x" }
+print(format("字符串拼接 2 千    : %5d ms  (len=%d)", nowMs() - t0, txt.len()))
+
+t0 = nowMs()
+int f = fib(22)
+print(format("递归 fib(22)       : %5d ms  (%d)", nowMs() - t0, f))
