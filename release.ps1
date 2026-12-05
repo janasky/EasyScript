@@ -65,14 +65,18 @@ if ($Build) {
         }
         $gargs = @('esc.cpp')
         if (Test-Path 'esc.res.o') { $gargs += 'esc.res.o' }
-        $gargs += @('-o', 'esc.exe', '-std=c++17', '-O2', '-static', '-static-libgcc', '-static-libstdc++', '-Wl,--stack,33554432')
+        # 先编到 esc_new.exe，成了才替换 esc.exe，编译失败不会把旧 exe 弄坏
+        $gargs += @('-o', 'esc_new.exe', '-std=c++17', '-O2', '-static', '-static-libgcc', '-static-libstdc++', '-Wl,--stack,33554432')
         & g++ @gargs
-        if ($LASTEXITCODE -ne 0) { throw 'g++ 编译失败' }
+        if ($LASTEXITCODE -ne 0) { throw 'g++ 编译失败（esc.exe 保持原样）' }
+        Get-Process esc -ErrorAction SilentlyContinue | Stop-Process -Force
+        Copy-Item 'esc_new.exe' 'esc.exe' -Force
+        Remove-Item 'esc_new.exe' -Force
         Say ("编译成功：" + (Get-Item 'esc.exe').Length + " 字节")
     } finally { Pop-Location }
 
     Step '全量回归'
-    & (Join-Path $root 'run_all.ps1') | Select-Object -Last 3 | ForEach-Object { Say $_ }
+    & (Join-Path $root 'run_all.ps1')
     if ($LASTEXITCODE -ne 0) { throw '有用例没通过，先修再发' }
 }
 
@@ -134,6 +138,10 @@ else {
 
 # ---------------- 8. Release + 资产 ----------------
 Step 'GitHub Release'
+if ($NoPush) {
+    Say "已跳过（-NoPush）：zip 在 $zipPath，tag $tag 在本地，推上去后不带 -NoPush 再跑一次就会发 Release"
+    return
+}
 if ($DryRun) {
     Say "（DryRun：POST /repos/$owner/$repo/releases，tag $tag，资产 $zipName）"
     Say '完成（什么都没改）'
