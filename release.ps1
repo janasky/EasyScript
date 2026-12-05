@@ -15,7 +15,8 @@ param(
     [string]$Notes = '',
     [switch]$Force,
     [switch]$NoPush,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$SkipDirty      # 工作区里有你自己的临时改动（示例脚本之类）也照样发
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,8 +104,13 @@ $dirty = git status --porcelain --untracked-files=no
 if ($dirty) {
     Say '有未提交的改动：'
     $dirty | Select-Object -First 10 | ForEach-Object { Say "  $_" }
-    if (-not $DryRun) { throw '先 commit 再发版（git add -A; git commit -m "..."）' }
-    Say '（DryRun：继续只打印计划）'
+    if ($DryRun) {
+        Say '（DryRun：继续只打印计划）'
+    } elseif ($SkipDirty) {
+        Say '（-SkipDirty：照常发，改动不进包）'
+    } else {
+        throw '先 commit 再发版（git add -A; git commit -m "..."），或者加 -SkipDirty 跳过这项检查'
+    }
 } else { Say '干净' }
 
 # ---------------- 5. 打 zip ----------------
