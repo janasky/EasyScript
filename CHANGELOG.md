@@ -2,6 +2,13 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 扩展 0.9.2 — 2026-12-06
+
+只动 VS Code 扩展，esc 本体没变。
+
+- 0.9.1：语法补 `comment.line.double-slash.esc`（`//` 行注释以前完全没被识别）；`package.json` 加 `contributes.configurationDefaults`，`//`、`#`、`/* */` 三类注释强制斜体
+- 0.9.2：`autoClosingPairs` 加 `/*` → `*/` 自动补全；`surroundingPairs` 加块注释包裹；`comments.lineComment` 改 `//` 并补 `blockComment`，`Ctrl+/` 与 `Shift+Alt+A` 可用
+- 单测 `[12]` 注释高亮与斜体、`[13]` 块注释自动补全，共 12 项；全套 101 项通过
 ## 0.22.5 — 2026-12-06
 
 ### 语言

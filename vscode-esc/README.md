@@ -2,13 +2,19 @@
 
 给 `.esc` 文件提供：
 
-- 语法高亮（关键字 / 类型 / 内置函数 / 运算符 / 数字 / 字符串 / `#` 注释）
+- 语法高亮（关键字 / 类型 / 内置函数 / 运算符 / 数字 / 字符串 / `//`、`#`、`/* */` 三种注释，注释强制斜体）
 - 高亮细节：`=>`（箭头函数）、`defer`、`static` 局部、`get`/`set` 访问器、`abstract`/`interface`、`reXxx` 正则内置、`?.`、`...`、`..` 区间、`=~`/`!~`、`using`、`namespace`、`match`、`yield`、`step`
 - 括号自动配对与缩进
 - 40 个代码片段：`if` `ife` `elif` `while` `for` `foreach` `func` `struct` `class` `import` `arrow` `defer` `getter` `setter` `staticvar` `namedarg` `abstract` `interface` `opover` `multassign` `multiret` `regex` `namespace` `match` `generic` …
 - 语言服务（`extension.js`，不依赖 npm 包）：诊断、补全、格式化、断点调试入口、跳转定义、悬停、文档大纲
 - 文件图标主题 `EasyScript Icons`：`.esc` 蓝底白 E，另配代码 / 文本 / 配置 / 网页 / 图片 / 脚本与文件夹图标
 
+## 0.9.2 新增（注释）
+
+- **`//` 终于有高亮了**：语法文件之前只认 `#` 和 `/* */`，`// xxx` 根本没被当注释，所以既不变灰也不斜体。
+- **注释强制斜体**：`contributes.configurationDefaults` 里给 `[esc]` 定死 `fontStyle: italic`，不再看主题脸色（Dark+ 默认注释不是斜体）。
+- **`/*` 自动补 `*/`**：`autoClosingPairs` 加 `{"open": "/*", "close": "*/"}`，打完 `/*` 光标直接落在中间。
+- **整块注释**：选中若干行按 `Shift+Alt+A` 包成 `/* … */`，选中再打 `/*` 也能包裹；`Ctrl+/` 现在打 `//`（原来是 `#`）。
 ## 0.6.0 新增
 
 **补全补强**（`.` 上真的知道你要什么）
