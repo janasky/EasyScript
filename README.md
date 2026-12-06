@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.24.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.25.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -826,8 +826,10 @@ print(same(1, 2.5))    # ok：int 和 float 都算 num
 print(same(1, "a"))    # error: same: generic T was num (from a), but got str for b
 ```
 
-**单态化**：实参能推出全部 `T` 时，每次调用都拿一份按这个调用点定制的函数体，`T` 换成了具体类型
-（`int` / `float` / `str` / 类名 …）。所以函数体里 `T` 能当类型名用，可以声明变量：
+**单态化**：实参能推出全部 `T` 时，这个**类型组合**会有自己的一份专门函数体，`T` 换成具体类型
+（`int` / `float` / `str` / 类名 …）。同一组合只生成一次，之后同类型调用直接复用这份实例（不再重复替换 token，
+也不每次拷贝函数定义）；`--profile` 里能分别看到 `sum2<int>`、`sum2<str>` 各算各的耗时。
+所以函数体里 `T` 能当类型名用，可以声明变量：
 
 ```esc
 func sum2<T>(array<T> xs) -> T {

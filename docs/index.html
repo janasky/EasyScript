@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.24.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.25.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.24.0-win64.zip">下载 esc-0.24.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.25.0-win64.zip">下载 esc-0.25.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -287,7 +287,7 @@ fib(20) = 6765</code></pre>
     <div class="grid">
       <div class="card"><span class="tag">OOP</span><h4>类、继承、接口</h4><p><span>多继承按字段摊平、方法先左后右查找；<code>abstract</code> / <code>interface</code> 有真正的实现检查。</span></p></div>
       <div class="card"><span class="tag">重载</span><h4>运算符重载</h4><p><span><code>operator+</code>、<code>operator[]</code>、<code>operator()</code>、<code>??</code>、位运算全都能接管；<code>+=</code> 自动复用 <code>+</code>。</span></p></div>
-      <div class="card"><span class="tag">泛型</span><h4>类 / 方法 / 显式实参</h4><p><span>泛型函数、泛型类 <code>Box&lt;T&gt;</code>、泛型方法 <code>id&lt;T&gt;</code>、显式类型实参 <code>first&lt;str&gt;()</code>；每个具体类型各造一份，同一次调用里 <code>T</code> 必须同类值。</span></p></div>
+      <div class="card"><span class="tag">泛型</span><h4>单态化：每个类型一份实例</h4><p><span>泛型函数、泛型类 <code>Box&lt;T&gt;</code>、泛型方法、显式类型实参 <code>first&lt;str&gt;()</code>；同一模板 + 同一组类型只特化一次，实例名带后缀（<code>sum2&lt;int&gt;</code>），<code>--profile</code> 里各算各的耗时。</span></p></div>
       <div class="card"><span class="tag">生成器</span><h4>惰性 yield</h4><p><span>跑在 Win32 fiber 上，<code>next()</code> 才往前跑；<code>for in</code> 边取边跑，方法里也一样。</span></p></div>
       <div class="card"><span class="tag">指针</span><h4>可写槽 ptr</h4><p><span><code>func [](int i) -> ptr</code> 返回真能写的槽，<code>g[1][0] = 9</code> 这种链式写回能用。</span></p></div>
       <div class="card"><span class="tag">模块</span><h4>import + 命名空间</h4><p><span><code>import "json.esc" as j</code>；自动去 <code>lib/</code> 找；<code>export</code> 控制什么可见，类也不例外。</span></p></div>
@@ -446,11 +446,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
   <section id="download">
     <h2>Download</h2>
     <div class="dl">
-      <h3>esc-0.24.0-win64.zip</h3>
+      <h3>esc-0.25.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.24.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.24.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.25.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.25.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

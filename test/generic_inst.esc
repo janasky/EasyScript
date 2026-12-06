@@ -1,0 +1,25 @@
+// 泛型单态化：同一模板对不同类型各一份实例，交替调用互不干扰
+func addOne<T>(T x) -> T {
+    T v = x
+    return v + 1
+}
+print(addOne(1))
+print(addOne("a"))
+print(addOne(2.5))
+print(addOne(1))
+print(addOne("a"))
+
+class Dog { str nm = "wang" }
+func show<T>(T a) -> str {
+    T b = a
+    return "got " + b.nm
+}
+print(show(Dog()))
+
+func headOf<T>(array<T> xs) -> T {
+    T v = xs[0]
+    return v
+}
+print(headOf({9, 8, 7}))
+print(headOf({"x", "y"}))
+print(headOf({1.5, 2.5}))

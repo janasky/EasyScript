@@ -1389,7 +1389,12 @@ struct FuncDef {
     std::vector<std::string> paramTypeName;                  // 形参类型描述："T" / "array<T>" / "int" / ""（没写）
     bool hasYield = false;                                   // 函数体里有 yield：调用时只造生成器，不执行
 };
-std::vector<FuncDef> funcs;
+// deque 而不是 vector：扩容不搬已有元素，调用点可以放心拿着 FuncDef 的引用
+std::deque<FuncDef> funcs;
+
+// 泛型单态化的实例表：同一 (模板, 类型绑定) 只特化一次，之后反复调用直接复用这份
+std::deque<FuncDef> g_specInsts;
+std::map<std::string, size_t> g_specIndexOf;
 
 // -> func(int, str) -> bool 的返回值检查：必须是函数值，参数个数要能对得上。
 // 参数类型只做展示（值是 Variant），不强制转换。
@@ -12611,14 +12616,14 @@ bool Parser::tryCallFunc(Variant &out)
         return true;
     }
 
-    FuncDef def = funcs[fidx];   // 拷一份：防止重放时函数表变长把引用弄废
+    FuncDef *dfp = &funcs[fidx];   // deque 扩容不搬元素，指针一直有效；泛型会改指向单态化实例
 
     // 命名实参：按形参名重排到位，缺的走默认值
     std::vector<char> given;
     if (anyNamed)
     {
         std::vector<std::string> pnames;
-        for (auto &p : def.params) pnames.push_back(p.second);
+        for (auto &p : dfp->params) pnames.push_back(p.second);
         if (!arrangeNamedArgs(nm, pnames, args, namedArgs, given, &argSlots, &namedSlots))
         {
             out = Variant();
@@ -12626,33 +12631,59 @@ bool Parser::tryCallFunc(Variant &out)
         }
     }
 
-    // 泛型：先推断 T 的绑定；能推全就换成这个调用点的特化版本（单态化），
+    // 泛型单态化：推断 T 的绑定，能推全就用（或建）这个类型组合的专用实例——
+    // 同一个模板 + 同一组类型只特化一次，之后每次调用直接复用，不再重复替换 token。
     // 这样函数体里 T 也能当类型名用（T s = xs[0]）；推不全就保持动态版，只做一致性检查
-    if (g_exec && !def.typeParams.empty())
+    if (g_exec && !dfp->typeParams.empty())
     {
         std::map<std::string, std::string> bnd;
         if (!targs.empty())          // 调用点写明了：first<int>(xs)
         {
-            if (targs.size() != def.typeParams.size())
+            if (targs.size() != dfp->typeParams.size())
             {
                 perr("%s takes %d type argument(s), but %d given\n", nm.c_str(),
-                     (int)def.typeParams.size(), (int)targs.size());
+                     (int)dfp->typeParams.size(), (int)targs.size());
                 out = Variant();
                 return true;
             }
-            for (size_t k = 0; k < targs.size(); k++) bnd[def.typeParams[k]] = targs[k];
+            for (size_t k = 0; k < targs.size(); k++) bnd[dfp->typeParams[k]] = targs[k];
         }
-        std::string gerr = inferGenericArgs(def, args, bnd);
+        std::string gerr = inferGenericArgs(*dfp, args, bnd);
         if (!gerr.empty())
         {
             perr("%s: %s\n", nm.c_str(), gerr.c_str());
             out = Variant();   // 类型都对不上，别再进函数体刷一堆 undefined var
             return true;
         }
-        if (genericAllBound(def, bnd)) specializeFunc(def, bnd);
+        if (genericAllBound(*dfp, bnd))
+        {
+            std::string sig;
+            sig.reserve(24);
+            sig += std::to_string(fidx);
+            std::string sfx;
+            for (auto &tp : dfp->typeParams)
+            {
+                const std::string &t = bnd.at(tp);
+                sig += '|';
+                sig += t;
+                sfx += (sfx.empty() ? "<" : ",") + t;
+            }
+            sfx += ">";
+            auto itc = g_specIndexOf.find(sig);
+            if (itc == g_specIndexOf.end())
+            {
+                FuncDef inst = funcs[fidx];
+                specializeFunc(inst, bnd);
+                inst.name = funcs[fidx].name + sfx;   // 名字带类型后缀：错误信息 / --profile 里看得出是哪一份
+                g_specInsts.push_back(std::move(inst));
+                g_specIndexOf[sig] = g_specInsts.size() - 1;
+                itc = g_specIndexOf.find(sig);
+            }
+            dfp = &g_specInsts[itc->second];
+        }
         else if (targs.empty())
         {
-            for (auto &tp : def.typeParams)
+            for (auto &tp : dfp->typeParams)
                 if (!bnd.count(tp))
                 {
                     perr("%s: cannot infer %s (no argument mentions it), pass it explicitly\n",
@@ -12662,6 +12693,7 @@ bool Parser::tryCallFunc(Variant &out)
                 }
         }
     }
+    const FuncDef &def = *dfp;
 
     // 含 yield 的函数：调用时只造一个生成器返回，函数体等第一次 next 才跑（惰性）
     if (g_exec && def.hasYield)
@@ -12723,10 +12755,11 @@ bool Parser::tryCallFunc(Variant &out)
     // 闭包状态：这次调用改过的捕获变量存回函数值，下次调用接着用
     if (!def.captured.empty())
     {
+        DictT &cap = (dfp == &funcs[fidx]) ? funcs[fidx].captured : dfp->captured;
         for (auto &x : frames.back())
         {
-            auto it = funcs[fidx].captured.find(x.name);
-            if (it != funcs[fidx].captured.end()) it->second = varValue(x);
+            auto it = cap.find(x.name);
+            if (it != cap.end()) it->second = varValue(x);
         }
     }
 
@@ -16373,16 +16406,41 @@ std::string applyFmtSpec(const Variant &v, const std::string &spec)
     char buf[160];
     bool isFloatVal = (v.tag == Variant::TAG_FLOAT);
 
+    // 千分位分组：整数部分每三位插一个逗号，符号 / 小数 / 科学计数法指数都保留
+    auto groupCommas = [](const std::string &s) -> std::string {
+        std::string sign, t = s;
+        if (!t.empty() && (t[0] == '-' || t[0] == '+')) { sign = t.substr(0, 1); t = t.substr(1); }
+        std::string exp;
+        size_t ep = t.find_first_of("eE");
+        if (ep != std::string::npos) { exp = t.substr(ep); t = t.substr(0, ep); }
+        std::string ip = t, fp;
+        size_t dot = t.find('.');
+        if (dot != std::string::npos) { ip = t.substr(0, dot); fp = t.substr(dot); }
+        bool allDigits = true;
+        for (char ch : ip) if (!isdigit((unsigned char)ch)) { allDigits = false; break; }
+        if (!allDigits) return s;   // inf / nan / 别的东西原样返回
+        std::string grouped;
+        int c = 0;
+        for (int k = (int)ip.size() - 1; k >= 0; k--)
+        {
+            grouped = ip[k] + grouped;
+            if (++c % 3 == 0 && k > 0) grouped = "," + grouped;
+        }
+        return sign + grouped + fp + exp;
+    };
+
     if (percent)
     {
         double d = toDouble(v) * 100.0;
         snprintf(buf, sizeof(buf), "%.*f%%", prec < 0 ? 1 : prec, d);
         body = buf;
+        if (comma) body = groupCommas(body);
     }
     else if (type == 'd' || type == 'i')
     {
         snprintf(buf, sizeof(buf), "%lld", toInt(v));
         body = buf;
+        if (comma) body = groupCommas(body);
     }
     else if (type == 'f' || type == 'e' || type == 'E' || type == 'g' || type == 'G')
     {
@@ -16391,6 +16449,7 @@ std::string applyFmtSpec(const Variant &v, const std::string &spec)
         f += type;
         snprintf(buf, sizeof(buf), f.c_str(), d);
         body = buf;
+        if (comma) body = groupCommas(body);
     }
     else if (type == 'x' || type == 'X' || type == 'o' || type == 'b')
     {
@@ -16421,24 +16480,7 @@ std::string applyFmtSpec(const Variant &v, const std::string &spec)
             body = buf;
         }
         else body = toStr(v);
-        if (comma)
-        {
-            // 整数部分每三位插一个逗号
-            std::string sign;
-            std::string t = body;
-            if (!t.empty() && (t[0] == '-' || t[0] == '+')) { sign = t.substr(0, 1); t = t.substr(1); }
-            std::string ip = t, fp;
-            size_t dot = t.find('.');
-            if (dot != std::string::npos) { ip = t.substr(0, dot); fp = t.substr(dot); }
-            std::string grouped;
-            int c = 0;
-            for (int k = (int)ip.size() - 1; k >= 0; k--)
-            {
-                grouped = ip[k] + grouped;
-                if (++c % 3 == 0 && k > 0) grouped = "," + grouped;
-            }
-            body = sign + grouped + fp;
-        }
+        if (comma) body = groupCommas(body);
     }
     (void)isFloatVal;
 
@@ -17308,7 +17350,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.24.0";
+static const char *ESC_VERSION = "0.25.0";
 
 static void printUsage()
 {
