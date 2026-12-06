@@ -2,7 +2,7 @@
 # IR 往返自检：同一份脚本，源码 / .escb 字节码 / --pack 出来的 exe 三路输出必须一致
 set -u
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ESC="$ROOT/esc/esc"
 TMP="${TMPDIR:-/tmp}/esc_ir_$$"
 mkdir -p "$TMP"
