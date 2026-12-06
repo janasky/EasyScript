@@ -401,5 +401,23 @@
       "\"${1:value}:${2:.2f}\""
     ],
     "description": "插值格式说明符"
+  },
+  "switchrange": {
+    "prefix": "caserange",
+    "body": [
+      "case ${1:0}..${2:60}:",
+      "\t$0"
+    ],
+    "description": "switch 的范围标签（.. 右开，..= 右闭）"
+  },
+  "matchdestr": {
+    "prefix": "matchdes",
+    "body": [
+      "match ${1:value} {",
+      "\t{${2:a}, ${3:b}}: ${4:a + b}",
+      "\tdefault: ${5:null}",
+      "}"
+    ],
+    "description": "match 解构：拆数组 / 字典 / 对象"
   }
 }

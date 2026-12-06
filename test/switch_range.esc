@@ -1,0 +1,35 @@
+# switch case 支持范围与逗号多值；x in 1..5 范围成员判断
+#   case 0..60   左闭右开
+#   case 60..=100 两端都含
+func grade(int n) {
+    switch (n) {
+        case 0..60: return "fail"
+        case 60..=100: return "pass"
+        default: return "?"
+    }
+}
+print(grade(0))
+print(grade(59))
+print(grade(60))
+print(grade(100))
+print(grade(101))
+
+# 逗号多值 + 范围混用
+var x = 5
+switch (x) {
+    case 1, 3, 5: print("odd small")
+    case 7..9: print("seven to nine")
+    default: print("other")
+}
+
+# in 的范围判断
+print(3 in 1..5)
+print(5 in 1..5)
+print(5 in 1..=5)
+print(2.5 in 1..=3)
+print(9 in 1..5)
+
+# 老用法：容器成员判断不受影响
+print("a" in {"a": 1})
+print(2 in {1, 2, 3})
+print("bc" in "abcd")

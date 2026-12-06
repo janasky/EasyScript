@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.25.1`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.26.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -294,7 +294,7 @@ print(0 - a < a)      # true
 |---|---|
 | 算术 | `+ - * / % **`（`**` 是幂） |
 | 比较 | `== != < > <= >=`，可以链着写：`1 < x < 5` 等价于 `1 < x && x < 5` |
-| 归属 | `x in 数组` · `key in 字典` · `子串 in 字符串`，值是 `true`/`false`（内部就是 1/0） |
+| 归属 | `x in 数组` · `key in 字典` · `子串 in 字符串` · `n in 1..5`（区间，`..` 右开 / `..=` 右闭），值是 `true`/`false`（内部就是 1/0） |
 | 正则 | `s =~ 模式` · `s !~ 模式`（等价于 `reMatch`，中文按字符） |
 | 逻辑 | `&&`（与）· `\|\|`（或）· `!`（非），都短路（`&&` `\|\|` 不支持重载，`!` 可以）；另有等价的 `and` `or` `not` |
 | 位运算 | `<< >> & \| ^ ~` |
@@ -448,6 +448,19 @@ switch level {
 }
 ```
 
+`case` 标签还支持区间，`..` 左闭右开、`..=` 两端都含，可以跟逗号多值混着写：
+
+```esc
+func grade(int n) {
+    switch (n) {
+        case 0..60: return "fail"       # 0 ≤ n < 60
+        case 60..=100: return "pass"    # 60 ≤ n ≤ 100
+        default: return "?"
+    }
+}
+print(grade(59), grade(60), grade(100), grade(101))   # fail pass pass ?
+```
+
 `switch` 是语句；要拿值就用下面的 `match`。
 
 ### match
@@ -494,6 +507,38 @@ func size(n) {
     }
 }
 print(size(500), size(50), size(5), size(-1))      # huge big small none
+```
+
+模式还能做**解构**，一臂直接把容器里的东西拆成几个名字：
+
+- `{a, b}` —— 数组按位置拆（`{a, b}` 要求至少两个元素，长度不够就不算命中）
+- `{"键": v}` —— 字典按键拆（键不存在就不算命中）
+- `{x, y}` 对**对象**按字段名拆（字段名就是绑定名，也能写成 `{"x": a}` 换名字）
+
+```esc
+var xs = {10, 20}
+print(match xs { {a, b}: a + b, default: 0 })               # 30
+
+var d = {"name": "Tom", "age": 20}
+print(match d { {"name": nm}: nm, default: "?" })           # Tom
+print(match d { {"name": nm, "age": a}: nm + "/" + a, default: "?" })   # Tom/20
+print(match d { {"code": c}: c, default: "no code" })       # no code——键不存在
+
+class Pt { int x = 0; int y = 0 }
+var p = Pt()
+p.x = 3
+p.y = 4
+print(match p { {x, y}: "(" + x + "," + y + ")", default: "?" })   # (3,4)
+```
+
+解构后面照样能跟守卫，守卫里可以直接用拆出来的名字：
+
+```esc
+print(match xs {
+    {a, b} if a > b: "desc"
+    {a, b}: "asc or equal"
+    default: "?"
+})                                                          # asc or equal
 ```
 
 ### yield（惰性生成器）
@@ -912,6 +957,32 @@ print(u.id(7), u.id("k"), u.pair(1, 2))   # 7 k [1, 2]
 ```
 
 方法里的 `T` 也能当类型名用于局部变量（`T y = x`）。
+
+**泛型约束**：`<T: 类型|类型|...>` 给类型参数划白名单，实参推断出来的类型不在里面就报错，
+不会带着错类型硬跑下去。函数、方法、类模板都支持：
+
+```esc
+func mx<T: int|float>(T a, T b) {          # 只收数字
+    if (a > b) { return a }
+    return b
+}
+print(mx(3, 7), mx(2.5, 1.5))              # 7 2.5
+print(mx("a", "b"))                        # error: mx: T must be int|float, got str
+
+class NumBox<T: int|float> {
+    T v
+    init func(T x) { this.v = x }
+}
+print(NumBox<int>(5).v)                    # 5
+print(NumBox<str>("x").v)                  # error: NumBox: T must be int, got str
+```
+
+白名单里能写 `int` `float` `chr` `str` `array` `dict` 和自定义类名，用 `|` 隔开。
+两条放宽：写 `int` 也收 `bool`，写 `float` 也收 `int`（int 能进 float）。不写约束就是不加检查。
+推不出类型（比如参数里没提到它）时照旧按 `cannot infer T` 处理。
+
+一个已知限制：泛型类里的方法**别用跟类模板同名的类型参数**（`class Box<T> { func f<T>(...) }`），
+名字撞上会推不出来，换个名（`U`）就行。
 
 类自己的方法体里可以构造自己的泛型类型（`Maker<T> m = Maker<T>(x)`、`Box<T> b = ...`），
 类的模板此时还在定义中、没登记进类型表，靠语句形状认出来，不会误报语法错。

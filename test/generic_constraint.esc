@@ -1,0 +1,28 @@
+# 泛型约束：T: int|float|str 真正生效（超白名单报错，见 generic_constraint_error.esc）
+func mx<T: int|float>(T a, T b) {
+    if (a > b) { return a }
+    return b
+}
+print(mx(3, 7))
+print(mx(2.5, 1.5))
+print(mx(-1, 4))
+
+class NumBox<T: int|float> {
+    T v
+    init func(T x) { this.v = x }
+}
+var b = NumBox<int>(5)
+print(b.v)
+var f = NumBox<float>(1.5)
+print(f.v)
+
+# 方法级约束（参数名不要跟类模板重名）
+class Pick {
+    func pick<U: str>(U a) { return a }
+}
+var pk = Pick()
+print(pk.pick("ok"))
+
+# 没写约束的泛型照旧，什么都不检查
+func any2<T>(T a, T b) { return a }
+print(any2("x", "y"))

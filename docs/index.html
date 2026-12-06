@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.25.1</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.26.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.25.1-win64.zip">下载 esc-0.25.1-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.26.0-win64.zip">下载 esc-0.26.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -299,6 +299,8 @@ fib(20) = 6765</code></pre>
       <div class="card"><span class="tag">诊断</span><h4>字段严格检查</h4><p><span>读一个类里没声明、也没赋过值的字段会直接报 <code>X.y is not a field</code>，不再静默给 null。</span></p></div>
       <div class="card"><span class="tag">语法</span><h4>管道 · 类型别名 · 可空</h4><p><span><code>3 |&gt; inc |&gt; dbl</code> 数据往右流；<code>type Score = int</code> 给类型起外号；<code>int? x = null</code> 声明可空，配 <code>??</code> 兜底。</span></p></div>
       <div class="card"><span class="tag">语法</span><h4>逐名类型与格式说明符</h4><p><span><code>int a, int b = pair()</code> 每个名字自带类型；<code>"${f:.2f}"</code> 和 <code>f"{f:.2f}"</code> 共用一套格式说明符。</span></p></div>
+      <div class="card"><span class="tag">语法</span><h4>区间与解构</h4><p><span><code>case 0..60:</code> 范围标签、<code>n in 1..5</code> 区间判断；<code>match xs { {a, b}: ... }</code> 直接拆数组 / 字典 / 对象，还能跟守卫。</span></p></div>
+      <div class="card"><span class="tag">泛型</span><h4>约束真正生效</h4><p><span><code>func mx&lt;T: int|float&gt;</code> 划白名单，传错类型报 <code>T must be int|float, got str</code>，函数 / 方法 / 类模板都拦。</span></p></div>
     </div>
   </section>
 
@@ -436,9 +438,9 @@ import "pkg:EasyScript-lib" as lib      # 命名空间 lib.xxx(...)
 import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
 
     <div class="stats" style="margin-top:18px">
-      <div class="stat"><span class="num">144</span><span class="lbl">回归用例（含 39 个负例）</span></div>
+      <div class="stat"><span class="num">155</span><span class="lbl">回归用例（含 40 个负例）</span></div>
       <div class="stat"><span class="num">29</span><span class="lbl">内置库</span></div>
-      <div class="stat"><span class="num">0.9.2</span><span class="lbl">VS Code 扩展（高亮 + 补全 + 格式化）</span></div>
+      <div class="stat"><span class="num">0.9.4</span><span class="lbl">VS Code 扩展（高亮 + 补全 + 格式化）</span></div>
       <div class="stat"><span class="num">1</span><span class="lbl">exe，无运行时依赖</span></div>
     </div>
   </section>
@@ -446,11 +448,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
   <section id="download">
     <h2>Download</h2>
     <div class="dl">
-      <h3>esc-0.25.1-win64.zip</h3>
+      <h3>esc-0.26.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.25.1-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.25.1" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.26.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.26.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">
@@ -460,14 +462,14 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>VS Code 扩展 esc-0.9.2.vsix</h3>
+      <h3>VS Code 扩展 esc-0.9.4.vsix</h3>
       <p>语法高亮（<code>//</code>、<code>#</code>、<code>/* */</code> 三种注释，统一斜体）、补全、悬停、大纲、格式化、断点调试，输入 <code>/*</code> 会自动补出 <code>*/</code>。zip 里也带了一份。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.9.2.vsix">下载 vsix</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.9.4.vsix">下载 vsix</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/tree/master/vscode-esc" target="_blank" rel="noopener">扩展源码</a>
       </div>
       <div class="meta">
-        <span>命令安装：<code>code --install-extension esc-0.9.2.vsix</code></span>
+        <span>命令安装：<code>code --install-extension esc-0.9.4.vsix</code></span>
         <span>或 VS Code 里「扩展 → … → 从 VSIX 安装」</span>
       </div>
     </div>

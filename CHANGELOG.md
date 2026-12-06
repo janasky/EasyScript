@@ -2,6 +2,19 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.26.0 — 2026-12-06
+
+**四处语法补齐：switch 范围、match 解构、in 区间、泛型约束**
+
+- `switch` 的 `case` 支持区间：`case 0..60:`（右开）/ `case 60..=100:`（右闭），可与 `case 1, 3, 5:` 逗号多值混写
+- `match` 支持容器解构模式：`{a, b}` 数组按位置（长度不够不算命中）、`{"键": v}` 字典按键（键不存在不算命中）、
+  `{x, y}` 对象按字段名；解构后面能跟守卫 `{a, b} if a > b:`，守卫里可直接用拆出来的名字
+- `x in 1..5` 区间成员判断（`..` 右开、`..=` 右闭），与数组 / 字典 / 字符串的 `in` 并存
+- 泛型约束 `<T: int|float|str>` 真正生效：不写约束照旧不检查；超白名单报 `T must be int|float, got str`，
+  函数 / 方法 / 类模板都拦；`int` 白名单兼收 `bool`，`float` 白名单兼收 `int`
+- 新增用例 `switch_range.esc` / `match_destructure.esc` / `generic_constraint.esc` /
+  `generic_constraint_error.esc`（负例），回归 155/155、IR 往返 8/8
+
 ## 0.25.1 — 2026-12-06
 
 **泛型类型推断不再每次调用构造 std::map**

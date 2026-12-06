@@ -1,0 +1,48 @@
+# match 解构：{a, b} 数组按位置 / {x, y} 对象按字段 / {"k": v} 字典按键
+var xs = {10, 20}
+print(match xs {
+    {a, b}: a + b
+    default: 0
+})
+
+# 按长度选臂：{a, b} 先试，长度不够就落到 {a}
+var one = {7}
+print(match one {
+    {a, b}: "pair"
+    {a}: "single " + a
+    default: "none"
+})
+
+var d = {"name": "Tom", "age": 20}
+print(match d {
+    {"name": nm}: nm
+    default: "?"
+})
+print(match d {
+    {"name": nm, "age": ag}: nm + "/" + ag
+    default: "?"
+})
+# 键不存在 → 不匹配，走 default
+print(match d {
+    {"code": c}: c
+    default: "no code"
+})
+
+class Pt {
+    int x = 0
+    int y = 0
+}
+var p = Pt()
+p.x = 3
+p.y = 4
+print(match p {
+    {x, y}: "(" + x + "," + y + ")"
+    default: "?"
+})
+
+# 解构 + 守卫
+print(match xs {
+    {a, b} if a > b: "desc"
+    {a, b}: "asc or equal"
+    default: "?"
+})

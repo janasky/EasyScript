@@ -1,0 +1,3 @@
+# 负例：T: int|float 传字符串必须报 "T must be int|float, got str"
+func mx<T: int|float>(T a, T b) { return a }
+print(mx("a", "b"))

@@ -1,0 +1,7 @@
+30
+single 7
+Tom
+Tom/20
+no code
+(3,4)
+asc or equal
