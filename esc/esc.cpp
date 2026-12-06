@@ -13778,16 +13778,20 @@ void Parser::parseFor()
         // 快照一次：body 里改容器（remove / push / clear）不会让遍历错位
         Variant iterSrc = cont;
         // for x in 对象：类里写了 iter() 就迭代它的返回值（数组 / 字符串 / 字典 / 生成器，最多 8 层）
+        // hold 必须活到本次遍历结束：iter() 返回生成器时，fiber 的栈上还指着 this 那块自存
+        // （曾用栈上临时 self，macOS 上直接段错误）
+        std::vector<std::shared_ptr<Variant>> hold;
         if (iterSrc.tag == Variant::TAG_OBJ)
         {
             Variant cur = iterSrc;
             for (int guard = 0; guard < 8; ++guard)
             {
                 std::string ccls = std::get<ObjT>(cur.data).type;
-                Variant self = cur;
+                hold.push_back(std::make_shared<Variant>(cur));
+                Variant *self = hold.back().get();
                 std::vector<Variant> noArgs;
                 bool found = false;
-                Variant got = callMethodOn(ccls, "iter", &self, noArgs, found, nullptr, nullptr);
+                Variant got = callMethodOn(ccls, "iter", self, noArgs, found, nullptr, nullptr);
                 if (!found) break;
                 if (got.tag == Variant::TAG_OBJ && std::get<ObjT>(got.data).type == ccls) break;   // 自返回：防死循环
                 cur = got;
@@ -18089,7 +18093,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.29.0";
+static const char *ESC_VERSION = "0.29.1";
 
 static void printUsage()
 {
