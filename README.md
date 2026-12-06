@@ -48,6 +48,9 @@ esc\esc.exe                          :: 不带参数 → 交互模式，一行�
 | `esc --trace <脚本.esc>` | 每条语句执行前打印它的 `行:列`，看执行路径用 |
 | `esc --time <脚本.esc>` | 跑完打印总耗时（`[time] 12.34 ms`） |
 | `esc --profile <脚本.esc>` | 跑完按函数打印耗时表（self / total / 占比，前 30 个） |
+| `esc --add <owner/repo[@tag]>` | 从 GitHub 装一个包到 `~/.esc/pkg/`（不写 `@tag` 就是仓库 HEAD） |
+| `esc --pkg list` | 列出已装的包 |
+| `esc --pkg remove <名字>[@版本]` | 卸载一个包 |
 | `esc --debug <脚本.esc>` | 进断点调试：语句级单步、看变量、求值、临时断点 |
 | `esc --debug <脚本> --break 3,12` | 同上，并在第 3、12 行预设断点（逗号分隔） |
 | `esc --errorlang ZH-CN <脚本.esc>` | 错误消息用中文（默认 `EN-US`；也认 `--errorlang=zh-cn`、`zh`、`cn`） |
@@ -56,12 +59,44 @@ esc\esc.exe                          :: 不带参数 → 交互模式，一行�
 
 退出码：`0` 正常 · `1` 跑完了但有错误被收集（末尾会打 `[共 N 处错误]`）· `2` 参数/文件错误，或加了 `--stop-on-error` 时第一条错误 · 其余为脚本 `exit(n)` 的 n。
 
-错误消息语言：默认英文，`--errorlang ZH-CN` 切成中文。**`line 1:2: error: ` 这个前缀永远是英文**——编辑器扩展靠它解析诊断位置，所以中英文只影响前缀之后的正文和末尾汇总行（`syntax FAIL: … (N issue(s))` ⇄ `语法错误: …（N 处）`）。中文模板覆盖全部 242 条错误文案；调用栈里的 `in f() (called at line 12)` 也会变成 `在 f() 里（第 12 行调用）`。VS Code 里不用手敲参数，改设置 `esc.errorLang`（`EN-US` / `ZH-CN` / `auto`）即可，波浪线和 ErrorLens 行尾提示跟着变。
+错误消息语言：默认英文，`--errorlang ZH-CN` 切成中文。**`line 1:2: error: ` 这个前缀永远是英文**——编辑器扩展靠它解析诊断位置，所以中英文只影响前缀之后的正文和末尾汇总行（`syntax FAIL: … (N issue(s))` ⇄ `语法错误: …（N 处）`）。中文模板覆盖全部 243 条错误文案；调用栈里的 `in f() (called at line 12)` 也会变成 `在 f() 里（第 12 行调用）`。VS Code 里不用手敲参数，改设置 `esc.errorLang`（`EN-US` / `ZH-CN` / `auto`）即可，波浪线和 ErrorLens 行尾提示跟着变。
 
 出错策略：**默认攒错误**——某条语句报错就跳过它继续往下跑，最后汇总条数，退出码 1。
 这样一次就能看到全部问题，而不是改一个跑一遍。加 `--stop-on-error` 回到「首错即停」。
 
 双击运行（控制台是自己新建的）时，结束会停一下等你按回车，别的程序调起（管道、重定向）则直接退出。
+
+## 包管理
+
+包就是任意一个 GitHub 仓库，里面放 `.esc` 文件（一般放在 `lib/` 下）。装到 `~/.esc/pkg/`，脚本里用 `import "pkg:名字"` 引用。
+
+```bash
+esc --add janasky/EasyScript-lib          # 装最新（仓库 HEAD，版本目录叫 latest）
+esc --add janasky/EasyScript-lib@v1.2     # 装指定的 tag
+esc --pkg list                            # 看装了哪些、每个版本有几个文件
+esc --pkg remove EasyScript-lib           # 卸载（也可写 EasyScript-lib@v1.2 只删一个版本）
+```
+
+落盘位置：`~/.esc/pkg/<仓库名>/<版本>/`。下载走 `codeload.github.com`，用的是系统自带的 `curl` 和 `tar`（Win10 1803+、macOS、Linux 都自带），不接任何第三方网盘。
+
+```esc
+import "pkg:EasyScript-lib"            # 自动找 <仓库>/<版本>/lib/EasyScript-lib.esc
+import "pkg:EasyScript-lib" as lib     # 自己指定命名空间
+import "pkg:EasyScript-lib/sub/x.esc"  # 包里的子文件，命名空间是 x
+import "pkg:EasyScript-lib@v1.2"       # 指定版本（同一仓库装了多个版本时）
+```
+
+在 `<仓库>/<版本>/` 下的查找顺序：`<名字>.esc` → `lib/<名字>.esc` → `src/<名字>.esc` → `lib.esc` → `main.esc`。
+
+不带 `as` 时和普通 import 一样：按名字自动挂命名空间（`pkg:demo` → `demo.xxx(...)`），同时把成员并进当前作用域；名字不是合法标识符（比如带 `-`）就只并入当前作用域，用 `as` 指定别名才能写命名空间。
+
+包没装时报错会直接告诉你怎么办：
+
+```text
+line 1:41: error: package not installed: mylib (install it with: esc --add owner/repo)
+```
+
+`--build` 打包时会顺着 `import "pkg:..."` 把包里的文件一起编进 exe，所以打出来的 exe 不需要目标机器也装包。
 
 ## 目录结构
 
@@ -69,7 +104,7 @@ esc\esc.exe                          :: 不带参数 → 交互模式，一行�
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
 ├─ lib/            29 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           85 个用例（66 正常 + 19 个 _error 负例）；baseline/ 是期望输出（64 个）；_mods/ 是 import 用的辅助模块
+├─ test/           144 个用例（105 正常 + 39 个 _error 负例）；baseline/ 是期望输出（103 个）；_mods/ 是 import 用的辅助模块
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.6.1.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
@@ -523,6 +558,9 @@ print(gcount, get())               # 100 100
 `import` 的路径先按**当前工作目录**找，找不到再依次试：脚本所在目录、该目录下的 `lib/`、
 exe 同级的 `lib/`、`$ESC_LIB`。同一个绝对路径只执行一次。`as` 可以给模块起名字空间：
 `import "lib/json.esc" as j` → `j.encode(...)`。只写文件名（`import "math.esc" as m`）也会去 `lib/` 里找。
+
+`pkg:` 前缀走另一个搜索根：`import "pkg:名字"` 去 `~/.esc/pkg/名字/<版本>/` 里找，
+装包用 `esc --add owner/repo[@tag]`，见上文「包管理」。
 
 别名可以用类型关键字（`import "str.esc" as str` → `str.upper(...)`）：词法层已经把 `str.`
 这种形状当成员访问处理，所以 `as str`、`as array`、`as dict` 都行，不会和 `str s = "x"` 这种声明打架。

@@ -451,6 +451,7 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"null pointer dereference\n", "空指针解引用\n"},
     {"objects only support == / != / < / > / <= / >=\n", "对象只支持 == / != / < / > / <= / >=\n"},
     {"operator params missing )\n", "operator 参数少了 )\n"},
+    {"package not installed: %s (install it with: esc --add owner/repo)\n", "包没装：%s（装一下：esc --add owner/repo）\n"},
     {"panic: %s\n", "panic：%s\n"},
     {"pointer only supports == / !=\n", "指针只支持 == / !=\n"},
     {"positional argument cannot follow a named one (in .%s(...))\n", "位置实参不能跟在命名实参后面（在 .%s(...) 里）\n"},
@@ -6449,6 +6450,8 @@ void Parser::parseImport()
             else if (current.type == TOK_DOTDOT) acc += "..";
             else if (current.type == TOK_SLASH) acc += "/";
             else if (current.type == TOK_BACKSLASH) acc += "\\";   // Windows 习惯写法也认
+            else if (current.type == TOK_COLON) acc += ":";        // import pkg:xxx 裸写法
+            else if (current.type == TOK_USEROP) acc += current.strVal;   // import pkg:xxx@v1 的 @
             else if (current.type == TOK_IDENT) acc += current.strVal;
             else if (!current.strVal.empty()) acc += current.strVal;   // 关键字也当路径片段：lib/str.esc 里的 str
             else if (current.type == TOK_NUMBER)
@@ -6498,7 +6501,18 @@ void Parser::parseImport()
         importAsNamespace(path, alias);
         return;
     }
-    std::string autoNs = moduleBaseName(path);
+    std::string autoNs;
+    if (path.compare(0, 4, "pkg:") == 0)
+    {
+        // import "pkg:demo" → 命名空间用 demo（去掉 pkg: 前缀、@版本、子路径）
+        std::string r = path.substr(4);
+        size_t sl = r.find_last_of('/');
+        if (sl != std::string::npos) r = r.substr(sl + 1);   // pkg:a/sub/util.esc → 用 util
+        size_t atv = r.find('@');
+        if (atv != std::string::npos) r = r.substr(0, atv);  // pkg:a@v1 → a
+        autoNs = moduleBaseName(r);
+    }
+    else autoNs = moduleBaseName(path);
     // 模块名是关键字时一般不能当命名空间；但类型关键字（str/int/array/dict...）放宽，
     // 词法层已经允许 "str." 当成员访问，所以 import lib/str.esc 之后 str.upper(...) 能用
     TokenType at = autoNs.empty() ? TOK_IDENT : checkKeyword(autoNs);
@@ -6577,10 +6591,343 @@ static bool pathHasExt(const std::string &p)
 //   相对路径依次按「原样（当前工作目录）→ 脚本目录及往上几级 → exe 目录及上一级 → ESC_LIB」找；
 //   没写扩展名自动补 .esc；
 //   只给名字（不带目录）时还会去各根目录下的 lib/ 找，所以 import rand 和 import "rand.esc" 都能命中 lib/rand.esc。
+// ---------------------------------------------------------------
+// 包管理：esc --add <owner/repo[@tag]> / esc --pkg list|remove
+//   包放在 ~/.esc/pkg/<repo>/<版本>/，版本默认 latest（仓库 HEAD）
+//   脚本里 import "pkg:<repo>" 或 import "pkg:<repo>/util.esc"
+//   下载解压借系统自带的 curl / tar（Win10 1803+、macOS、Linux 都有）
+// ---------------------------------------------------------------
+static std::string homeDirPath()
+{
+    const char *h = getenv("USERPROFILE");
+    if (!h || !h[0]) h = getenv("HOME");
+    if (!h || !h[0]) return std::string();
+    std::string s = ansiToUtf8(std::string(h));
+    while (!s.empty() && (s.back() == '/' || s.back() == '\\')) s.pop_back();
+    return s;
+}
+
+static std::string pkgRootPath()
+{
+    std::string h = homeDirPath();
+    if (h.empty()) h = ".";
+    return h + "/.esc/pkg/";
+}
+
+static bool isDirPath(const std::string &p)
+{
+    struct stat st;
+    if (stat(ioPath(p).c_str(), &st) != 0) return false;
+    return (st.st_mode & S_IFDIR) != 0;
+}
+
+static bool fileExistsP(const std::string &p)
+{
+    std::ifstream f(ioPath(p), std::ios::binary);
+    return f.good();
+}
+
+// 逐级建目录（"C:/a/b/c" 这种），已存在不算错
+static bool makeDirsRec(const std::string &dir)
+{
+    if (dir.empty()) return false;
+    std::string norm;
+    for (size_t i = 0; i < dir.size(); i++) norm += (dir[i] == '\\') ? '/' : dir[i];
+    std::string cur;
+    for (size_t i = 0; i < norm.size(); i++)
+    {
+        cur += norm[i];
+        if (norm[i] != '/') continue;
+        if (cur.size() <= 1) continue;
+        if (cur.size() == 3 && cur[1] == ':') continue;   // "C:/" 盘根不建
+        _mkdir(ioPath(cur).c_str());
+    }
+    if (!isDirPath(norm)) _mkdir(ioPath(norm).c_str());
+    return isDirPath(norm);
+}
+
+static void listDirNames(const std::string &dir, std::vector<std::string> &files, std::vector<std::string> &dirs)
+{
+    DIR *d = opendir(ioPath(dir).c_str());
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != nullptr)
+    {
+        std::string n = e->d_name;
+        if (n == "." || n == "..") continue;
+        if (isDirPath(dir + "/" + n)) dirs.push_back(n);
+        else files.push_back(n);
+    }
+    closedir(d);
+    std::sort(files.begin(), files.end());
+    std::sort(dirs.begin(), dirs.end());
+}
+
+static bool removeDirRec(const std::string &dir)
+{
+    if (dir.empty()) return false;
+    if (!isDirPath(dir)) { std::remove(ioPath(dir).c_str()); return true; }
+    std::vector<std::string> fs, ds;
+    listDirNames(dir, fs, ds);
+    for (size_t i = 0; i < fs.size(); i++) std::remove(ioPath(dir + "/" + fs[i]).c_str());
+    for (size_t i = 0; i < ds.size(); i++) removeDirRec(dir + "/" + ds[i]);
+    _rmdir(ioPath(dir).c_str());
+    return true;
+}
+
+static bool copyDirRec(const std::string &from, const std::string &to)
+{
+    if (!makeDirsRec(to)) return false;
+    std::vector<std::string> fs, ds;
+    listDirNames(from, fs, ds);
+    for (size_t i = 0; i < fs.size(); i++)
+    {
+        std::ifstream in(ioPath(from + "/" + fs[i]), std::ios::binary);
+        std::ofstream out(ioPath(to + "/" + fs[i]), std::ios::binary);
+        if (!in.is_open() || !out.is_open()) return false;
+        out << in.rdbuf();
+    }
+    for (size_t i = 0; i < ds.size(); i++)
+        if (!copyDirRec(from + "/" + ds[i], to + "/" + ds[i])) return false;
+    return true;
+}
+
+static bool pkgTokenOk(const std::string &s)
+{
+    if (s.empty() || s.size() > 100) return false;
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        char c = s[i];
+        if (isalnum((unsigned char)c) || c == '.' || c == '_' || c == '-') continue;
+        return false;
+    }
+    return true;
+}
+
+struct PkgSpecT
+{
+    std::string owner, repo, ver;
+};
+
+// 认这些写法：owner/repo、owner/repo@v1.2、https://github.com/owner/repo[.git]
+static bool parsePkgSpec(const std::string &in, PkgSpecT &out)
+{
+    std::string s = in;
+    if (s.rfind("https://github.com/", 0) == 0) s = s.substr(19);
+    else if (s.rfind("http://github.com/", 0) == 0) s = s.substr(18);
+    while (!s.empty() && (s.back() == '/' || s.back() == ' ')) s.pop_back();
+    out.ver = "latest";
+    size_t at = s.find('@');
+    if (at != std::string::npos) { out.ver = s.substr(at + 1); s = s.substr(0, at); }
+    if (s.size() > 4 && s.compare(s.size() - 4, 4, ".git") == 0) s = s.substr(0, s.size() - 4);
+    size_t sl = s.find('/');
+    if (sl == std::string::npos) return false;
+    out.owner = s.substr(0, sl);
+    out.repo = s.substr(sl + 1);
+    if (out.repo.find('/') != std::string::npos) return false;
+    return pkgTokenOk(out.owner) && pkgTokenOk(out.repo) && pkgTokenOk(out.ver);
+}
+
+// import "pkg:xxx" 的真身：在 ~/.esc/pkg/<repo>/<ver>/ 里按 根目录 / lib/ / src/ 找
+bool resolvePkgImport(const std::string &restIn, std::string &src, std::string &real)
+{
+    std::string rest = restIn;
+    while (!rest.empty() && (rest[0] == ' ' || rest[0] == '\t')) rest.erase(rest.begin());
+    while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t' || rest.back() == ';')) rest.pop_back();
+    if (rest.empty()) return false;
+
+    std::string name = rest, sub;
+    size_t sl = rest.find('/');
+    if (sl != std::string::npos) { name = rest.substr(0, sl); sub = rest.substr(sl + 1); }
+    std::string ver;
+    size_t at = name.find('@');
+    if (at != std::string::npos) { ver = name.substr(at + 1); name = name.substr(0, at); }
+    if (name.empty()) return false;
+
+    std::string base = pkgRootPath() + name + "/";
+    std::vector<std::string> vers;
+    if (!ver.empty()) vers.push_back(ver);
+    else
+    {
+        std::vector<std::string> fs;
+        listDirNames(base, fs, vers);
+        for (size_t i = 0; i < vers.size(); i++)       // 没写版本时 latest 优先
+            if (vers[i] == "latest")
+            {
+                std::string v = vers[i];
+                vers.erase(vers.begin() + i);
+                vers.insert(vers.begin(), v);
+                break;
+            }
+    }
+
+    std::vector<std::string> cands;
+    for (size_t i = 0; i < vers.size(); i++)
+    {
+        std::string r = base + vers[i] + "/";
+        std::string rel = sub.empty() ? (name + ".esc") : sub;
+        bool hasExt = pathHasExt(rel);
+        cands.push_back(r + rel);
+        if (!hasExt) cands.push_back(r + rel + ".esc");
+        cands.push_back(r + "lib/" + rel);
+        if (!hasExt) cands.push_back(r + "lib/" + rel + ".esc");
+        if (sub.empty())
+        {
+            cands.push_back(r + "src/" + name + ".esc");
+            cands.push_back(r + "lib.esc");
+            cands.push_back(r + "main.esc");
+        }
+    }
+    // 包没装 / --build 出来的 exe：按文件名碰一下磁盘同名文件与内嵌库表
+    cands.push_back(name + ".esc");
+    cands.push_back("lib/" + name + ".esc");
+
+    for (size_t i = 0; i < cands.size(); i++)
+        if (loadSourceFile(cands[i], src)) { real = cands[i]; return true; }
+    return false;
+}
+
+static int pkgInstall(const std::string &specIn)
+{
+    PkgSpecT sp;
+    if (!parsePkgSpec(specIn, sp))
+    {
+        printf("包名写成 owner/repo（可加 @tag），例如： esc --add janasky/EasyScript-lib@v1\n");
+        return 2;
+    }
+    std::string root = pkgRootPath();
+    std::string dst = root + sp.repo + "/" + sp.ver;
+    if (isDirPath(dst))
+    {
+        printf("已经装过：%s\n", dst.c_str());
+        printf("要重装先删掉： esc --pkg remove %s@%s\n", sp.repo.c_str(), sp.ver.c_str());
+        return 1;
+    }
+    if (!makeDirsRec(root)) { printf("建不了包目录：%s\n", root.c_str()); return 2; }
+
+    std::string tmp = root + ".tmp-" + sp.repo + "-" + sp.ver;
+    removeDirRec(tmp);
+    if (!makeDirsRec(tmp)) { printf("建不了临时目录：%s\n", tmp.c_str()); return 2; }
+
+    std::string url = "https://codeload.github.com/" + sp.owner + "/" + sp.repo + "/zip/" +
+                      (sp.ver == "latest" ? std::string("HEAD") : ("refs/tags/" + sp.ver));
+    std::string zip = tmp + "/pkg.zip";
+    printf("下载 %s\n", url.c_str());
+    std::string cmd = "curl -L -s -S -f --retry 3 --retry-delay 2 --connect-timeout 20 -o \"" +
+                      ioPath(zip) + "\" \"" + url + "\"";
+    int rc = system(cmd.c_str());
+    if (rc != 0 || !fileExistsP(zip))
+    {
+        printf("下载失败：%s\n", url.c_str());
+        printf("  包名/标签是否写对？GitHub 直连不稳时多试两遍\n");
+        removeDirRec(tmp);
+        return 1;
+    }
+    printf("解压…\n");
+    cmd = "tar -xf \"" + ioPath(zip) + "\" -C \"" + ioPath(tmp) + "\"";
+    rc = system(cmd.c_str());
+    std::vector<std::string> fs, subs;
+    listDirNames(tmp, fs, subs);
+    if (rc != 0 || subs.size() != 1)
+    {
+        printf("解压失败（系统里要有 tar：Win10 1803+ / macOS / Linux 自带）\n");
+        removeDirRec(tmp);
+        return 1;
+    }
+
+    std::string srcDir = tmp + "/" + subs[0];
+    makeDirsRec(root + sp.repo + "/");
+    bool ok = (std::rename(ioPath(srcDir).c_str(), ioPath(dst).c_str()) == 0);
+    if (!ok) ok = copyDirRec(srcDir, dst);
+    if (!ok)
+    {
+        printf("放到 %s 失败\n", dst.c_str());
+        removeDirRec(tmp);
+        return 1;
+    }
+    saveTextFile(dst + "/.pkgmeta",
+                 "owner=" + sp.owner + "\nrepo=" + sp.repo + "\nver=" + sp.ver + "\nurl=" + url + "\n", false);
+    removeDirRec(tmp);
+    printf("装好了：%s\n", dst.c_str());
+    printf("脚本里这样用： import \"pkg:%s\"\n", sp.repo.c_str());
+    return 0;
+}
+
+static int pkgListCmd()
+{
+    std::string root = pkgRootPath();
+    std::vector<std::string> fs, repos;
+    listDirNames(root, fs, repos);
+    if (repos.empty())
+    {
+        printf("还没有装任何包（目录：%s）\n", root.c_str());
+        printf("装一个： esc --add owner/repo[@tag]\n");
+        return 0;
+    }
+    int shown = 0;
+    for (size_t i = 0; i < repos.size(); i++)
+    {
+        if (repos[i].compare(0, 5, ".tmp-") == 0) continue;
+        std::vector<std::string> vf, vers;
+        listDirNames(root + repos[i] + "/", vf, vers);
+        for (size_t k = 0; k < vers.size(); k++)
+        {
+            std::vector<std::string> ef, ed;
+            listDirNames(root + repos[i] + "/" + vers[k] + "/", ef, ed);
+            printf("  %-26s %-12s  %d 个文件\n", repos[i].c_str(), vers[k].c_str(), (int)ef.size());
+            shown++;
+        }
+    }
+    printf("\n共 %d 个已装包（%s）\n", shown, root.c_str());
+    printf("用法： import \"pkg:<名字>\"   卸载： esc --pkg remove <名字>[@版本]\n");
+    return 0;
+}
+
+static int pkgRemoveCmd(const std::string &specIn)
+{
+    std::string name = specIn, ver;
+    size_t at = name.find('@');
+    if (at != std::string::npos) { ver = name.substr(at + 1); name = name.substr(0, at); }
+    size_t sl = name.find('/');
+    if (sl != std::string::npos) name = name.substr(sl + 1);
+    if (!pkgTokenOk(name)) { printf("包名不合法：%s\n", name.c_str()); return 2; }
+    std::string root = pkgRootPath();
+    std::vector<std::string> targets;
+    if (!ver.empty()) targets.push_back(ver);
+    else { std::vector<std::string> fs, vers; listDirNames(root + name + "/", fs, vers); targets = vers; }
+    if (targets.empty()) { printf("没装过这个包：%s\n", name.c_str()); return 1; }
+    for (size_t i = 0; i < targets.size(); i++)
+    {
+        std::string d = root + name + "/" + targets[i];
+        if (!isDirPath(d)) { printf("没装过：%s@%s\n", name.c_str(), targets[i].c_str()); continue; }
+        removeDirRec(d);
+        printf("已删除 %s@%s\n", name.c_str(), targets[i].c_str());
+    }
+    std::vector<std::string> fs2, vers2;
+    listDirNames(root + name + "/", fs2, vers2);
+    if (vers2.empty()) removeDirRec(root + name + "/");
+    return 0;
+}
+
+static int pkgCommand(const std::string &action, const std::string &arg)
+{
+    if (action == "list" || action == "ls") return pkgListCmd();
+    if (action == "remove" || action == "rm" || action == "del")
+    {
+        if (arg.empty()) { printf("用法： esc --pkg remove <包名>[@版本]\n"); return 2; }
+        return pkgRemoveCmd(arg);
+    }
+    printf("--pkg 只认 list / remove\n");
+    return 2;
+}
 bool resolveImportPath(const std::string &path, std::string &src, std::string &real)
 {
     real = path;
     if (path.empty()) return false;
+
+    // import "pkg:xxx"：从 ~/.esc/pkg/ 里找（esc --add 装进来的包）
+    if (path.compare(0, 4, "pkg:") == 0)
+        return resolvePkgImport(path.substr(4), src, real);
 
     bool hasExt = pathHasExt(path);
     bool hasSep = path.find('/') != std::string::npos || path.find('\\') != std::string::npos;
@@ -6801,7 +7148,10 @@ void importAsNamespace(const std::string &path, const std::string &alias, bool i
     std::string src, real;
     if (!resolveImportPath(path, src, real))
     {
-        perr("cannot open %s for import\n", path.c_str());
+        if (path.compare(0, 4, "pkg:") == 0)
+            perr("package not installed: %s (install it with: esc --add owner/repo)\n", path.substr(4).c_str());
+        else
+            perr("cannot open %s for import\n", path.c_str());
         return;
     }
 
@@ -6964,7 +7314,10 @@ void runFileInCurrentScope(const std::string &path)
     std::string src, real;
     if (!resolveImportPath(path, src, real))
     {
-        perr("cannot open %s for import\n", path.c_str());
+        if (path.compare(0, 4, "pkg:") == 0)
+            perr("package not installed: %s (install it with: esc --add owner/repo)\n", path.substr(4).c_str());
+        else
+            perr("cannot open %s for import\n", path.c_str());
         return;
     }
     std::string ck = canonicalPath(real);
@@ -15737,6 +16090,18 @@ static void collectLibImports(const std::string &filePath,
         }
         if (rel.empty()) continue;
 
+        // import "pkg:xxx"：把 ~/.esc/pkg 里那个文件也收进来（按文件名进内嵌表）
+        if (rel.compare(0, 4, "pkg:") == 0)
+        {
+            std::string psrc, preal;
+            if (resolvePkgImport(rel.substr(4), psrc, preal))
+            {
+                std::string pbase = pathBaseName(preal);
+                if (!libs.count(pbase)) { libs[pbase] = psrc; collectLibImports(preal, libs, depth + 1); }
+            }
+            continue;
+        }
+
         if (rel.size() < 4 || rel.compare(rel.size() - 4, 4, ".esc") != 0) continue;
         std::vector<std::string> cands;
         cands.push_back(dirOfPath(filePath) + rel);
@@ -16148,7 +16513,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.7";
+static const char *ESC_VERSION = "0.22.8";
 
 static void printUsage()
 {
@@ -16166,6 +16531,11 @@ static void printUsage()
     printf("  esc --debug <脚本.esc> [--break 行] 断点调试：--break 12,20 预置断点，进去后 h 看命令\n");
     printf("  esc --time <脚本.esc>              跑完打印总耗时（毫秒）\n");
     printf("  esc --errorlang ZH-CN <脚本.esc>   错误消息用中文（默认 EN-US；编辑器里由 esc.errorLang 控制）\n");
+    printf("  esc --profile <脚本.esc>           跑完按函数打印耗时表（self / total / 调用次数 / 占比）\n\n");
+    printf("包管理（包放在 ~/.esc/pkg/，脚本里 import \"pkg:名字\" 用）:\n");
+    printf("  esc --add <owner/repo[@tag]>       从 GitHub 装一个包装到 ~/.esc/pkg/（不写 @tag 就是 latest）\n");
+    printf("  esc --pkg list                     列出已装的包\n");
+    printf("  esc --pkg remove <名字>[@版本]      卸载\n\n");
     printf("  esc -v | --version                 显示版本\n");
     printf("  esc -h | --help                    显示本帮助\n\n");
     printf("退出码: 0 正常 · 1 有错误被收集 · 2 参数/文件错误（--stop-on-error 时的首错）· n 脚本 exit(n)\n");
@@ -16284,6 +16654,20 @@ static int escMain(int argc, char **argv)
         std::string a = argv[i];
         if (a == "--help" || a == "-h" || a == "/?") { printUsage(); return 0; }
         if (a == "--version" || a == "-v") { printf("EasyScript %s\n", ESC_VERSION); return 0; }
+        if (a == "--add")
+        {
+            if (i + 1 >= argc) { printf("用法： esc --add owner/repo[@tag]\n"); return 2; }
+            return pkgInstall(argv[++i]);
+        }
+        if (a.rfind("--add=", 0) == 0) return pkgInstall(a.substr(6));
+        if (a == "--pkg")
+        {
+            if (i + 1 >= argc) { printf("用法： esc --pkg list | esc --pkg remove <包名>[@版本]\n"); return 2; }
+            std::string pkgAct = argv[++i];
+            std::string pkgArg;
+            if (i + 1 < argc && argv[i + 1][0] != '-') pkgArg = argv[++i];
+            return pkgCommand(pkgAct, pkgArg);
+        }
         if (a == "--build") { doBuild = true; continue; }
         if (a == "--check") { doCheck = true; continue; }
         if (a == "--fmt") { doFmt = true; continue; }

@@ -1,7 +1,19 @@
 # 更新记录
 
-首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
+首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.22.8 — 2026-12-06
+
+**包管理：`esc --add` 从 GitHub 装包，`import "pkg:名字"` 引用**
+
+- `esc --add owner/repo[@tag]`：从 `codeload.github.com` 下 zip 装到 `~/.esc/pkg/<仓库>/<版本>/`，不写 `@tag` 版本目录叫 `latest`（仓库 HEAD）；也认 `https://github.com/owner/repo`
+- `esc --pkg list` 列出已装包与版本、`esc --pkg remove <名字>[@版本]` 卸载（不带版本删全部版本，删空后连仓库目录一起清）
+- 脚本里 `import "pkg:demo"` / `import pkg:demo as d` / `import "pkg:demo/sub/util.esc"` / `import "pkg:demo@v1.2"` 都能用；包内查找顺序 `<名字>.esc` → `lib/<名字>.esc` → `src/<名字>.esc` → `lib.esc` → `main.esc`
+- 包名不是合法标识符（如 `Hello-World`）时只并入当前作用域，要命名空间就用 `as`
+- 包没装时报 `package not installed: xxx (install it with: esc --add owner/repo)`，中文「包没装：xxx（装一下：esc --add owner/repo）」，错误表到 243 条
+- 下载解压借系统自带的 `curl` 和 `tar`（Win10 1803+ / macOS / Linux 都有），不引第三方库、不接网盘，`-static` 单文件链接不变
+- `--build` 打包时顺着 `import "pkg:..."` 把包内文件也收进内嵌表，打出来的 exe 不用目标机装包
+- 新增负例 `test/pkgmissing_error.esc`（CI 上也能跑，不依赖网络已装包）
 ## 0.22.7 — 2026-12-06
 
 **加 `--profile`：按函数看耗时**

@@ -1,0 +1,2 @@
+import "pkg:esc_ci_pkg_should_not_exist"
+print(1)
