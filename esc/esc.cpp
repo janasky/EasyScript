@@ -17118,12 +17118,22 @@ int main(int argc, char **argv)
     }
 #else
     EscRunCtx ctx{argc, argv, 0};
-    pthread_attr_t attr;
+    // 线程栈要够大：解析器是深递归（无 AST），默认栈跑稍复杂的脚本就爆
+    // 但各系统允许的上限不同，macOS 上 256MB 会 setstacksize 失败 → 退回默认 512KB → 解析直接崩
+    static const size_t kStackSizes[] = {
+#ifdef __APPLE__
+        (size_t)64 * 1024 * 1024, (size_t)32 * 1024 * 1024, (size_t)16 * 1024 * 1024
+#else
+        (size_t)256 * 1024 * 1024, (size_t)64 * 1024 * 1024, (size_t)32 * 1024 * 1024
+#endif
+    };
     pthread_t th;
     bool started = false;
-    if (pthread_attr_init(&attr) == 0)
+    for (size_t si = 0; si < sizeof(kStackSizes) / sizeof(kStackSizes[0]) && !started; ++si)
     {
-        if (pthread_attr_setstacksize(&attr, (size_t)256 * 1024 * 1024) == 0)
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) != 0) break;
+        if (pthread_attr_setstacksize(&attr, kStackSizes[si]) == 0)
             started = (pthread_create(&th, &attr, escRunThread, &ctx) == 0);
         pthread_attr_destroy(&attr);
     }
