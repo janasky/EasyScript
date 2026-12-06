@@ -23,6 +23,10 @@
           "end": "\\*/"
         },
         {
+          "name": "comment.line.double-slash.esc",
+          "match": "//.*$"
+        },
+        {
           "name": "comment.line.number-sign.esc",
           "match": "#.*$"
         }

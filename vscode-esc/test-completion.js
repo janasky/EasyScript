@@ -463,6 +463,25 @@ console.log('[9] 参数提示');
   ok(!sigAt(['print("a")'], 0, 10), '括号已闭合不弹');
 }
 
+// ---------------- 12. 注释高亮与斜体 ----------------
+console.log('[12] 注释高亮与斜体');
+{
+  const fs3 = require('fs');
+  const tm = JSON.parse(fs3.readFileSync(pathMod.join(ROOT, 'vscode-esc', 'syntaxes', 'esc.tmLanguage.json'), 'utf8'));
+  const rules = (tm.repository && tm.repository.comments && tm.repository.comments.patterns) || [];
+  const names = rules.map(r => r.name);
+  ok(names.indexOf('comment.line.double-slash.esc') >= 0, '// 行注释有语法规则');
+  ok(names.indexOf('comment.block.esc') >= 0, '/* */ 块注释有语法规则');
+  ok(names.indexOf('comment.line.number-sign.esc') >= 0, '# 行注释有语法规则');
+  const pkg2 = JSON.parse(fs3.readFileSync(pathMod.join(ROOT, 'vscode-esc', 'package.json'), 'utf8'));
+  const cd = (pkg2.contributes && pkg2.contributes.configurationDefaults) || {};
+  const tcr = (cd['[esc]'] && cd['[esc]']['editor.tokenColorCustomizations']) || {};
+  const trs = tcr.textMateRules || [];
+  const italic = sc => trs.some(r => (r.scope || []).indexOf(sc) >= 0 && r.settings && r.settings.fontStyle === 'italic');
+  ok(italic('comment.line.double-slash.esc'), '// 注释强制斜体');
+  ok(italic('comment.block.esc'), '/* */ 块注释强制斜体');
+  ok(italic('comment.line.number-sign.esc'), '# 注释强制斜体');
+}
 // ---------------- 10. 错误语言（esc --check --errorlang） ----------------
 console.log('[10] 错误语言（--errorlang）');
 {
