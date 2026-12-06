@@ -8,7 +8,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $esc = Join-Path $root 'esc\esc.exe'
 
-$cases = @('hello', 'sort', 'importlib', 'gen', 'class', 'strinterp', 'regexlib', 'fmt', 'errbase')
+$cases = @('hello', 'fmt', 'importlib', 'gen', 'class', 'strinterp', 'regexlib', 'errbase')
 if ($All) {
     $cases = @(Get-ChildItem (Join-Path $root 'test') -Filter '*.esc' |
         Where-Object { $_.BaseName -notlike '*_error' -and $_.BaseName -notin @('libmodules', 'sysbuiltin', 'perf') } |
@@ -22,7 +22,7 @@ $pass = 0
 $failed = @()
 Push-Location (Join-Path $root 'test')
 foreach ($c in $cases) {
-    if (-not (Test-Path "$c.esc")) { continue }
+    if (-not (Test-Path "$c.esc")) { $failed += "$c(MISS)"; continue }
     $direct = (& $esc "$c.esc" 2>&1) -join "`n"
     & $esc --bc "$c.esc" (Join-Path $tmp "$c.escb") > $null
     if ($LASTEXITCODE -ne 0) { $failed += "$c(BC-COMPILE)"; continue }

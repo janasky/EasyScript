@@ -12,12 +12,16 @@ if [ ! -x "$ESC" ]; then
   exit 1
 fi
 
-cases="hello sort importlib gen class strinterp regexlib errbase"
+cases="hello fmt importlib gen class strinterp regexlib errbase"
 pass=0
 failed=""
 cd "$ROOT/test"
 for c in $cases; do
-  [ -f "$c.esc" ] || continue
+  # 列表里写错名字 / 用例被删时不能静默跳过，否则总数悄悄变少也没人发现
+  if [ ! -f "$c.esc" ]; then
+    failed="$failed $c(MISS)"
+    continue
+  fi
   direct="$("$ESC" "$c.esc" 2>&1)"
   if ! "$ESC" --bc "$c.esc" "$TMP/$c.escb" >/dev/null 2>&1; then
     failed="$failed $c(BC)"
