@@ -1,0 +1,8 @@
+enum Color { RED, GREEN = 10, BLUE }
+Color c = Color.GREEN
+print(c)
+Color b = Color.BLUE
+print(b, b == Color.BLUE)
+print(Color)
+var loose = Color.RED
+print(loose)

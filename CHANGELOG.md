@@ -2,6 +2,22 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.29.0 — 2026-12-06
+
+**对象可遍历 + 枚举当类型 + 字典解构**
+
+- `for x in 对象`：类里写一个无参 `iter()`，返回数组 / 字典 / 字符串 / 生成器都能遍历
+  （`for k, v in Bag()` 走字典分支、生成器仍然惰性）；返回的还是对象就再往里拆一层，最多 8 层，
+  自返回会停下防死循环。对象没写 `iter()` 时明确报
+  `foreach needs an array, dict, a string or an object with iter()`
+- `enum` 名可以当类型标注：`Color c = Color.GREEN`。赋值时校验值确实来自这个枚举，
+  写 `Color e = 7` 报 `7 is not a member of enum Color`；`Color r = null` 允许先声明后赋值；
+  以前 `Color c = ...` 直接报 `undefined var c`
+- 字典解构：`let {a, b} = {...}` / `str {host, port} = cfg` / `int {n} = {...}`，
+  名字就是 key，缺 key 报 `dict has no key port`（以前只能按位置拆数组）
+- 新增用例 `iter_proto.esc` / `enumtype.esc` / `dictdestr.esc` 与三个负例
+  （`iter_noiter_error` / `enum_bad_error` / `dictdestr_missing_error`），回归 165/165、IR 往返 8/8
+
 ## 0.28.0 — 2026-12-06
 
 **模块命名空间里能用类了：`m.Point()` / `m.Point p = ...`**

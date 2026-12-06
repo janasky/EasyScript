@@ -1,0 +1,35 @@
+# for x in 对象：类写了 iter() 就迭代它的返回值（数组 / 字典 / 字符串 / 生成器）
+class Countdown {
+    int n = 3
+    func iter() -> array {
+        array a = {}
+        int i = n
+        while i > 0 { a.push(i)  i -= 1 }
+        return a
+    }
+}
+for x in Countdown() { print(x) }
+
+class Bag {
+    dict d = {"a": 1, "b": 2}
+    func iter() -> dict { return d }
+}
+for k, v in Bag() { print(k, "=", v) }
+
+class Word {
+    str s = "hi"
+    func iter() -> str { return s }
+}
+for ch in Word() { print(ch) }
+
+class Outer { func iter() -> Countdown { return Countdown() } }
+for x in Outer() { print(x * 10) }
+
+class Gen {
+    int n = 2
+    func iter() {
+        int i = 0
+        while i < n { yield i  i += 1 }
+    }
+}
+for v in Gen() { print("gen", v) }

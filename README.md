@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.28.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.29.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -31,7 +31,7 @@ Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static
 把 g++ 所在目录加到 PATH 就能直接双击运行。
 
 Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
-回归换成 `./run_all.sh`。两个平台跑同一套 159 个用例，CI 里 Windows 和 Ubuntu 都过。
+回归换成 `./run_all.sh`。两个平台跑同一套 165 个用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
@@ -110,7 +110,7 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
 ├─ lib/            29 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           159 个用例（119 正常 + 40 个 _error 负例）；baseline/ 是期望输出（117 个）；_mods/ 是 import 用的辅助模块
+├─ test/           165 个用例（122 正常 + 43 个 _error 负例）；baseline/ 是期望输出（120 个）；_mods/ 是 import 用的辅助模块
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
@@ -455,6 +455,39 @@ outer: for int i = 0, i < 3, i++ {   # 标签，配合 break/continue 跳层
 
 for ++i, i < 5, ++i { print(i) }   # init / step 也可以是前缀自增这类表达式
 ```
+
+对象也能遍历：类里写一个无参的 `iter()`，返回数组 / 字典 / 字符串 / 生成器都行，
+`for x in 对象` 就迭代它的返回值（返回的还是对象就再往里拆一层，最多 8 层）。
+
+```esc
+class Countdown {
+    int n = 3
+    func iter() -> array {
+        array a = {}
+        int i = n
+        while i > 0 { a.push(i)  i -= 1 }
+        return a
+    }
+}
+for x in Countdown() { print(x) }       # 3 2 1
+
+class Bag {
+    dict d = {"a": 1, "b": 2}
+    func iter() -> dict { return d }
+}
+for k, v in Bag() { print(k, "=", v) }  # a = 1 / b = 2
+
+class Gen {
+    int n = 2
+    func iter() {
+        int i = 0
+        while i < n { yield i  i += 1 }
+    }
+}
+for v in Gen() { print(v) }             # 0 1（惰性，边跑边取）
+```
+
+没有 `iter()` 的对象会明确报错：`foreach needs an array, dict, a string or an object with iter()`。
 
 循环自带一层作用域：循环变量、体内 `let` 声明的变量出了循环就没了。
 `for n = 0, ...` 不写类型时，外层已有同名变量就直接改它（不是新开一个遮住）。
@@ -1885,6 +1918,21 @@ print(MID)              # 2，成员名也能裸用
 foreach k, v in Color { print(k, v) }    # 枚举本身就是个字典
 ```
 
+枚举名还能当类型标注用，赋值时校验值确实来自这个枚举：
+
+```esc
+enum Color { RED, GREEN = 10, BLUE }
+
+Color c = Color.GREEN
+print(c)                     # 10
+Color b = Color.BLUE
+print(b, b == Color.BLUE)    # 11 true
+Color r = null               # 允许先声明再赋值
+print(Color)                 # {RED: 0, GREEN: 10, BLUE: 11}
+
+Color bad = 7                # 7 is not a member of enum Color
+```
+
 ### 换行与尾随逗号
 
 花括号和关键字之间换行不影响语义——`try` / `catch` / `finally` 都是如此，两种写法完全等价：
@@ -2064,6 +2112,22 @@ print(u, v)                      # 4 5
 
 元素个数不够会报 `destructuring needs N values, got M`（多声明形式报 `declaration needs N values, got M`）；
 只给一个非数组的值又有多个名字时，前面的名字拿值、剩下的取类型默认值，不报错。
+
+字典也能解构：用 `{}` 包名字，名字就是 key，缺 key 直接报错。
+
+```esc
+let {a, b} = {"a": 1, "b": 2}
+print(a, b)                      # 1 2
+
+dict cfg = {"host": "x", "port": 80}
+str {host, port} = cfg           # 前缀类型关键字（int/str/... ）照样能写
+print(host, port)                # x 80
+
+int {n} = {"n": 7}
+print(n + 1)                     # 8
+
+let {port} = {"host": "x"}       # dict has no key port
+```
 
 ### 内置函数
 
@@ -2251,7 +2315,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 
 判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
 其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。
-当前 `total 159 (negative 40) / pass 159 / fail 0`，117 个用例有基线（`libmodules`、`sysbuiltin`
+当前 `total 165 (negative 43) / pass 165 / fail 0`，120 个用例有基线（`libmodules`、`sysbuiltin`
 的输出含时间戳/临时路径，故意不建基线）。`test\modern2.esc` 演示 `?.`、`else if`、`try/finally`、
 前缀 `++`、可变参数、静态方法、`is`/`typeof` 和闭包；`test\newfeat3.esc`、`test\newfeat4.esc`、
 `test\oop3.esc`、`test\regexlib.esc` 覆盖容器方法、语法糖、访问器 / 运算符重载 / 抽象类和正则库；

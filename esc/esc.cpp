@@ -368,7 +368,7 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"expected an indented block after ':'\n", "':' 后面应该是一个缩进块\n"},
     {"exponent too large\n", "指数太大\n"},
     {"find needs (string, sub)\n", "find 需要 (string, sub)\n"},
-    {"foreach needs an array, dict or a string\n", "foreach 需要数组、字典或字符串\n"},
+    {"foreach needs an array, dict, a string or an object with iter()\n", "foreach 需要数组、字典、字符串，或者写了 iter() 的对象\n"},
     {"func params missing )\n", "函数参数少了 )\n"},
     {"gen has no method %s (only next() and done())\n", "生成器没有方法 %s（只有 next() 和 done()）\n"},
     {"import needs (path)\n", "import 需要 (path)\n"},
@@ -2201,6 +2201,11 @@ std::map<std::string, std::pair<TokenType, std::string>> g_typeAlias;
 std::map<std::string, std::vector<std::pair<std::string, std::string>>> g_modClasses;
 // 别名 → 模块 key：还原 m.X 时确认那个类确实来自这个模块（两个模块同名类会覆盖，别静默拿错）
 std::map<std::string, std::string> g_modKeyOfAlias;
+
+// 枚举：名字 → 成员值集合。enum Color { RED } 之后 Color 能当类型标注用（Color c = Color.RED），
+// 赋值时校验值确实来自这个枚举。
+std::set<std::string> g_enumTypes;
+std::map<std::string, std::set<long long>> g_enumVals;
 
 const StructDef *findStructRaw(const std::string &nm)
 {
@@ -13772,8 +13777,28 @@ void Parser::parseFor()
 
         // 快照一次：body 里改容器（remove / push / clear）不会让遍历错位
         Variant iterSrc = cont;
-        if (cont.tag == Variant::TAG_ARRAY) iterSrc = Variant(arrCopy(cont));
-        else if (cont.tag == Variant::TAG_DICT) iterSrc = Variant(dictCopy(cont));
+        // for x in 对象：类里写了 iter() 就迭代它的返回值（数组 / 字符串 / 字典 / 生成器，最多 8 层）
+        if (iterSrc.tag == Variant::TAG_OBJ)
+        {
+            Variant cur = iterSrc;
+            for (int guard = 0; guard < 8; ++guard)
+            {
+                std::string ccls = std::get<ObjT>(cur.data).type;
+                Variant self = cur;
+                std::vector<Variant> noArgs;
+                bool found = false;
+                Variant got = callMethodOn(ccls, "iter", &self, noArgs, found, nullptr, nullptr);
+                if (!found) break;
+                if (got.tag == Variant::TAG_OBJ && std::get<ObjT>(got.data).type == ccls) break;   // 自返回：防死循环
+                cur = got;
+                if (cur.tag != Variant::TAG_OBJ) break;
+            }
+            if (cur.tag == Variant::TAG_ARRAY || cur.tag == Variant::TAG_STR ||
+                cur.tag == Variant::TAG_DICT || cur.tag == Variant::TAG_GEN)
+                iterSrc = cur;
+        }
+        if (iterSrc.tag == Variant::TAG_ARRAY) iterSrc = Variant(arrCopy(iterSrc));
+        else if (iterSrc.tag == Variant::TAG_DICT) iterSrc = Variant(dictCopy(iterSrc));
 
         bool brace;
         if (current.type == TOK_COLON) brace = false;
@@ -13858,7 +13883,7 @@ void Parser::parseFor()
         if (iterSrc.tag == Variant::TAG_ARRAY) count = (int)arrOf(iterSrc).size();
         else if (iterSrc.tag == Variant::TAG_STR) count = utf8Len(std::get<std::string>(iterSrc.data));
         else if (iterSrc.tag == Variant::TAG_DICT) count = (int)dictOf(iterSrc).size();
-        else if (g_exec) perr("foreach needs an array, dict or a string\n");
+        else if (g_exec) perr("foreach needs an array, dict, a string or an object with iter()\n");
 
         advance();   // 吃掉 ':' / '{'
 
@@ -14964,6 +14989,7 @@ void Parser::parseStmt()
         }
         advance();
         DictT ed;
+        std::vector<long long> enumVals;
         long long nextVal = 0;
         while (current.type != TOK_RBRACE && current.type != TOK_EOF)
         {
@@ -14995,6 +15021,7 @@ void Parser::parseStmt()
                 if (g_nsDict) (*g_nsDict)[mn] = Variant(nextVal);
                 else declareLocal(mn, Variant(nextVal), true);   // 裸名也能直接用
             }
+            enumVals.push_back(nextVal);
             nextVal++;
         }
         if (current.type == TOK_RBRACE) advance();
@@ -15004,6 +15031,9 @@ void Parser::parseStmt()
             if (g_nsDict) (*g_nsDict)[en] = edv;      // geo.Color.RED
             else declareLocal(en, edv, true);         // Color.RED
         }
+        // Color 从此可以当类型名：Color c = Color.RED（值要来自这个枚举）
+        g_enumTypes.insert(en);
+        g_enumVals[en] = std::set<long long>(enumVals.begin(), enumVals.end());
         return;
     }
 
@@ -15168,6 +15198,53 @@ void Parser::parseStmt()
             for (size_t k = 0; k < names.size(); k++) declareLocal(names[k], da[k]);
             return;
         }
+        // let {a, b} = {"a": 1, "b": 2}：按 key 解构，名字就是 key
+        if (current.type == TOK_LBRACE)
+        {
+            advance();
+            std::vector<std::string> keys;
+            while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+            {
+                if (current.type == TOK_IDENT)
+                {
+                    keys.push_back(current.strVal);
+                    advance();
+                }
+                else if (current.type == TOK_COMMA) advance();
+                else
+                {
+                    perr("bad destructuring pattern\n");
+                    return;
+                }
+            }
+            if (current.type == TOK_RBRACE) advance();
+            else perr("destructuring pattern missing }\n");
+            if (current.type != TOK_EQ)
+            {
+                perr("need = after destructuring pattern\n");
+                return;
+            }
+            advance();
+            Variant dv = parseExpr();
+            if (!g_exec) return;
+            if (dv.tag != Variant::TAG_DICT)
+            {
+                perr("dict destructuring needs a dict, got %s\n", toStr(dv).c_str());
+                return;
+            }
+            const DictT &dd = dictOf(dv);
+            for (size_t k = 0; k < keys.size(); k++)
+            {
+                auto itk = dd.find(keys[k]);
+                if (itk == dd.end())
+                {
+                    perr("dict has no key %s\n", keys[k].c_str());
+                    return;
+                }
+            }
+            for (size_t k = 0; k < keys.size(); k++) declareLocal(keys[k], dd.find(keys[k])->second);
+            return;
+        }
         if (current.type != TOK_IDENT)
         {
             perr("need var name after type keyword\n");
@@ -15272,6 +15349,46 @@ void Parser::parseStmt()
             else declareLocal(dnames[k], dfl[k]);
         }
         return;
+    }
+
+    // 枚举变量声明：Color c = Color.RED（值必须来自这个枚举）
+    if (current.type == TOK_IDENT && g_enumTypes.count(current.strVal))
+    {
+        std::string saveName = current.strVal;
+        Lexer::Snap s2 = lex.snapshot();
+        Token t2 = current;
+        markRecord();
+        advance();
+        bool looksDecl = (current.type == TOK_IDENT);
+        std::string nm;
+        if (looksDecl)
+        {
+            nm = current.strVal;
+            advance();
+            looksDecl = (current.type == TOK_EQ);
+        }
+        if (looksDecl)
+        {
+            advance();
+            Variant v = parseExpr();
+            if (!g_exec) return;
+            if (v.tag == Variant::TAG_NULL) { declareLocal(nm, v); return; }
+            long long iv = 0;
+            bool num = false;
+            if (v.tag == Variant::TAG_INT) { iv = std::get<long long>(v.data); num = true; }
+            else if (v.tag == Variant::TAG_BIG) { iv = toInt(v); num = true; }
+            const std::set<long long> &vs = g_enumVals[saveName];
+            if (!num || !vs.count(iv))
+            {
+                perr("%s is not a member of enum %s\n", toStr(v).c_str(), saveName.c_str());
+                return;
+            }
+            declareLocal(nm, v);
+            return;
+        }
+        lex.restore(s2);
+        current = t2;
+        rollbackRecord();
     }
 
     // 结构体变量声明：Point p = Point(1, 2) / geo.Vec v = geo.Vec(3)
@@ -17972,7 +18089,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.28.0";
+static const char *ESC_VERSION = "0.29.0";
 
 static void printUsage()
 {

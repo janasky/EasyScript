@@ -1,0 +1,2 @@
+enum Color { RED, GREEN = 10 }
+Color e = 7
