@@ -373,5 +373,33 @@
       "}"
     ],
     "description": "泛型函数"
+  },
+  "pipe": {
+    "prefix": "pipe",
+    "body": [
+      "${1:x} |> ${2:f}"
+    ],
+    "description": "管道：x |> f 等价 f(x)"
+  },
+  "typedef": {
+    "prefix": "typealias",
+    "body": [
+      "type ${1:Score} = ${2:int}"
+    ],
+    "description": "类型别名：给类型起个新名"
+  },
+  "nullable": {
+    "prefix": "nullable",
+    "body": [
+      "${1:int}? ${2:x} = ${3:null}"
+    ],
+    "description": "可空声明，配 ?? 兜底"
+  },
+  "interpspec": {
+    "prefix": "spec",
+    "body": [
+      "\"${1:value}:${2:.2f}\""
+    ],
+    "description": "插值格式说明符"
   }
 }

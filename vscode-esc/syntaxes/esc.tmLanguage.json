@@ -111,6 +111,14 @@
     "keywords": {
       "patterns": [
         {
+          "name": "meta.typedef.esc",
+          "match": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.esc" },
+            "2": { "name": "entity.name.type.alias.esc" }
+          }
+        },
+        {
           "name": "meta.alias.esc",
           "begin": "\\b(using)\\b",
           "beginCaptures": {
@@ -190,6 +198,10 @@
     },
     "operators": {
       "patterns": [
+        {
+          "name": "keyword.operator.pipe.esc",
+          "match": "\\|>"
+        },
         {
           "name": "keyword.operator.esc",
           "match": "\\.\\.=?|\\?\\.|\\?\\?|\\+\\+|--|\\+=|-=|\\*=|/=|%=|==|!=|=~|!~|>=|<=|&&|\\|\\||\\*\\*|<<|>>|\\.\\.\\.|[+\\-*/%<>=!&|~^?]"

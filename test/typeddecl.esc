@@ -1,0 +1,11 @@
+// int a, int b = pair()：每个名字各自带类型
+func pair() -> array { return {7, 8} }
+
+int a, int b = pair()
+print(a, b, a + b)
+
+str s, int n = {"ok", 3}
+print(s, n)
+
+int m, int k = 1, 2
+print(m, k)

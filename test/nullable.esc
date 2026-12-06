@@ -1,0 +1,12 @@
+// int? x：允许 null 的声明，不做类型强制转换
+int? a = null
+print(a ?? 9)
+
+str? s = "abc"
+print(s ?? "none")
+
+int? y = 5
+print(y + 1)
+
+int? z = null
+print(z ?? -1)

@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.23.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.24.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.23.0-win64.zip">下载 esc-0.23.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.24.0-win64.zip">下载 esc-0.24.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -297,6 +297,8 @@ fib(20) = 6765</code></pre>
       <div class="card"><span class="tag">错误</span><h4>攒着报，带调用栈</h4><p><span>默认把一行的错收齐再汇总，<code>--stop-on-error</code> 首错即停；栈最多 12 层，深了折叠。</span></p></div>
       <div class="card"><span class="tag">类型</span><h4>声明是文档，值是 Variant</h4><p><span><code>int a</code>、<code>array&lt;int&gt;</code>、<code>-&gt; bool</code> 会做转换与检查，但底层始终是同一个 Variant。</span></p></div>
       <div class="card"><span class="tag">诊断</span><h4>字段严格检查</h4><p><span>读一个类里没声明、也没赋过值的字段会直接报 <code>X.y is not a field</code>，不再静默给 null。</span></p></div>
+      <div class="card"><span class="tag">语法</span><h4>管道 · 类型别名 · 可空</h4><p><span><code>3 |&gt; inc |&gt; dbl</code> 数据往右流；<code>type Score = int</code> 给类型起外号；<code>int? x = null</code> 声明可空，配 <code>??</code> 兜底。</span></p></div>
+      <div class="card"><span class="tag">语法</span><h4>逐名类型与格式说明符</h4><p><span><code>int a, int b = pair()</code> 每个名字自带类型；<code>"${f:.2f}"</code> 和 <code>f"{f:.2f}"</code> 共用一套格式说明符。</span></p></div>
     </div>
   </section>
 
@@ -327,6 +329,14 @@ func sum(...xs) -&gt; int {
 
 # match 当表达式
 str kind = match n { 0: "zero"; 1: "one"; default: "many" }
+
+# 管道、类型别名、可空声明
+print(3 |&gt; inc |&gt; dbl)          # 等价 dbl(inc(3))
+type Score = int
+Score sc = 90
+int? maybe = null
+print(maybe ?? 0)
+print("${n:05d} / ${3.14159:.2f}")
 
 # 异常
 try { throw Error("boom") } catch e { print(e.message) } finally { print("done") }
@@ -436,11 +446,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
   <section id="download">
     <h2>Download</h2>
     <div class="dl">
-      <h3>esc-0.23.0-win64.zip</h3>
+      <h3>esc-0.24.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.23.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.23.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.24.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.24.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

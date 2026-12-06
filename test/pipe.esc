@@ -1,0 +1,13 @@
+// 管道：x |> f 等价于 f(x)，可链式，可带额外实参
+func inc(int x) -> int { return x + 1 }
+func dbl(int x) -> int { return x * 2 }
+func addto(int x, int y) -> int { return x + y }
+func greet(str name) -> str { return "hi " + name }
+
+print(3 |> inc)
+print(3 |> inc |> dbl)
+print(3 |> addto(10))
+print("bob" |> greet)
+
+let sq = func(x) { return x * x }
+print(5 |> sq)

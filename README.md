@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.23.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.24.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -162,12 +162,24 @@ float x = 1.5, y = 2.5
 str t = 123, u = 456      # 都转成字符串
 array p = {1}, q = {2, 3}
 var u, v = pair()         # 右边只有一个数组 → 按位置解构（见「解构」）
+int a, int b = pair()     # 每个名字都可以再写一遍类型
+str s, int n = {"ok", 3}  # 各按自己的类型转换 → s="ok" n=3
 ```
 
 一行里的名额分配规则：名字 N 个、给的初值 M 个时——`M == N` 一一对应；`M == 1` 且那个值是数组就按位置解构；
 `M < N` 前面的按顺序拿值、剩下的给类型默认值（`int` 0、`float` 0.0、`str` 空串、`chr` 空字符、`array`/`dict` 空容器、`ptr` 空指针）；
 `M > N` 直接报 `declaration has N names but M values`，不偷偷丢掉多的。
-：`Node n = null`、`Node next = null` 都行。
+
+类型名后面加个 `?` 表示这个变量允许 `null`，不做强制转换（适合类 / 结构体变量、可能没值的场景）：
+
+```esc
+int? n = null
+print(n ?? 9)        # 9
+str? s = "abc"
+print(s ?? "none")   # abc
+int? y = 5
+print(y + 1)         # 6
+```
 
 `null` 只和 `null` 相等：`null == 0`、`null == ""`、`null == {}` 都是 `0`（不搞隐式转换），
 而且 `null` 只能比 `==` / `!=`，比大小直接报错。
@@ -202,6 +214,35 @@ print({1, 2, 3}.map(twice))   # [2, 4, 6]
 - `别名++`、`别名.push(...)`、`&别名` 传给引用参数，都写回目标。
 - 自己指自己、或互相指成环（`a → b → a`）会报错。
 - `print` / `input` 是语句关键字（不是函数），不能当别名目标。
+
+### 类型别名（type 新名 = 老类型）
+
+`using` 是给「名字」起外号，`type` 是给「类型」起外号。之后声明、构造都用新名写：
+
+```esc
+type Score = int
+Score s = 90
+s = s + 5
+print(s)             # 95
+
+type Name = str
+Name n = "hi"
+print(n)             # hi
+
+class Point {
+    int x = 0
+    init func(int a) { x = a }
+}
+type P = Point
+P p = P(7)
+print(p.x)           # 7
+print(type(p))       # Point（真名，别名不改变实际类型）
+```
+
+- 目标必须是已知类型：内置类型（`int` `float` `str` `chr` `array` `dict` `ptr` `void`）或已声明的 `class` / `struct`。
+- 不是类型就报 `xxx is not a type, cannot alias it`，不会悄悄当成变量。
+- `type(x)` 这个内置函数不受影响：只有 `type IDENT = 类型` 这个形状才当类型别名。
+- 别名可以一层层套：`type A = B`、`type B = int`，最终都落到 `int`。
 
 ### 字面量
 
@@ -262,6 +303,7 @@ print(0 - a < a)      # true
 | 安全导航 | `o?.x` `o?.m(...)`（`o` 是 null 时整段给 null，不报错，实参也不求值） |
 | 类型判断 | `o is 类名`（子类也算，值是 1/0；`null` 恒为 0） |
 | 多重赋值 | `a, b = 1, 2` · `a, b = b, a`（右边全部算完再一起写）· `x, y = pair()`（右边是数组就按位置解构） |
+| 管道 | `x \|> f`（等价 `f(x)`，可链式；右侧可带额外实参 `x \|> f(10)` → `f(x, 10)`） |
 | 赋值 | `= += -= *= /= %=` |
 | 自增 | 后缀 `i++` `i--`（先用再加）和前缀 `++i` `--i`（先加再用）都支持 |
 | 取址/解引用 | `&x` `*p` |
@@ -284,6 +326,21 @@ print(b and panic("不会执行"))      # 短路：右边不求值
 int total = 1 + \
     2 + \
     3          # → 6
+```
+
+`|>` 管道把左边塞进右边函数的第一位实参，读起来是「数据往右流」，可以一路串下去：
+
+```esc
+func inc(int x) -> int { return x + 1 }
+func dbl(int x) -> int { return x * 2 }
+func addto(int x, int y) -> int { return x + y }
+
+print(3 |> inc)              # 4      等价 inc(3)
+print(3 |> inc |> dbl)       # 8      等价 dbl(inc(3))
+print(3 |> addto(10))        # 13     等价 addto(3, 10)
+
+let sq = func(x) { return x * x }
+print(5 |> sq)               # 25     右边可以是函数值变量
 ```
 
 ### 语句块
@@ -1547,6 +1604,20 @@ print(f"f-string：{n}")            # f-string：42
 - `${}` 里放任何表达式：算术、比较、方法调用、函数调用、下标。
 - `\${` 输出字面量 `${`。
 - `r"..."` 原样字符串不插值；`f"..."` 仍按 `{}` 插值，两套互不干扰。
+
+`${表达式:说明符}` 和 `f"{表达式:说明符}"` 用同一套格式说明符（`>8` 右对齐、`05d` 补零、`.2f` 小数位、`x` 十六进制、`%` 百分比）：
+
+```esc
+float f = 3.14159
+int n = 42
+print("a=${f:.2f}")        # a=3.14
+print("b=${f:>8.2f}")      # b=    3.14
+print("c=${n:05d}")        # c=   42
+print("d=${255:x}")        # d=ff
+```
+
+冒号后面只有长得像格式说明符（`.<>^,+-#` 开头、或单个 `d/f/s/e/x/X/o/b/g/%`、或含数字）才当说明符，
+所以 `${n > 40 ? 1 : 0}` 这种三元表达式不会被误切。
 
 ```esc
 import "utils.esc"             # 直接把模块的顶层变量/函数拉进当前作用域

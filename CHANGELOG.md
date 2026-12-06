@@ -2,6 +2,25 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.24.0 — 2026-12-06
+
+**语法补强：管道、类型别名、可空声明、逐名类型、插值格式说明符；并修好高阶函数传参**
+
+- `x |> f` 管道：等价 `f(x)`，可链式 `x |> f |> g`，右侧可带额外实参 `x |> f(10)`（左值插到第一位），
+  右侧也能是函数值变量 / lambda 变量。实现上加了 `TOK_PIPE` token + `invokeFuncValueArgs`
+- `type Score = int` 类型别名：内置类型和 `class` / `struct` 都能起别名，声明 `Score s = 90`、构造 `P p = P(7)` 都通；
+  目标不是类型时报 `xxx is not a type, cannot alias it`；`type(x)` 内置函数不受影响
+- `int? x` 可空声明：类型名后加 `?` 表示允许 `null`，跳过声明时的强制类型转换
+- `int a, int b = pair()`：一行多个名字各自带类型；顺带修好「带类型的多名字声明遇到数组时不再被提前转成字符串」，
+  现在 `str s, int n = {"ok", 3}` 得到 `s="ok"`、`n=3`（之前 `s` 拿到整个数组的文本）
+- `${expr:spec}` 插值格式说明符：和 `f"{expr:spec}"` 同一套（`.2f` / `>8.2f` / `05d` / `x` / `%` / `,`），
+  通过白名单判断「像不像格式说明符」来和三元表达式的冒号区分，`${n > 40 ? 1 : 0}` 不会被误切
+- **修 bug**：`func apply(func cb) -> int { return cb() }` 传进去的函数恒返回 0。根因在 `prescanFuncs`——它见到任何
+  `func` 就当新函数定义开始，把 `func cb` 这个形参登记成一个 0 参空函数，真正的函数反而没登记。现在参数位置的
+  `func` 被正确当成函数值类型消费
+- 回归：新增 `test/pipe.esc`、`alias_type.esc`、`multidecl.esc`、`nullable.esc`、`interp_spec.esc`（含 baseline），
+  Windows 148/148 全过
+
 ## 0.23.0 — 2026-12-06
 
 **IR：脚本先编成字节码，`--pack` 毫秒出 exe（不用编译器）**
