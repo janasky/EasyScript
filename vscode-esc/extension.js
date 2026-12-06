@@ -544,6 +544,23 @@ function errorLangArgs() {
   return v === 'zh-cn' ? ['--errorlang', 'ZH-CN'] : [];
 }
 
+// 一条诊断：把 esc 报的行列（1 基）落到编辑器的一个 Range 上
+// esc 报的是 token 起始位置，前面可能还有空白，所以往后挪到真记号上；只标这个记号，不够就标到行尾
+function makeDiagnostic(doc, line1, col1, msg) {
+  const ln = Math.max(0, Math.min(line1 - 1, doc.lineCount - 1));
+  const text = doc.lineAt(ln).text;
+  let start = Math.min(Math.max(0, col1 - 1), text.length);
+  while (start < text.length && /\s/.test(text[start])) start++;
+  const rest = text.slice(start);
+  const wm = rest.match(/^[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*|^\d+|^\S+/);
+  const end = wm ? start + wm[0].length : text.length;
+  return new vscode.Diagnostic(
+    new vscode.Range(ln, start, ln, Math.max(end, start + 1)),
+    msg,
+    vscode.DiagnosticSeverity.Error
+  );
+}
+
 // useDisk = true：直接查磁盘文件（打开 / 保存 / 手动检查）
 // useDisk = false：把编辑器里还没保存的内容写到临时文件再查（打字时的实时检查）
 function runCheck(doc, useDisk) {
@@ -563,31 +580,36 @@ function runCheck(doc, useDisk) {
       target = doc.uri.fsPath;
     }
   }
-  cp.execFile(exe, ['--check'].concat(errorLangArgs()).concat([target]), { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+  // 走真解释器：esc --diagnose 输出 {"file":...,"diags":[{line,col,msg}]}
+  cp.execFile(exe, ['--diagnose'].concat(errorLangArgs()).concat([target]), { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
     if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { } }
     if (!diagCol) return;
     const out = (stdout || '') + (stderr || '');
     const list = [];
+
+    // ① 新协议：JSON
+    let parsed = null;
+    const js = out.indexOf('{');
+    const je = out.lastIndexOf('}');
+    if (js >= 0 && je > js) {
+      try { parsed = JSON.parse(out.slice(js, je + 1)); } catch (e) { parsed = null; }
+    }
+    if (parsed && Array.isArray(parsed.diags)) {
+      for (const d of parsed.diags) {
+        const line1 = parseInt(d.line, 10) || 1;
+        const col1 = parseInt(d.col, 10) || 1;
+        list.push(makeDiagnostic(doc, line1, col1, String(d.msg || '').trim()));
+      }
+      diagCol.set(doc.uri, list);
+      return;
+    }
+
+    // ② 老版 exe 不认 --diagnose：退回解析 --check 的文本
     const re = /^line (\d+):(\d+):\s*error:\s*(.*)$/gm;
     let m;
     while ((m = re.exec(out)) !== null) {
-      const ln = Math.max(0, Math.min(parseInt(m[1], 10) - 1, doc.lineCount - 1));
-      const col = Math.max(0, parseInt(m[2], 10) - 1);
-      const text = doc.lineAt(ln).text;
-      // 列号可能落在空格上（esc 报的是 token 起始位置，有时前面还有空白），往后挪到真记号上
-      let start = Math.min(col, text.length);
-      while (start < text.length && /\s/.test(text[start])) start++;
-      // 尽量只把出问题的那个记号标红，不够就一路标到行尾
-      const rest = text.slice(start);
-      const wm = rest.match(/^[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*|^\d+|^\S+/);
-      const end = wm ? start + wm[0].length : text.length;
-      list.push(new vscode.Diagnostic(
-        new vscode.Range(ln, start, ln, Math.max(end, start + 1)),
-        m[3].trim(),
-        vscode.DiagnosticSeverity.Error
-      ));
+      list.push(makeDiagnostic(doc, parseInt(m[1], 10), parseInt(m[2], 10), m[3].trim()));
     }
-    // 只有一行 "error: ..." 没有行列信息时，挂到第 1 行，别让错误消失
     if (list.length === 0 && /\berror:/.test(out) && doc.lineCount > 0) {
       const first = out.split(/\r?\n/).find(l => /error:/.test(l)) || '';
       list.push(new vscode.Diagnostic(

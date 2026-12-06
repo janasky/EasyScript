@@ -1,0 +1,37 @@
+// int? / str? ：参数、返回值、类字段都能写可空类型
+func f(int? x) -> str {
+    if x == null { return "null" }
+    return "" + x
+}
+print(f(null))
+print(f(3))
+
+func maybe(int n) -> int? {
+    if n < 0 { return null }
+    return n * 2
+}
+print(maybe(5))
+print(maybe(-1))
+
+func pick(str? a, str? b) -> str {
+    if a != null { return a }
+    return b
+}
+print(pick(null, "y"))
+print(pick("x", "y"))
+
+class Box {
+    int? n = null
+    str? tag
+    func set(int v) { this.n = v }
+    func get() -> int? { return this.n }
+}
+var b = Box()
+print(b.n)
+b.set(7)
+print(b.get())
+print(b.tag)
+
+// 非可空参数传 null 仍是老行为（0）
+func plain(int x) -> int { return x }
+print(plain(null))

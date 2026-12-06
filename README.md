@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.26.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.27.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -43,6 +43,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 | `esc <脚本.esc> [参数...]` | 运行脚本；脚本里用 `args`（数组）和 `argc`（个数）取参数 |
 | `esc` | 交互模式：一行一条语句，作用域和函数都保留，`exit` / `quit` 退出 |
 | `esc --check <脚本.esc>` | 只做语法检查（括号、关键字、结构），不执行，也不查未定义变量；`import` 的模块会一起查 |
+| `esc --diagnose <脚本.esc>` | 同上，但把问题打成一行 JSON：`{"file":"...","diags":[{"line":2,"col":12,"msg":"print missing )"}]}`，给编辑器扩展做 Problems 用（有问题时退出码 1） |
 | `esc --lint <脚本.esc>` | 按行查风格问题：TAB 缩进、行尾空白、`else if`、超长行、BOM、CRLF |
 | `esc --fmt <脚本.esc>` | 格式化后打印；加 `--write` 原地重写（TAB→4 空格、去行尾空白、压空行、统一 LF、逗号与运算符两侧空格，详见下文） |
 | `esc --pack <脚本.esc> [输出.exe]` | **打包成独立 exe，不需要编译器**：复制解释器自己 + 尾部追加字节码，毫秒级出包，拷到没装 lib、没装 g++ 的机器也能跑 |
@@ -64,7 +65,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 
 退出码：`0` 正常 · `1` 跑完了但有错误被收集（末尾会打 `[共 N 处错误]`）· `2` 参数/文件错误，或加了 `--stop-on-error` 时第一条错误 · 其余为脚本 `exit(n)` 的 n。
 
-错误消息语言：默认英文，`--errorlang ZH-CN` 切成中文。**`line 1:2: error: ` 这个前缀永远是英文**——编辑器扩展靠它解析诊断位置，所以中英文只影响前缀之后的正文和末尾汇总行（`syntax FAIL: … (N issue(s))` ⇄ `语法错误: …（N 处）`）。中文模板覆盖全部 243 条错误文案；调用栈里的 `in f() (called at line 12)` 也会变成 `在 f() 里（第 12 行调用）`。VS Code 里不用手敲参数，改设置 `esc.errorLang`（`EN-US` / `ZH-CN` / `auto`）即可，波浪线和 ErrorLens 行尾提示跟着变。
+错误消息语言：默认英文，`--errorlang ZH-CN` 切成中文。**`line 1:2: error: ` 这个前缀永远是英文**——人读的输出仍用它标位置（`--diagnose` 走 JSON，不受影响），所以中英文只影响前缀之后的正文和末尾汇总行（`syntax FAIL: … (N issue(s))` ⇄ `语法错误: …（N 处）`）。中文模板覆盖全部 243 条错误文案；调用栈里的 `in f() (called at line 12)` 也会变成 `在 f() 里（第 12 行调用）`。VS Code 里不用手敲参数，改设置 `esc.errorLang`（`EN-US` / `ZH-CN` / `auto`）即可，波浪线和 ErrorLens 行尾提示跟着变。
 
 出错策略：**默认攒错误**——某条语句报错就跳过它继续往下跑，最后汇总条数，退出码 1。
 这样一次就能看到全部问题，而不是改一个跑一遍。加 `--stop-on-error` 回到「首错即停」。
@@ -111,7 +112,7 @@ EasyScript/
 ├─ lib/            29 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
 ├─ test/           144 个用例（105 正常 + 39 个 _error 负例）；baseline/ 是期望输出（103 个）；_mods/ 是 import 用的辅助模块
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
-├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.6.1.vsix
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
 └─ run_all.ps1     真正的跑测逻辑，结果写 _run\
 ```
@@ -180,6 +181,33 @@ print(s ?? "none")   # abc
 int? y = 5
 print(y + 1)         # 6
 ```
+
+`?` 能写在**变量、函数参数、返回类型、类/结构体字段**四个位置上：
+
+```esc
+func maybe(int n) -> int? {    # 返回类型可空：不满足条件就 null
+    if n < 0 { return null }
+    return n * 2
+}
+print(maybe(5))      # 10
+print(maybe(-1))     # null
+
+func pick(str? a, str? b) -> str {   # 参数可空：调用方直接传 null
+    if a != null { return a }
+    return b
+}
+print(pick(null, "y"))   # y
+
+class Box {
+    int? n = null            # 字段可空
+    str? tag
+    func get() -> int? { return this.n }
+}
+var b = Box()
+print(b.n)           # null
+```
+
+没写 `?` 的参数传 `null` 仍是老行为（按类型默认值，`int` 收 0），不会报错。
 
 `null` 只和 `null` 相等：`null == 0`、`null == ""`、`null == {}` 都是 `0`（不搞隐式转换），
 而且 `null` 只能比 `==` / `!=`，比大小直接报错。
@@ -643,6 +671,37 @@ print(pick2()(21))                            # 42
 参数个数对不上报 `declared as -> func with 2 param(s) but returned a func taking 1`；
 签名里的类型只做声明、不做运行期强转（值还是 `Variant`），最后一个参数写 `...` 表示可接收不定个。
 
+### funcref：函数值类型（`func` 的同义关键字）
+
+`funcref` 和 `func` 是同一个类型关键字，读起来更像「一个函数引用」。变量、参数、返回类型、类字段都能写：
+
+```esc
+func add(int a, int b) -> int { return a + b }
+
+funcref g = add                 # 变量
+print(g(1, 2))                  # 3
+
+funcref cb                      # 先声明后赋值
+cb = add
+print(cb(5, 6))                 # 11
+
+func apply(funcref f, int v) -> int { return f(v) }   # 参数
+print(apply((x) => x * 10, 7))                        # 70
+
+func make() -> funcref(int, int) -> int { return add }   # 返回类型 + 签名
+print(make()(2, 3))                                       # 5
+
+class Holder {                  # 类字段
+    funcref f
+    init func(funcref fn) { this.f = fn }
+}
+func twice(int x) -> int { return x * 2 }
+print(Holder(twice).f(10))      # 20
+```
+
+`funcref(int, int) -> int` 这种带签名的写法只是声明文档，不参与实参检查（和 `func(...)` 一致）。
+`func` 也能同样用在变量声明位置上：`func(int) -> int h = add`。
+
 `global` 声明的变量是**跨文件共享**的：同一份脚本 import 的所有模块、以及主文件，看到的是同一份存储。
 
 ```esc
@@ -983,6 +1042,21 @@ print(NumBox<str>("x").v)                  # error: NumBox: T must be int, got s
 
 一个已知限制：泛型类里的方法**别用跟类模板同名的类型参数**（`class Box<T> { func f<T>(...) }`），
 名字撞上会推不出来，换个名（`U`）就行。
+
+> 0.27.0 起这条不再是限制：方法自己声明的 `<T>` 在方法内是**独立的一套**，类模板的实参不会把它替换掉
+> ——`class Box<T> { func f<T>(T a) }` 里 `b.f(7)` 的 `T` 是 `int`（按实参推），而 `b.v` 的 `T` 仍是类模板的实参。
+
+`array<T>` 里的 `T` 也会跟着替换，所以函数体里能直接写 `array<T> out = {}`；
+`array<array<T>>`、`dict<str, array<T>>` 这种嵌套写法能解析，也能按实参逐层推断：
+
+```esc
+func flat<T>(array<array<T>> xs) -> array<T> {
+    array<T> out = {}
+    for row in xs { for x in row { out.push(x) } }
+    return out
+}
+print(flat({{1, 2}, {3}}))     # [1, 2, 3]
+```
 
 类自己的方法体里可以构造自己的泛型类型（`Maker<T> m = Maker<T>(x)`、`Box<T> b = ...`），
 类的模板此时还在定义中、没登记进类型表，靠语句形状认出来，不会误报语法错。
@@ -2215,7 +2289,7 @@ esc\esc.exe bench\bench.esc
 
 ## VS Code 扩展
 
-`vscode-esc\esc-0.6.1.vsix`，包含语法高亮（enum/throw/private/static/`is`/`finally`/`?.`/`...`/`..` 区间/`=~`/`!~`/`using`/`namespace`/`match`/`yield`/`step`）、括号配对、缩进规则和 40 个代码片段（含箭头函数 / defer / getter / setter / 运算符重载 / 抽象类 / 正则 / 命名空间 / 泛型）。
+`vscode-esc\esc-0.9.5.vsix`，包含语法高亮（enum/throw/private/static/`is`/`finally`/`?.`/`...`/`..` 区间/`=~`/`!~`/`using`/`namespace`/`match`/`yield`/`step`）、括号配对、缩进规则和 40 个代码片段（含箭头函数 / defer / getter / setter / 运算符重载 / 抽象类 / 正则 / 命名空间 / 泛型）。
 
 0.3.0 起带语言服务（`extension.js`，不依赖任何 npm 包），0.4.0 补了成员补全，0.5.0 加了文件图标主题，0.6.0 补齐补全、格式化与调试入口：
 
@@ -2236,7 +2310,7 @@ esc\esc.exe bench\bench.esc
 解释器路径默认先找 `<工作区>/esc/esc.exe`，再退回 PATH 里的 `esc`；也可以在设置里填 `esc.executable`。
 
 ```bat
-code --install-extension vscode-esc\esc-0.6.1.vsix
+code --install-extension vscode-esc\esc-0.9.5.vsix
 ```
 
 改完扩展源码重新打包：`cd vscode-esc; .\pack.ps1`（版本号取自 `package.json`）。补全逻辑不依赖 VS Code 运行，`cd vscode-esc; node test-completion.js` 可以离线验一遍（46 项）。

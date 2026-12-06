@@ -174,6 +174,18 @@ int g_errCol = 1;    // 报错时打印的列号
 int g_lastIdentLine = 0;   // 最近吃掉的那个标识符的位置：报「未定义变量」时插入符指它
 int g_lastIdentCol = 0;
 
+// --diagnose：错误不打印成人读的文本，收集成 JSON 交给 VS Code 扩展做 Problems 诊断
+bool g_diagJson = false;
+struct DiagItem
+{
+    std::string file;
+    int line = 1;
+    int col = 1;
+    std::string msg;
+};
+std::vector<DiagItem> g_diags;
+std::string g_diagFile;    // 主脚本路径（诊断里的 file 字段）
+
 struct Token {
     TokenType type;
     double numberVal;
@@ -637,6 +649,21 @@ void perr(const char *fmt, ...)
     }
     // 「undefined var 名字」：报错列常常已经滑到后一个 token 上，先把它对齐到名字本身
     fixupErrToIdent(buf);
+    if (g_diagJson)
+    {
+        // --diagnose：不打印，收集成一条 JSON 诊断
+        std::string m(buf);
+        while (!m.empty() && (m.back() == '\n' || m.back() == '\r' || m.back() == ' ')) m.pop_back();
+        DiagItem d;
+        d.file = g_diagFile;
+        d.line = g_errLine;
+        d.col = g_errCol;
+        d.msg = m;
+        g_diags.push_back(d);
+        g_errorCount++;
+        if (g_stopOnError && g_exec) throw EscFatal{2};
+        return;
+    }
     printf("line %d:%d: error: ", g_errLine, g_errCol);
     printf("%s", buf);
     printErrLineCtx(buf);
@@ -646,6 +673,28 @@ void perr(const char *fmt, ...)
 
     g_errorCount++;
     if (g_stopOnError && g_exec) throw EscFatal{2};   // 停在这里，别再拿 0 往下跑
+}
+
+// JSON 字符串转义（--diagnose 的输出；UTF-8 字节原样透传）
+std::string jsonEsc(const std::string &s)
+{
+    std::string o;
+    for (unsigned char c : s)
+    {
+        if (c == '"') o += "\\\"";
+        else if (c == '\\') o += "\\\\";
+        else if (c == '\n') o += "\\n";
+        else if (c == '\r') o += "\\r";
+        else if (c == '\t') o += "\\t";
+        else if (c < 0x20)
+        {
+            char b[8];
+            snprintf(b, sizeof(b), "\\u%04x", c);
+            o += b;
+        }
+        else o += (char)c;
+    }
+    return o;
 }
 
 // ---------- 编码桥 ----------
@@ -1387,6 +1436,8 @@ struct FuncDef {
     std::vector<StaticVar> statics;                          // static 局部变量
     std::vector<std::string> typeParams;                     // func f<T, U>：泛型参数名（实参一致性检查用）
     std::map<std::string, std::vector<std::string>> typeCons;  // T: int|float|str：类型参数的白名单约束（空 = 不限）
+    std::vector<char> paramNullable;                         // int? x：允许实参是 null，跳过参数类型转换
+    bool retNullable = false;                                // -> int?：返回值是 null 就原样保留，不转成 0
     std::vector<std::string> paramTypeName;                  // 形参类型描述："T" / "array<T>" / "int" / ""（没写）
     bool hasYield = false;                                   // 函数体里有 yield：调用时只造生成器，不执行
 };
@@ -1485,6 +1536,8 @@ struct MethodDef {
     std::vector<Token> body;                                 // 方法体 token，调用时重放
     std::vector<std::string> typeParams;                     // func map<T>(...)：方法级泛型参数名
     std::map<std::string, std::vector<std::string>> typeCons;  // T: int|float：方法级类型参数约束
+    std::vector<char> paramNullable;                         // int? x：允许实参是 null
+    bool retNullable = false;                                // -> int?：null 原样返回
     std::vector<std::vector<Token>> defers;                  // defer 块
     std::vector<StaticVar> statics;                          // static 局部变量
 };
@@ -1503,6 +1556,7 @@ struct StructDef {
     std::vector<bool> fieldPrivate;                          // private/protected 字段
     std::vector<bool> fieldStatic;                           // static 字段（所有实例共享）
     std::vector<bool> fieldHasDefault;                       // 字段有没有写 = 默认值
+    std::vector<bool> fieldNullable;                         // int? n：字段可以是 null，构造时不转成 0
     std::vector<Variant> fieldDefaults;
     std::vector<MethodDef> methods;
     std::string modKey;                                      // 定义它的模块 key（空 = 主脚本）
@@ -1661,63 +1715,75 @@ static std::string inferGenericArgsCore(const std::vector<std::string> &typePara
         return false;
     };
 
+    // 拆 <a, b> 里的顶层实参（嵌套的 <> 里的逗号不算分隔）
+    auto splitParts = [](const std::string &inner) {
+        std::vector<std::string> parts;
+        std::string cur;
+        int depth = 0;
+        for (char ch : inner)
+        {
+            if (ch == '<') { depth++; cur += ch; continue; }
+            if (ch == '>') { depth--; cur += ch; continue; }
+            if (ch == ',' && depth == 0) { parts.push_back(cur); cur.clear(); continue; }
+            cur += ch;
+        }
+        if (!cur.empty()) parts.push_back(cur);
+        return parts;
+    };
+
+    // 递归匹配「类型描述 vs 值」：T / array<T> / array<array<T>> / dict<str, T> 都能钻进去
+    std::function<void(const std::string &, const Variant &, const std::string &)> matchTV;
+    matchTV = [&](const std::string &pt, const Variant &v, const std::string &where) {
+        if (pt.empty()) return;
+        if (isTypeParam(pt)) { bindOne(pt, v, where); return; }
+        size_t l = pt.find('<');
+        if (l == std::string::npos) return;
+        if (pt.empty() || pt.back() != '>') return;
+        const std::string inner = pt.substr(l + 1, pt.size() - l - 2);
+        const std::vector<std::string> parts = splitParts(inner);
+        if (parts.empty()) return;
+        if (pt.compare(0, 5, "array") == 0)
+        {
+            if (v.tag != Variant::TAG_ARRAY) return;
+            const ArrayT &a = arrOf(v);
+            for (size_t j = 0; j < a.size(); j++)
+            {
+                matchTV(parts[0], a[j], where + "[" + std::to_string(j) + "]");
+                if (!err.empty()) return;
+            }
+        }
+        else if (pt.compare(0, 4, "dict") == 0 && parts.size() >= 2)
+        {
+            if (v.tag != Variant::TAG_DICT) return;
+            const DictT &d = dictOf(v);
+            if (isTypeParam(parts[0]))          // K：键类型（数字键当 num，字符串键当 str）
+            {
+                if (d.keyKind == 2)
+                {
+                    if (err.empty())
+                        err = where + " mixes str and num keys, so K cannot be one type";
+                    return;
+                }
+                bindOne(parts[0], (d.keyKind == 1) ? Variant(0LL) : Variant(std::string("")),
+                        where + "'s key");
+                if (!err.empty()) return;
+            }
+            for (auto &kv : d)
+            {
+                matchTV(parts[1], kv.second, where + "[" + kv.first + "]");
+                if (!err.empty()) return;
+            }
+        }
+    };
+
     for (size_t i = 0; i < params.size() && i < args.size(); i++)
     {
         if (i >= paramTypeName.size()) break;
         const std::string &pt = paramTypeName[i];
         if (pt.empty()) continue;
         const std::string pname = params[i].second;
-
-        if (isTypeParam(pt))   // T a
-        {
-            bindOne(pt, args[i], pname);
-            if (!err.empty()) return err;
-            continue;
-        }
-        size_t l = pt.find('<');
-        if (l == std::string::npos) continue;
-        std::string inner = pt.substr(l + 1, pt.size() - l - 2);
-        std::vector<std::string> parts;
-        {
-            std::string cur;
-            for (char ch : inner)
-            {
-                if (ch == ',') { parts.push_back(cur); cur.clear(); }
-                else cur += ch;
-            }
-            if (!cur.empty()) parts.push_back(cur);
-        }
-        if (pt.compare(0, 5, "array") == 0 && !parts.empty() && isTypeParam(parts[0]))
-        {
-            if (args[i].tag != Variant::TAG_ARRAY) continue;
-            const ArrayT &a = arrOf(args[i]);
-            for (size_t j = 0; j < a.size(); j++)
-            {
-                bindOne(parts[0], a[j], pname + "[" + std::to_string(j) + "]");
-                if (!err.empty()) return err;
-            }
-        }
-        else if (pt.compare(0, 4, "dict") == 0 && parts.size() >= 2)
-        {
-            if (args[i].tag != Variant::TAG_DICT) continue;
-            const DictT &d = dictOf(args[i]);
-            if (isTypeParam(parts[0]))          // K：键类型（数字键当 num，字符串键当 str）
-            {
-                if (d.keyKind == 2)
-                    return pname + " mixes str and num keys, so K cannot be one type";
-                bindOne(parts[0], (d.keyKind == 1) ? Variant(0LL) : Variant(std::string("")),
-                        pname + "'s key");
-                if (!err.empty()) return err;
-            }
-            if (isTypeParam(parts[1]))          // V：值类型
-            {
-                for (auto &kv : d)
-                {
-                    bindOne(parts[1], kv.second, pname + "[" + kv.first + "]");
-                    if (!err.empty()) return err;
-                }
-            }
-        }
+        matchTV(pt, args[i], pname);
+        if (!err.empty()) return err;
     }
     return "";
 }
@@ -1801,15 +1867,49 @@ static std::string checkTypeCons(const std::map<std::string, std::vector<std::st
     return "";
 }
 
+// 类型描述串里带类型参数？`T` / `array<T>` / `dict<str, T>` 都算（按词边界找，T2 不算 T）
+static bool typeDescMentionsTP(const std::string &d, const TypeBind &bnd)
+{
+    auto wordch = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    for (size_t i = 0; i < bnd.n; i++)
+    {
+        const std::string &k = bnd.kv[i].first;
+        size_t p = 0;
+        while ((p = d.find(k, p)) != std::string::npos)
+        {
+            bool lb = (p == 0) || !wordch(d[p - 1]);
+            size_t e = p + k.size();
+            bool rb = (e >= d.size()) || !wordch(d[e]);
+            if (lb && rb) return true;
+            p = e;
+        }
+    }
+    return false;
+}
+
+static std::string substTypeArgs(const std::string &desc, const TypeBind &bnd);
+static TokenType tokenTypeOfDesc(const std::string &d);
+
 // 函数/方法体里的「T 名字」是类型位置，换成具体类型；T 出现在别处（表达式、字符串）不动
 static void specializeTokens(std::vector<Token> &toks, const TypeBind &bnd)
 {
-    for (size_t i = 0; i + 1 < toks.size(); i++)
+    for (size_t i = 0; i < toks.size(); i++)
     {
         if (toks[i].type != TOK_IDENT) continue;
         const std::string *bp = bnd.find(toks[i].strVal);
         if (!bp) continue;
-        if (toks[i + 1].type != TOK_IDENT) continue;
+        // 形状一：`T x`（声明）——后面跟名字
+        bool decl = (i + 1 < toks.size() && toks[i + 1].type == TOK_IDENT);
+        // 形状二：`array<T>` / `dict<str, T>`（类型实参位置）——前后夹在 < 和 > / , 之间
+        bool targ = (i > 0 && toks[i - 1].type == TOK_LT &&
+                     i + 1 < toks.size() &&
+                     (toks[i + 1].type == TOK_GT || toks[i + 1].type == TOK_COMMA || toks[i + 1].type == TOK_SHR));
+        bool targ2 = (i > 0 && (toks[i - 1].type == TOK_COMMA) &&
+                      i + 1 < toks.size() &&
+                      (toks[i + 1].type == TOK_GT || toks[i + 1].type == TOK_SHR));
+        if (!decl && !targ && !targ2) continue;
         const std::string tn = *bp;
         bool isClass = false;
         TokenType tt = typeKwOf(tn, isClass);
@@ -1823,20 +1923,39 @@ static void specializeFunc(FuncDef &def, const TypeBind &bnd)
     auto isTP = [&](const std::string &s) { return bnd.has(s); };
     for (size_t i = 0; i < def.params.size() && i < def.paramTypeName.size(); i++)
     {
-        if (!isTP(def.paramTypeName[i])) continue;
-        const std::string tn = bnd.get(def.paramTypeName[i]);
-        bool isClass = false;
-        TokenType tt = typeKwOf(tn, isClass);
-        if (!isClass) def.params[i].first = tt;
-        def.paramTypeName[i] = tn;
+        const std::string d = def.paramTypeName[i];
+        if (d.empty()) continue;
+        if (isTP(d))
+        {
+            const std::string tn = bnd.get(d);
+            bool isClass = false;
+            TokenType tt = typeKwOf(tn, isClass);
+            if (!isClass) def.params[i].first = tt;
+            def.paramTypeName[i] = tn;
+        }
+        else if (typeDescMentionsTP(d, bnd))   // array<T> / dict<str, T>
+        {
+            const std::string tn = substTypeArgs(d, bnd);
+            def.paramTypeName[i] = tn;
+            def.params[i].first = tokenTypeOfDesc(tn);
+        }
     }
-    if (def.retType == TOK_IDENT && isTP(def.retTypeName))
+    if (def.retType == TOK_IDENT && !def.retTypeName.empty())
     {
-        const std::string tn = bnd.get(def.retTypeName);
-        bool isClass = false;
-        TokenType tt = typeKwOf(tn, isClass);
-        def.retType = tt;
-        def.retTypeName = isClass ? tn : std::string();
+        if (isTP(def.retTypeName))
+        {
+            const std::string tn = bnd.get(def.retTypeName);
+            bool isClass = false;
+            TokenType tt = typeKwOf(tn, isClass);
+            def.retType = tt;
+            def.retTypeName = isClass ? tn : std::string();
+        }
+        else if (typeDescMentionsTP(def.retTypeName, bnd))
+        {
+            const std::string tn = substTypeArgs(def.retTypeName, bnd);
+            def.retTypeName = tn;
+            def.retType = tokenTypeOfDesc(tn);
+        }
     }
     // 函数体里的「T 名字」是类型位置，换成具体类型；T 出现在别处（表达式、字符串）不动
     specializeTokens(def.body, bnd);
@@ -1850,20 +1969,39 @@ static void specializeMethod(MethodDef &md, const TypeBind &bnd)
     auto isTP = [&](const std::string &s) { return bnd.has(s); };
     for (size_t i = 0; i < md.params.size() && i < md.paramTypeName.size(); i++)
     {
-        if (!isTP(md.paramTypeName[i])) continue;
-        const std::string tn = bnd.get(md.paramTypeName[i]);
-        bool isClass = false;
-        TokenType tt = typeKwOf(tn, isClass);
-        if (!isClass) md.params[i].first = tt;
-        md.paramTypeName[i] = tn;
+        const std::string d = md.paramTypeName[i];
+        if (d.empty()) continue;
+        if (isTP(d))
+        {
+            const std::string tn = bnd.get(d);
+            bool isClass = false;
+            TokenType tt = typeKwOf(tn, isClass);
+            if (!isClass) md.params[i].first = tt;
+            md.paramTypeName[i] = tn;
+        }
+        else if (typeDescMentionsTP(d, bnd))
+        {
+            const std::string tn = substTypeArgs(d, bnd);
+            md.paramTypeName[i] = tn;
+            md.params[i].first = tokenTypeOfDesc(tn);
+        }
     }
-    if (isTP(md.retTypeName))
+    if (!md.retTypeName.empty())
     {
-        const std::string tn = bnd.get(md.retTypeName);
-        bool isClass = false;
-        TokenType tt = typeKwOf(tn, isClass);
-        md.retType = tt;
-        md.retTypeName = isClass ? tn : std::string();
+        if (isTP(md.retTypeName))
+        {
+            const std::string tn = bnd.get(md.retTypeName);
+            bool isClass = false;
+            TokenType tt = typeKwOf(tn, isClass);
+            md.retType = tt;
+            md.retTypeName = isClass ? tn : std::string();
+        }
+        else if (typeDescMentionsTP(md.retTypeName, bnd))
+        {
+            const std::string tn = substTypeArgs(md.retTypeName, bnd);
+            md.retTypeName = tn;
+            md.retType = tokenTypeOfDesc(tn);
+        }
     }
     specializeTokens(md.body, bnd);
     for (auto &d : md.defers) specializeTokens(d, bnd);
@@ -1942,11 +2080,11 @@ static StructDef *instantiateStruct(const StructDef &tmpl, const std::vector<std
     }
 
     auto isTP = [&](const std::string &s) { return bnd.has(s); };
-    auto fixToks = [&](std::vector<Token> &toks) {
+    auto fixToks = [&](std::vector<Token> &toks, const TypeBind &bb) {
         for (size_t i = 0; i + 1 < toks.size(); i++)
         {
             if (toks[i].type != TOK_IDENT) continue;
-            const std::string *bp = bnd.find(toks[i].strVal);
+            const std::string *bp = bb.find(toks[i].strVal);
             if (!bp) continue;
             if (toks[i + 1].type != TOK_IDENT) continue;
             const std::string tn = *bp;
@@ -1957,22 +2095,37 @@ static StructDef *instantiateStruct(const StructDef &tmpl, const std::vector<std
         }
     };
 
+    // 方法自己声明了 <T> 时，这个 T 在方法内是独立的一套：类的实参不能把它替换掉
+    auto bindForMethod = [&](const MethodDef &m) {
+        TypeBind mb;
+        for (size_t i = 0; i < bnd.n; i++)
+        {
+            bool own = false;
+            for (auto &tp : m.typeParams)
+                if (tp == bnd.kv[i].first) { own = true; break; }
+            if (!own) mb.put(bnd.kv[i].first, bnd.kv[i].second);
+        }
+        mb.overflow = bnd.overflow;
+        return mb;
+    };
+
     for (auto &m : sd.methods)
     {
+        const TypeBind mb = bindForMethod(m);
         for (size_t k = 0; k < m.params.size() && k < m.paramTypeName.size(); k++)
         {
-            const std::string d = substTypeArgs(m.paramTypeName[k], bnd);
+            const std::string d = mb.n == 0 ? m.paramTypeName[k] : substTypeArgs(m.paramTypeName[k], mb);
             m.paramTypeName[k] = d;
             m.params[k].first = tokenTypeOfDesc(d);
         }
         if (isTP(m.retTypeName))
         {
-            const std::string d = substTypeArgs(m.retTypeName, bnd);
+            const std::string d = mb.n == 0 ? m.retTypeName : substTypeArgs(m.retTypeName, mb);
             m.retTypeName = d;
             m.retType = tokenTypeOfDesc(d);
         }
-        fixToks(m.body);
-        for (auto &d : m.defers) fixToks(d);
+        fixToks(m.body, mb);
+        for (auto &d : m.defers) fixToks(d, mb);
     }
 
     // static 字段：这个实例化的类也要有一份（没构造过对象也能读 Box<int>.count）
@@ -2326,7 +2479,7 @@ std::string makeBoundKey(const std::string &cls, const std::string &m, const Var
 }
 // 把 base 链上的字段按「父在前、子覆盖」的顺序摊平
 void collectFields(const std::string &cls, std::vector<std::string> &names, std::vector<TokenType> &types,
-                   std::vector<bool> &hasDef, std::vector<Variant> &defs)
+                   std::vector<bool> &hasDef, std::vector<Variant> &defs, std::vector<bool> &nullable)
 {
     std::vector<const StructDef *> chain = baseChainOf(cls);
     // 子类先来：自己的字段排在前面，父类字段接在后面。
@@ -2373,6 +2526,7 @@ void collectFields(const std::string &cls, std::vector<std::string> &names, std:
                 types.push_back(sd->fields[k].second);
                 hasDef.push_back(k < sd->fieldHasDefault.size() ? sd->fieldHasDefault[k] : false);
                 defs.push_back(k < sd->fieldDefaults.size() ? sd->fieldDefaults[k] : Variant(0LL));
+                nullable.push_back(k < sd->fieldNullable.size() ? sd->fieldNullable[k] : false);
             }
         }
     }
@@ -3272,6 +3426,7 @@ TokenType checkKeyword(const std::string &s)
     if (s == "case")   return TOK_CASE;
     if (s == "default") return TOK_DEFAULT;
     if (s == "func")   return TOK_FUNC;
+    if (s == "funcref") return TOK_FUNC;   // 函数值类型的别名：funcref cb = f
     if (s == "return") return TOK_RETURN;
     if (s == "break")  return TOK_BREAK;
     if (s == "continue") return TOK_CONTINUE;
@@ -4487,6 +4642,15 @@ Variant typedByDecl(TokenType t, Variant v)
     return v;
 }
 
+// 按声明的类型转换实参 / 返回值；nullable（int? x）时 null 原样穿过，不当成 0
+// asBool：声明写的是 bool（retTypeName == "bool"）时，按真值转成 true/false 而不是 1/0
+Variant convByDecl(TokenType t, Variant v, bool nullable, bool asBool = false)
+{
+    if (nullable && v.tag == Variant::TAG_NULL) return v;
+    if (asBool && t == TOK_INT) return Variant::makeBool(isTruthy(v));
+    return typedByDecl(t, v);
+}
+
 // ---------- 字符（chr）相关 ----------
 // chr 存的是「一个字符」的 UTF-8 串：'a' 是 1 字节，'中' 是 3 字节。
 // 取第 i 个字符：单字节和多字节都返回 chr
@@ -4551,7 +4715,9 @@ std::vector<Var> buildFrame(const FuncDef &def, const std::vector<Variant> &args
             }
             else av = def.defaults[k];
         }
-        fr.push_back(makeVar(def.params[k].second, typedByDecl(def.params[k].first, av)));
+        fr.push_back(makeVar(def.params[k].second,
+                             convByDecl(def.params[k].first, av,
+                                        k < def.paramNullable.size() && def.paramNullable[k])));
     }
     if (def.varargs && !def.params.empty())
     {
@@ -6041,6 +6207,7 @@ public:
     bool scanExplicitTypeArgs(std::vector<std::string> &out);   // f<int>(...) 的显式类型实参
     std::string eatTypeArgsSuffix();                // 类型位置上的 <int> / <str, T>：读成串并吃掉
     std::string parseTypeDesc();                    // 把当前类型写法读成字符串：T / array<T> / int
+    bool funcStartsDef();                           // 当前 TOK_FUNC 是定义（func f()）还是类型声明（funcref cb）
     Variant parseLambda();
     bool tryAssign();
     bool tryMultiAssign();      // a, b = 1, 2
@@ -6174,6 +6341,7 @@ Variant Parser::parseLambda()
             if (current.type == TOK_INT && current.strVal == "bool") fd.retTypeName = "bool";   // -> bool：返回 true/false
             advance();
             skipTypeArgs();
+            if (current.type == TOK_QUESTION) { fd.retNullable = true; advance(); }   // -> int?
             if (fd.retType == TOK_FUNC && current.type == TOK_LPAREN)   // -> func(int) -> bool
             {
                 fd.hasRetFuncSig = true;
@@ -6740,6 +6908,11 @@ void Parser::skipTypeArgs()
             depth -= 2;
             if (depth <= 0) { advance(); return; }
         }
+        else if (current.type == TOK_SHR)    // array<array<int>>：`>>` 被词法当成右移
+        {
+            depth -= 2;
+            if (depth <= 0) { advance(); return; }
+        }
         advance();
     }
 }
@@ -6837,9 +7010,17 @@ std::string Parser::parseTypeDesc()
         }
         else if (current.type == TOK_GE)
         {
+            if (depth == 2) { cur += ">"; depth = 0; advance(); break; }
             depth -= 2;
             if (depth <= 0) { advance(); break; }
             cur += ">";
+        }
+        else if (current.type == TOK_SHR)   // array<array<T>>：最后的 `>>` 被词法当成右移
+        {
+            if (depth == 2) { cur += ">"; depth = 0; advance(); break; }   // 前一个 `>` 闭合内层
+            if (depth < 2) { depth = 0; advance(); break; }
+            depth -= 2;
+            cur += ">>";
         }
         else if (current.type == TOK_COMMA) { inner.push_back(cur); cur.clear(); }
         else if (current.type == TOK_IDENT) cur += current.strVal;
@@ -8434,7 +8615,8 @@ bool Parser::tryStructInit(Variant &out)
     std::vector<TokenType> ftypes;
     std::vector<bool> fHasDef;
     std::vector<Variant> fDefs;
-    collectFields(sd.name, fnames, ftypes, fHasDef, fDefs);
+    std::vector<bool> fNull;
+    collectFields(sd.name, fnames, ftypes, fHasDef, fDefs, fNull);
 
     bool hasInit = (findMethod(sd.name, "init") != nullptr);
 
@@ -8466,10 +8648,11 @@ bool Parser::tryStructInit(Variant &out)
     for (size_t i = 0; i < fnames.size(); i++)
     {
         bool has = given.empty() ? (i < args.size()) : (i < given.size() && given[i]);
-        if (has)                      o.fields[fnames[i]] = typedByDecl(ftypes[i], args[i]);
+        bool nullable = i < fNull.size() && fNull[i];
+        if (has)                      o.fields[fnames[i]] = convByDecl(ftypes[i], args[i], nullable);
         else if (fHasDef[i])          o.fields[fnames[i]] = deepCopy(fDefs[i]);   // 每个实例各一份初值
         else if (ftypes[i] == TOK_ARRAY) o.fields[fnames[i]] = Variant(ArrayT{});   // array 字段没写初值：空数组，不是 0
-        else                          o.fields[fnames[i]] = typedByDecl(ftypes[i], Variant(0LL));
+        else                          o.fields[fnames[i]] = convByDecl(ftypes[i], Variant(0LL), nullable);
     }
 
     // 有 init 就走 init：它负责把参数塞进字段
@@ -8621,14 +8804,50 @@ void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface)
         // 方法：func name(...) -> type { ... }
         if (current.type == TOK_FUNC)
         {
-            parseMethodDef(sd, fPriv, fStatic);
-            continue;
+            // func NAME ( → 方法定义（含 func get v() / func +(P o)）；funcref cb → 函数值类型的字段
+            if (funcStartsDef())
+            {
+                parseMethodDef(sd, fPriv, fStatic);
+                continue;
+            }
         }
         TokenType ft = TOK_IDENT;
         std::string fTypeName;   // 字段声明的类型描述（T / array<T> / Point / Box<int>）：泛型实例化要把 T 换掉
-        if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_CHR ||
-            current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
-            current.type == TOK_PTR)
+        if (current.type == TOK_FUNC)   // funcref cb / func(int) -> int cb：函数值类型的字段
+        {
+            ft = TOK_FUNC;
+            fTypeName = "func";
+            advance();
+            if (current.type == TOK_LPAREN)   // 跳过签名：func(int) -> bool cb
+            {
+                int d = 0;
+                while (current.type != TOK_EOF)
+                {
+                    if (current.type == TOK_LPAREN) d++;
+                    else if (current.type == TOK_RPAREN) { d--; if (d == 0) { advance(); break; } }
+                    advance();
+                }
+                if (current.type == TOK_ARROW)
+                {
+                    advance();
+                    if (isTypeLikeTok(current.type) || current.type == TOK_IDENT) advance();
+                    skipTypeArgs();
+                    if (current.type == TOK_LPAREN)   // -> func(int) -> int
+                    {
+                        int d2 = 0;
+                        while (current.type != TOK_EOF)
+                        {
+                            if (current.type == TOK_LPAREN) d2++;
+                            else if (current.type == TOK_RPAREN) { d2--; if (d2 == 0) { advance(); break; } }
+                            advance();
+                        }
+                    }
+                }
+            }
+        }
+        else if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_CHR ||
+                 current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
+                 current.type == TOK_PTR)
         {
             ft = current.type;
             fTypeName = kwTokenName(current.type);
@@ -8654,6 +8873,8 @@ void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface)
                 ft = tokenTypeOfDesc(fTypeName);
             }
         }
+        bool fNull = false;
+        if (current.type == TOK_QUESTION) { fNull = true; advance(); }   // int? n：字段允许 null
         if (current.type != TOK_IDENT)
         {
             perr("need a field name in %s %s\n", isClass ? "class" : "struct", sd.name.c_str());
@@ -8664,6 +8885,7 @@ void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface)
         sd.fieldTypeNames.push_back(fTypeName);
         sd.fieldPrivate.push_back(fPriv);
         sd.fieldStatic.push_back(fStatic);
+        sd.fieldNullable.push_back(fNull);
         advance();
         // 字段默认值：int age = 3（可以引用同类前面已经算好的字段，如 int b = a * 3）
         bool hasDef = false;
@@ -8682,7 +8904,7 @@ void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface)
                 sv.val = sf.second;
                 frames.back().push_back(sv);
             }
-            defV = typedByDecl(ft, parseExpr());
+            defV = convByDecl(ft, parseExpr(), fNull);
             frames.pop_back();
             frameLevel.pop_back();
             g_exec = savedG;
@@ -8924,6 +9146,38 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
             advance();
             mptd += eatTypeArgsSuffix();
         }
+        else if (current.type == TOK_FUNC)   // funcref cb / func(int) -> int cb：函数值参数
+        {
+            t = TOK_FUNC;
+            mptd = "func";
+            advance();
+            if (current.type == TOK_LPAREN)   // 跳过签名
+            {
+                int d = 0;
+                while (current.type != TOK_EOF)
+                {
+                    if (current.type == TOK_LPAREN) d++;
+                    else if (current.type == TOK_RPAREN) { d--; if (d == 0) { advance(); break; } }
+                    advance();
+                }
+                if (current.type == TOK_ARROW)
+                {
+                    advance();
+                    if (isTypeLikeTok(current.type) || current.type == TOK_IDENT) advance();
+                    skipTypeArgs();
+                    if (current.type == TOK_LPAREN)   // -> func(int) -> int
+                    {
+                        int d2 = 0;
+                        while (current.type != TOK_EOF)
+                        {
+                            if (current.type == TOK_LPAREN) d2++;
+                            else if (current.type == TOK_RPAREN) { d2--; if (d2 == 0) { advance(); break; } }
+                            advance();
+                        }
+                    }
+                }
+            }
+        }
         else if (current.type == TOK_IDENT)
         {
             // Point a：两个标识符连写，前一个是类名；Box<int> a 也在这儿
@@ -8945,6 +9199,8 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
         }
         bool mByRef = false;
         if (current.type == TOK_BITAND) { mByRef = true; advance(); }    // int &v
+        bool mNull = false;
+        if (current.type == TOK_QUESTION) { mNull = true; advance(); }    // int? x
         if (current.type != TOK_IDENT)
         {
             perr("need a param name in method %s\n", md.name.c_str());
@@ -8973,6 +9229,7 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
         md.params.push_back({t, pname});
         md.paramTypeName.push_back(mptd);
         md.byRef.push_back(mByRef);
+        md.paramNullable.push_back(mNull ? 1 : 0);
         md.hasDefault.push_back(hasDef);
         md.defaults.push_back(defV);
         md.defaultToks.push_back(mdtoks);
@@ -8994,6 +9251,7 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
             if (current.type == TOK_INT && current.strVal == "bool") md.retTypeName = "bool";   // -> bool：返回 true/false
             advance();
             skipTypeArgs();
+            if (current.type == TOK_QUESTION) { md.retNullable = true; advance(); }   // -> int?
             if (md.retType == TOK_FUNC && current.type == TOK_LPAREN)   // -> func(int) -> bool
             {
                 md.hasRetFuncSig = true;
@@ -9005,6 +9263,7 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
             std::string cls = scanClassPath();
             if (cls.empty()) { cls = current.strVal; advance(); }
             if (current.type == TOK_LT) cls += eatTypeArgsSuffix();   // -> Box<int>
+            if (current.type == TOK_QUESTION) { md.retNullable = true; advance(); }   // -> Point?
             md.retTypeName = cls;
         }
         else
@@ -12348,6 +12607,7 @@ void Parser::prescanFuncs()
     while (current.type != TOK_EOF)
     {
         if (current.type != TOK_FUNC) { advance(); continue; }
+        if (!funcStartsDef()) { advance(); continue; }   // funcref cb = f 不是函数定义，别登记
         advance();
         if (current.type != TOK_IDENT) continue;
 
@@ -12459,6 +12719,43 @@ void Parser::prescanFuncs()
     rollbackRecord();
 }
 
+// 当前位置是 TOK_FUNC：是函数/方法定义，还是「函数值类型」的变量声明？
+//   定义：func f( / func f<T>( / func get v() / func +(P o)
+//   声明：funcref cb / funcref cb = f / func(int) -> int cb = f
+bool Parser::funcStartsDef()
+{
+    if (current.type != TOK_FUNC) return false;
+    Lexer::Snap s = lex.snapshot();
+    Token t = current;
+    markRecord();
+    advance();
+    bool isDef = true;
+    if (current.type == TOK_LPAREN)
+    {
+        // func ()(int x) -> int 是类内 operator() 定义；func (int) -> int cb = f 是函数值声明
+        int d = 0;
+        while (current.type != TOK_EOF)
+        {
+            if (current.type == TOK_LPAREN) d++;
+            else if (current.type == TOK_RPAREN) { d--; if (d == 0) { advance(); break; } }
+            advance();
+        }
+        isDef = (current.type == TOK_LPAREN);
+    }
+    else if (current.type == TOK_IDENT)
+    {
+        advance();
+        if (current.type == TOK_EQ || current.type == TOK_NEWLINE || current.type == TOK_SEMI ||
+            current.type == TOK_COMMA || current.type == TOK_RBRACE || current.type == TOK_EOF ||
+            current.type == TOK_QUESTION || current.type == TOK_RPAREN)
+            isDef = false;   // funcref cb / funcref cb = f / func cb)（参数位置）
+    }
+    lex.restore(s);
+    current = t;
+    rollbackRecord();
+    return isDef;
+}
+
 void Parser::parseFunc()
 {
     advance();   // 吃掉 func
@@ -12514,6 +12811,8 @@ void Parser::parseFunc()
         bool paramByRef = false;
         if (current.type == TOK_ELLIPSIS) { fd.varargs = true; advance(); }   // int ...xs
         if (current.type == TOK_BITAND) { paramByRef = true; advance(); }   // int &v
+        bool paramNull = false;
+        if (current.type == TOK_QUESTION) { paramNull = true; advance(); }   // int? x：允许传 null
         if (current.type != TOK_IDENT)
         {
             perr("need a param name\n");
@@ -12551,6 +12850,7 @@ void Parser::parseFunc()
         fd.params.push_back({t, pname});
         fd.paramTypeName.push_back(ptd);
         fd.byRef.push_back(paramByRef);
+        fd.paramNullable.push_back(paramNull ? 1 : 0);
         fd.hasDefault.push_back(hasDef);
         fd.defaults.push_back(defV);
         fd.defaultToks.push_back(dtoks);
@@ -12574,6 +12874,7 @@ void Parser::parseFunc()
             if (current.type == TOK_INT && current.strVal == "bool") fd.retTypeName = "bool";   // -> bool：返回 true/false
             advance();
             skipTypeArgs();
+            if (current.type == TOK_QUESTION) { fd.retNullable = true; advance(); }   // -> int?
             if (fd.retType == TOK_FUNC && current.type == TOK_LPAREN)   // -> func(int) -> bool
             {
                 fd.hasRetFuncSig = true;
@@ -12585,6 +12886,7 @@ void Parser::parseFunc()
             std::string cls = scanClassPath();
             if (cls.empty()) { cls = current.strVal; advance(); }
             if (current.type == TOK_LT) cls += eatTypeArgsSuffix();   // -> Box<int>
+            if (current.type == TOK_QUESTION) { fd.retNullable = true; advance(); }   // -> Point?
             fd.retTypeName = cls;
         }
         else
@@ -12672,8 +12974,8 @@ bool Parser::scanExplicitTypeArgs(std::vector<std::string> &out)
         if (current.type == TOK_SHR)   // array<array<int>> 里最后只剩一个 `>`
         {
             if (depth < 2) break;
+            if (depth == 2) { cur += ">"; depth = 0; closed = true; advance(); break; }
             depth -= 2;
-            if (depth == 0) { closed = true; advance(); break; }
             cur += ">>"; advance(); continue;
         }
         if (current.type == TOK_COMMA && depth == 1)
@@ -13001,10 +13303,7 @@ bool Parser::tryCallFunc(Variant &out)
     g_exec = savedExec;
 
     // -> 类型：按声明的类型把返回值转一下
-    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
-    else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
-    else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
-    else if (def.retType == TOK_CHR)   ret = makeChr(ret);
+    ret = convByDecl(def.retType, ret, def.retNullable, def.retTypeName == "bool");
     if (def.hasRetFuncSig) checkRetFuncSig(ret, def.retFuncParams, nm);   // -> func(int) -> bool
 
     g_voidCall = ((def.retType == TOK_IDENT && def.retTypeName.empty()) || def.retType == TOK_VOID);   // 没写返回类型 / 写的 void = 空函数
@@ -13200,10 +13499,7 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
         g_voidCall = false;
         return yieldResult(ret, __ys.buf);
     }
-    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
-    else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
-    else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
-    else if (def.retType == TOK_CHR)   ret = makeChr(ret);
+    ret = convByDecl(def.retType, ret, def.retNullable, def.retTypeName == "bool");
     g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
     return yieldResult(ret, __ys.buf);
 }
@@ -13260,10 +13556,7 @@ Variant Parser::invokeFuncValueArgs(const Variant &fv, std::vector<Variant> &arg
     frameLevel.pop_back();
     g_exec = savedExec;
 
-    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
-    else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
-    else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
-    else if (def.retType == TOK_CHR)   ret = makeChr(ret);
+    ret = convByDecl(def.retType, ret, def.retNullable, def.retTypeName == "bool");
     g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
     ok = true;
     return yieldResult(ret, __ys.buf);
@@ -14372,8 +14665,9 @@ void Parser::parseStmt()
     // func 定义
     if (current.type == TOK_FUNC)
     {
-        parseFunc();
-        return;
+        // func NAME (  → 函数定义
+        // func ( / funcref NAME → 函数值类型的变量声明：funcref cb = add / func(int) -> int cb = add
+        if (funcStartsDef()) { parseFunc(); return; }
     }
     // return
     if (current.type == TOK_RETURN)
@@ -14733,11 +15027,28 @@ void Parser::parseStmt()
 
     // 声明：int/float/str/chr/array/let/var name = expr
     TokenType declType = current.type;
-    if (declType == TOK_LET || declType == TOK_VAR || declType == TOK_INT ||
+    if (declType == TOK_FUNC || declType == TOK_LET || declType == TOK_VAR || declType == TOK_INT ||
         declType == TOK_FLOAT || declType == TOK_CHR || declType == TOK_STR ||
         declType == TOK_ARRAY || declType == TOK_DICT || declType == TOK_PTR || declType == TOK_VOID)
     {
         advance();
+        // funcref cb = add / func(int) -> int cb = add：签名只是文档，跳过不校验
+        if (declType == TOK_FUNC && current.type == TOK_LPAREN)
+        {
+            int d = 0;
+            while (current.type != TOK_EOF)
+            {
+                if (current.type == TOK_LPAREN) d++;
+                else if (current.type == TOK_RPAREN) { d--; if (d == 0) { advance(); break; } }
+                advance();
+            }
+            if (current.type == TOK_ARROW)
+            {
+                advance();
+                if (isTypeLikeTok(current.type) || current.type == TOK_IDENT) advance();
+                skipTypeArgs();
+            }
+        }
         skipTypeArgs();   // array<int> a = {} / dict<str, int> d = {}：泛型标注只是文档
         // int? x = null：可空标注 —— 只是说这个变量允许 null，不做强制转换
         bool nullableDecl = false;
@@ -15120,10 +15431,7 @@ Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool 
         g_voidCall = false;
         return ret;
     }
-    if (def.retType == TOK_INT)        ret = (def.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
-    else if (def.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
-    else if (def.retType == TOK_STR)   ret = Variant(toStr(ret));
-    else if (def.retType == TOK_CHR)   ret = makeChr(ret);
+    ret = convByDecl(def.retType, ret, def.retNullable, def.retTypeName == "bool");
 
     g_voidCall = ((def.retType == TOK_IDENT && def.retTypeName.empty()) || def.retType == TOK_VOID);   // 没写返回类型 / 写的 void = 空函数
     return ret;
@@ -15219,7 +15527,9 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
             }
             else av = md.defaults[k];
         }
-        fr.push_back(makeVar(md.params[k].second, typedByDecl(md.params[k].first, av)));
+        fr.push_back(makeVar(md.params[k].second,
+                             convByDecl(md.params[k].first, av,
+                                        k < md.paramNullable.size() && md.paramNullable[k])));
     }
 
     // 含 yield 的方法：和顶层函数一样，调用时只造生成器，方法体等 next() 才跑（惰性）
@@ -15313,10 +15623,7 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
         g_voidCall = true;
         return yieldResult(self, __ys.buf);
     }
-    if (md.retType == TOK_INT)        ret = (md.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
-    else if (md.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
-    else if (md.retType == TOK_STR)   ret = Variant(toStr(ret));
-    else if (md.retType == TOK_CHR)   ret = makeChr(ret);
+    ret = convByDecl(md.retType, ret, md.retNullable, md.retTypeName == "bool");
     if (md.hasRetFuncSig) checkRetFuncSig(ret, md.retFuncParams, md.name);   // -> func(int) -> bool
 
     // 没写返回类型：动态返回 body 里 return 的值（语句级不回显）
@@ -15428,7 +15735,9 @@ Variant callStaticMethod(const std::string &cls, const std::string &m,
             }
             else av = md.defaults[k];
         }
-        fr.push_back(makeVar(md.params[k].second, typedByDecl(md.params[k].first, av)));
+        fr.push_back(makeVar(md.params[k].second,
+                             convByDecl(md.params[k].first, av,
+                                        k < md.paramNullable.size() && md.paramNullable[k])));
     }
     size_t paramBase = fr.size() - md.params.size();   // 前面可能有注入的 static 字段
     frames.push_back(fr);
@@ -15499,10 +15808,7 @@ Variant callStaticMethod(const std::string &cls, const std::string &m,
         g_voidCall = false;
         return yieldResult(ret, __ys.buf);
     }
-    if (md.retType == TOK_INT)        ret = (md.retTypeName == "bool") ? Variant::makeBool(isTruthy(ret)) : asIntSlot(ret);
-    else if (md.retType == TOK_FLOAT) ret = Variant(toDouble(ret));
-    else if (md.retType == TOK_STR)   ret = Variant(toStr(ret));
-    else if (md.retType == TOK_CHR)   ret = makeChr(ret);
+    ret = convByDecl(md.retType, ret, md.retNullable, md.retTypeName == "bool");
     if (md.hasRetFuncSig) checkRetFuncSig(ret, md.retFuncParams, md.name);   // -> func(int) -> bool
     g_voidCall = ((md.retType == TOK_IDENT && md.retTypeName.empty()) || md.retType == TOK_VOID);
     return yieldResult(ret, __ys.buf);
@@ -17591,7 +17897,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.26.0";
+static const char *ESC_VERSION = "0.27.0";
 
 static void printUsage()
 {
@@ -17603,6 +17909,7 @@ static void printUsage()
     printf("  esc --bc    <脚本.esc> [输出.escb]  只编字节码，用 esc xxx.escb 跑（跳过词法分析）\n");
     printf("  esc --build <脚本.esc> [输出.exe]   把脚本和它 import 的库打包成独立 exe（需要 g++）\n");
     printf("  esc --check <脚本.esc>             只查语法（括号/关键字/结构），不执行、不查未定义变量\n");
+    printf("  esc --diagnose <脚本.esc>          只查语法，把问题以 JSON 打出来（VS Code 扩展用）\n");
     printf("  esc --lint <脚本.esc>              按行查风格问题（TAB、行尾空白、bool、else if ...）\n");
     printf("  esc --fmt <脚本.esc> [--write]     格式化输出到屏幕；加 --write 原地重写\n");
     printf("  esc --stop-on-error <脚本.esc>     第一条错就停（默认是把错收齐再汇总）\n");
@@ -17726,6 +18033,7 @@ static int escMain(int argc, char **argv)
     bool doBc = false;
     bool doPack = false;
     bool doCheck = false;
+    bool doDiag = false;    // --diagnose：JSON 诊断（VS Code 扩展用）
     bool doFmt = false;
     bool doLintMode = false;
     bool writeBack = false;
@@ -17754,6 +18062,14 @@ static int escMain(int argc, char **argv)
         if (a == "--bc") { doBc = true; continue; }
         if (a == "--pack") { doPack = true; continue; }
         if (a == "--check") { doCheck = true; continue; }
+        if (a == "--diagnose")   // 只解析不执行，把问题以 JSON 打给扩展
+        {
+            doDiag = true;
+            doCheck = true;
+            g_diagJson = true;
+            g_stopOnError = false;
+            continue;
+        }
         if (a == "--fmt") { doFmt = true; continue; }
         if (a == "--lint") { doLintMode = true; continue; }
         if (a == "--write") { writeBack = true; continue; }
@@ -18008,6 +18324,7 @@ static int escMain(int argc, char **argv)
                scriptArg.c_str(), (int)g_breakpoints.size());
     }
     g_scriptDir = packedSelf ? dirOfPath(argv[0]) : dirOfPath(scriptArg);   // import 相对路径按脚本所在目录找
+    g_diagFile = scriptArg;   // --diagnose 的 file 字段
 
     // 命令行参数：esc x.esc a b c  ->  args = {"a","b","c"}、argc = 3
     ArrayT argvList;
@@ -18057,7 +18374,21 @@ static int escMain(int argc, char **argv)
     }
 
 #ifndef ESC_EMBED_SCRIPT
-    if (doCheck)
+    if (doDiag)
+    {
+        // --diagnose：只吐一行 JSON，扩展拿去显示 Problems
+        std::string out = "{\"file\":\"" + jsonEsc(scriptArg) + "\",\"diags\":[";
+        for (size_t k = 0; k < g_diags.size(); k++)
+        {
+            const DiagItem &d = g_diags[k];
+            if (k) out += ",";
+            out += "{\"line\":" + std::to_string(d.line) + ",\"col\":" + std::to_string(d.col) +
+                   ",\"msg\":\"" + jsonEsc(d.msg) + "\"}";
+        }
+        out += "]}";
+        printf("%s\n", out.c_str());
+    }
+    if (doCheck && !doDiag)
     {
         if (g_errorCount == 0) printf(trMsg("syntax OK: %s\n", "语法通过: %s\n"), scriptArg.c_str());
         else printf(trMsg("syntax FAIL: %s (%d issue(s))\n", "语法错误: %s（%d 处）\n"), scriptArg.c_str(), g_errorCount);

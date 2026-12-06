@@ -1,0 +1,50 @@
+// 泛型：array<T> 里的 T 也会被替换；array<array<T>> / dict<str, array<T>> 能推断；
+// 泛型类里的方法声明同名 T 时，方法的 T 独立，类的 T 也照常替换
+func sumAll<T: int|float>(array<T> xs) -> T {
+    T s = xs[0]
+    for i in 1..xs.size() { s = s + xs[i] }
+    return s
+}
+print(sumAll({1, 2, 3}))
+print(sumAll({1.5, 2.5}))
+
+func pick2<T>(array<T> xs) -> array<T> {
+    array<T> out = {}
+    for x in xs { out.push(x) }
+    return out
+}
+print(pick2({"a", "b"}))
+
+func flat<T>(array<array<T>> xs) -> array<T> {
+    array<T> out = {}
+    for row in xs { for x in row { out.push(x) } }
+    return out
+}
+print(flat({{1, 2}, {3}}))
+
+func h2<T>(dict<str, array<T>> d) -> int { return d.size() }
+print(h2({"a": {1, 2}}))
+
+class Box<T> {
+    T v
+    init func(T x) { this.v = x }
+    func f<T>(T a) -> T { return a }
+    func outer() -> T { return this.v }
+    func mix<U>(U a, T b) -> str { return "" + a + b }
+}
+var b = Box<int>(9)
+print(b.f(7))
+print(b.f("s"))
+print(b.outer())
+print(b.mix("x", 4))
+
+class Store<T> {
+    array<T> items
+    init func() {}
+    func add(T x) { this.items.push(x) }
+    func all() -> array<T> { return this.items }
+}
+var st = Store<int>()
+st.add(1)
+st.add(2)
+print(st.all())

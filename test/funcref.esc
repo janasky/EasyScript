@@ -1,0 +1,27 @@
+// funcref：函数值类型的关键字（和 func 等价），变量 / 参数 / 返回 / 类字段都能用
+func add(int a, int b) -> int { return a + b }
+funcref g = add
+print(g(1, 2))
+
+func(int, int) -> int h = add
+print(h(3, 4))
+
+funcref cb
+cb = add
+print(cb(5, 6))
+
+func apply(funcref f, int v) -> int { return f(v) }
+print(apply((x) => x * 10, 7))
+
+func makeAdd() -> funcref(int, int) -> int { return add }
+var k = makeAdd()
+print(k(2, 3))
+
+func twice(int x) -> int { return x * 2 }
+class Holder {
+    funcref f
+    init func(funcref g) { this.f = g }
+    func call(int x) -> int { return this.f(x) }
+}
+var hd = Holder(twice)
+print(hd.call(10))

@@ -2,6 +2,27 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.27.0 — 2026-12-06
+
+**四项语法补齐 + 诊断走真解释器**
+
+- `int?` 扩展到参数、返回类型、类/结构体字段：`func f(int? x) -> int?`、`int? n = null` 字段、
+  `str? tag`；可空位置收到 `null` 原样穿过，不再当 0/空串。非可空位置传 `null` 行为不变（还是类型默认值）
+- 泛型类里的方法可以复用类模板同名的类型参数（`class Box<T> { func f<T>(T a) }`）：
+  方法自己的 `<T>` 在方法内独立，被类实参替换的只是类模板那份；`b.f(7)` 与 `b.outer() -> T` 各管各的
+- `array<T>` 里的 `T` 在单态化时也会被替换（`array<T> out = {}` 能用了），
+  `array<array<T>>` / `dict<str, array<T>>` 能解析（`>>` 不再被词法当成右移卡死）并按实参逐层推断
+- 新增 `funcref` 关键字（`func` 的同义类型名）：变量（`funcref cb = add`）、参数、返回类型
+  （`-> funcref(int, int) -> int`）、类字段都能写；`func(int) -> int cb = add` 这种变量声明也支持了
+  （之前 `func` 只作为参数/返回类型可用）
+- 修一个连带 bug：`func cb)` 这种「函数类型参数」在预扫时被误登记成函数定义，
+  导致同名全局变量后面的 `g(...)` 调用静默返回 0
+- 新增 `esc --diagnose <脚本.esc>`：只解析不执行，把问题打成一行 JSON
+  `{"file":"...","diags":[{"line":2,"col":12,"msg":"print missing )"}]}`，有问题时退出码 1
+- VS Code 扩展 0.9.5：Problems 诊断改走真解释器（`esc --diagnose` + JSON），不再靠正则自解析；
+  老版 esc 没有 `--diagnose` 时自动退回解析 `--check` 文本
+- 新增用例 `nullable_param.esc` / `generic_nested.esc` / `funcref.esc`，回归 158/158、IR 往返 8/8
+
 ## 0.26.0 — 2026-12-06
 
 **四处语法补齐：switch 范围、match 解构、in 区间、泛型约束**
