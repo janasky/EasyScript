@@ -470,6 +470,7 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"split needs (string, sep)\n", "split 需要 (string, sep)\n"},
     {"split sep cannot be empty\n", "split 的分隔符不能是空字符串\n"},
     {"sqrt needs a non-negative number\n", "sqrt 要一个非负数\n"},
+    {"stray '*/' (no matching /*)\n", "多余的 '*/'（前面没有配对的 /*）\n"},
     {"string too long\n", "字符串太长\n"},
     {"substr needs (string, start [, count])\n", "substr 需要 (string, start [, count])\n"},
     {"switch missing )\n", "switch 少了 )\n"},
@@ -501,6 +502,17 @@ static const char *errMsgZh(const char *fmt)
     for (int i = 0; g_errMsgTable[i].en != nullptr; i++)
         if (std::strcmp(g_errMsgTable[i].en, fmt) == 0) return g_errMsgTable[i].zh;
     return nullptr;
+}
+
+// 同一条词法错误只报一次（录制回放会把同一行扫好几遍，否则一次写错刷出五六条）
+static std::set<std::string> g_lexSeen;
+static bool lexErrOnce(const char *tag, int sid, int ln, int cl)
+{
+    char k[96];
+    snprintf(k, sizeof(k), "%s:%d:%d:%d", tag, sid, ln, cl);
+    if (g_lexSeen.find(k) != g_lexSeen.end()) return false;
+    g_lexSeen.insert(k);
+    return true;
 }
 
 // 报错统一入口：自动带上行号
@@ -3225,15 +3237,20 @@ public:
     {
         advance(); // '/'
         advance(); // '*'
-        while (peek() != '\0' && !(peek() == '*' && peekNext() == '/'))
-            advance();
-        if (peek() == '\0')
+        int depth = 1;   // 支持嵌套：/* 外层 /* 内层 */ 还在外层 */ 整体算一个注释
+        while (peek() != '\0')
         {
-            perr("unclosed /* block comment\n");
-            return;
+            if (peek() == '/' && peekNext() == '*') { advance(); advance(); depth++; continue; }
+            if (peek() == '*' && peekNext() == '/')
+            {
+                advance();
+                advance();
+                if (--depth == 0) return;
+                continue;
+            }
+            advance();
         }
-        advance();
-        advance();
+        if (lexErrOnce("unclosed", mySrcId, line, col)) perr("unclosed /* block comment\n");
     }
 
     Token popPending()
@@ -3503,6 +3520,19 @@ public:
             if (cc == '#') { skipLineComment(); continue; }
             if (cc == '/' && peekNext() == '/') { skipLineComment(); continue; }
             if (cc == '/' && peekNext() == '*') { skipBlockComment(); continue; }
+            // 孤立的 */：前面没有配对的 /*（* 后面跟 /* 是「乘号 + 块注释」，不算孤立）
+            if (cc == '*' && peekNext() == '/' && !(pos + 2 < (int)src.size() && src[pos + 2] == '*'))
+            {
+                if (lexErrOnce("stray", mySrcId, line, col))
+                {
+                    g_errLine = line;
+                    g_errCol = col;
+                    perr("stray '*/' (no matching /*)\n");
+                }
+                advance();
+                advance();
+                continue;
+            }
             break;
         }
 
@@ -16046,7 +16076,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.5";
+static const char *ESC_VERSION = "0.22.6";
 
 static void printUsage()
 {

@@ -89,7 +89,7 @@ EasyScript/
 */
 ```
 
-块注释**不嵌套**：`/* a /* b */` 在第一个 `*/` 就结束。没闭合会报 `unclosed /* block comment`。
+块注释**支持嵌套**，按层配对：`/* a /* b */ 还在 a 里 */` 整段被跳过，三层也认。没闭合报 `unclosed /* block comment`；多出来的 `*/` 报 `stray '*/' (no matching /*)`，并把箭头指到那个 `*/` 上。
 
 ### 变量与类型
 

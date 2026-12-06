@@ -132,6 +132,10 @@ if (-not $DryRun) {
     if (Test-Path '.\esc\esc.cpp') { Copy-Item '.\esc\esc.cpp' $stage }
     if (Test-Path '.\esc\esc.res.o') { Copy-Item '.\esc\esc.res.o' $stage }
     if (Test-Path '.\esc\BUILD.md') { Copy-Item '.\esc\BUILD.md' $stage }
+    # 扩展也塞进 zip：解压就能 code --install-extension，不用另去 Release 找附件
+    $vsixInZip = Get-ChildItem '.\vscode-esc\esc-*.vsix' -ErrorAction SilentlyContinue |
+        Sort-Object { [version]($_.BaseName -replace '^esc-', '') } | Select-Object -Last 1
+    if ($vsixInZip) { Copy-Item $vsixInZip.FullName $stage; Say ("附带扩展 " + $vsixInZip.Name) }
     $zipArgs = @{ Path = (Join-Path $stage '*'); DestinationPath = $zipPath; Force = $true }
     Compress-Archive @zipArgs
     Remove-Item $stage -Recurse -Force
@@ -227,6 +231,24 @@ if (-not $old) {
     $asset = Invoke-RestMethod -Uri $up -Method Post -Headers $h -InFile $zipPath -ContentType 'application/zip' -TimeoutSec 300
     Say "上传成功：$($asset.size) 字节"
 }
+
+# 扩展 vsix：和 zip 一起挂 Release，docs 站的 latest/download 才能直接下
+$vsixAsset = Get-ChildItem '.\vscode-esc\esc-*.vsix' -ErrorAction SilentlyContinue |
+    Sort-Object { [version]($_.BaseName -replace '^esc-', '') } | Select-Object -Last 1
+if ($vsixAsset) {
+    $oldV = $rel.assets | Where-Object { $_.name -eq $vsixAsset.Name }
+    if ($oldV -and -not $Force) {
+        Say "资产 $($vsixAsset.Name) 已存在，跳过（要替换加 -Force）"
+    } else {
+        if ($oldV) {
+            Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$repo/releases/assets/$($oldV.id)" -Method Delete -Headers $h -TimeoutSec 30
+            Say "删掉旧 vsix（-Force）"
+        }
+        $upV = "https://uploads.github.com/repos/$owner/$repo/releases/$($rel.id)/assets?name=$($vsixAsset.Name)"
+        $aV = Invoke-RestMethod -Uri $upV -Method Post -Headers $h -InFile $vsixAsset.FullName -ContentType 'application/octet-stream' -TimeoutSec 300
+        Say "上传扩展：$($vsixAsset.Name)（$($aV.size) 字节）"
+    }
+} else { Say '没找到 vsix，跳过扩展资产' }
 
 # ---------------- 9. 结果 ----------------
 Write-Host ''
