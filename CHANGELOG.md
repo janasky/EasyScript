@@ -14,7 +14,9 @@
 - 文件名里带 `<>:"|?*` 现在两个平台都拒绝。Linux 本来能写 `16:52:37.save`，但同一个脚本换到 Windows 就崩，不如当场报一样的错
 - 正则的 `\w` / `\d` 展开成显式字符类（ASCII + CJK 汉字 / ASCII + 全角数字）。原来 Windows 的 msvcrt 把中文算字母、Linux 的 C locale 只认 ASCII，同一脚本两边结果不同；展开后两个平台一致
 - 新增 `esc/build.sh`（Linux/macOS 编译，`-pthread`）和 `run_all.sh`（144 个用例，规则与 `run_all.ps1` 一致：负例判 `error:`、正常用例逐字比对基线、支持 `-w` 重建基线）
-- CI 拆成 windows / linux / macos 三个 job（macOS 先设 `continue-on-error`，Apple Silicon 上 ucontext 不保证）
+- CI 拆成 windows / linux / macos 三个 job，**三平台现已全绿**
+- macOS 上要想跑起来还差三处：① 文件头得声明 `_XOPEN_SOURCE`，否则 SDK 直接 `#error`（ucontext 被标成 deprecated）；② 线程栈 256MB 在 macOS 上 `setstacksize` 直接失败，退回默认 512KB 后解析深递归立刻崩（142 个用例全挂），改成按平台分档 64/32/16MB 并逐级降；③ `run_all.sh` 里的 `timeout` 是 GNU 命令，macOS 没有，改成 `run_with_timeout`（有 timeout/gtimeout 就用，没有就后台跑 + 轮询，超时仍返回 124）
+- `run_all.sh` / `build.sh` 之前以 100644 提交，CI 里 `./run_all.sh` 直接 exit 126；补上可执行位，并加 `.gitattributes` 把 `*.sh` 钉成 LF（Windows 的 `core.autocrlf` 会把脚本转成 CRLF，Linux 上 bash 跑不了）
 - **实测**：Ubuntu 22.04 + g++ 11.4 上编译零错误，`./run_all.sh` 144/144 全过
 ## 0.22.8 — 2026-12-06
 

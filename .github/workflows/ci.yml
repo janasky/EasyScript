@@ -71,7 +71,6 @@ jobs:
 
   macos:
     runs-on: macos-latest
-    continue-on-error: true   # ucontext 在 Apple Silicon 上不保证可用，先只看着
     steps:
       - uses: actions/checkout@v4
 
