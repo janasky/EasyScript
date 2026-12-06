@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.22.9`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.23.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -45,7 +45,9 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 | `esc --check <脚本.esc>` | 只做语法检查（括号、关键字、结构），不执行，也不查未定义变量；`import` 的模块会一起查 |
 | `esc --lint <脚本.esc>` | 按行查风格问题：TAB 缩进、行尾空白、`else if`、超长行、BOM、CRLF |
 | `esc --fmt <脚本.esc>` | 格式化后打印；加 `--write` 原地重写（TAB→4 空格、去行尾空白、压空行、统一 LF、逗号与运算符两侧空格，详见下文） |
-| `esc --build <脚本.esc> [输出.exe]` | 把脚本和它 import 的库一起编译成独立 exe，拷到没装 lib 的机器也能跑 |
+| `esc --pack <脚本.esc> [输出.exe]` | **打包成独立 exe，不需要编译器**：复制解释器自己 + 尾部追加字节码，毫秒级出包，拷到没装 lib、没装 g++ 的机器也能跑 |
+| `esc --bc <脚本.esc> [输出.escb]` | 编成字节码文件，`esc xxx.escb` 直接跑（跳过词法分析，源码不进二进制） |
+| `esc --build <脚本.esc> [输出.exe]` | 老办法：现编一个 exe（需要 g++，1~2 分钟）；新脚本建议用 `--pack` |
 | `esc --continue-on-error <脚本>` | 兼容保留：等价于默认行为（攒错误继续跑） |
 | `esc --stop-on-error <脚本>` | 第一条错误就停，立刻以 `2` 退出 |
 | `esc --trace <脚本.esc>` | 每条语句执行前打印它的 `行:列`，看执行路径用 |
@@ -2009,6 +2011,34 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 重建全部基线：`run_all.ps1 -WriteBaseline`。`test\_mods\` 里是 `import` 用的辅助模块，不参与跑测。
 
 ## 打包成独立 exe
+
+### 首选：`--pack`（不需要编译器）
+
+```bat
+esc\esc.exe --pack test\lib.esc myapp.exe
+```
+
+原理：把脚本（和它 import 的库）先编成**字节码**，再把解释器自己复制一份、把字节码追加到文件尾部
+（尾部 16 字节是长度 + 标记 `ESCAPP00`）。exe 启动时先看自己尾巴上有没有字节码：有就直接跑，
+没有就当普通解释器用。所以：
+
+- **毫秒级出包**，机器上不用装 g++，也不用 `esc.cpp` 在旁边
+- 拷到任何目录都能跑，不需要旁边的 `lib\`——库已经编进字节码了
+- 源码不进二进制（只存 token 流；为了报错能显示那一行，源码段也留着，`strings` 能翻出来）
+
+实测：`--pack` 出来 3.99 MB（解释器 3.98 MB + 字节码 7 KB），跑出来跟源码逐字节一致。
+
+### 只要字节码
+
+```bat
+esc\esc.exe --bc test\lib.esc app.escb     # 编
+esc\esc.exe app.escb                       # 跑（跳过词法分析）
+```
+
+字节码是带版本号的二进制格式（`ESCB` + 版本 + 单位表 + token 流），跨平台通用：Windows 上编的
+`.escb` 拿到 Linux/macOS 的 `esc` 也能直接跑，因为 token 流里没有平台相关的东西。
+
+### 老办法：`--build`（要 g++，1~2 分钟）
 
 ```bat
 esc\esc.exe --build test\lib.esc myapp.exe

@@ -4667,6 +4667,167 @@ static std::string pathBaseName(const std::string &p)
     return (s == std::string::npos) ? p : p.substr(s + 1);
 }
 
+// ---------- 字节码（IR）：预编译的 token 流 ----------
+// --pack 出来的 exe = 解释器本体 + 尾部追加这份 blob：不装编译器也能出包，跑起来跳过词法分析
+// blob 格式 v1："ESCB" + u32 版本 + u32 单位数 + 单位*；单位 = 路径 源码 token 数 token*，字符串一律 u32 长度 + 字节
+struct BcUnit
+{
+    std::string path;             // 编译期的路径
+    std::string base;             // 文件名，磁盘上找不到时按它兜底
+    std::string src;              // 源码：报错要显示那一行
+    std::vector<Token> toks;      // 预编译 token 流（末尾带 TOK_EOF）
+};
+static std::vector<BcUnit> g_bcUnits;
+static std::map<std::string, int> g_bcByBase;
+static std::map<std::string, int> g_bcByPath;
+static int g_bcMainUnit = -1;     // 主脚本用第几个单位（-1 = 没走字节码）
+
+static void bcPutU8(std::string &b, unsigned v) { b.push_back((char)(v & 0xFFu)); }
+static void bcPutU32(std::string &b, unsigned v)
+{
+    for (int i = 0; i < 4; i++) b.push_back((char)((v >> (i * 8)) & 0xFFu));
+}
+static void bcPutU64(std::string &b, unsigned long long v)
+{
+    for (int i = 0; i < 8; i++) b.push_back((char)((v >> (i * 8)) & 0xFFull));
+}
+static void bcPutStr(std::string &b, const std::string &s)
+{
+    bcPutU32(b, (unsigned)s.size());
+    b += s;
+}
+
+struct BcReader
+{
+    const std::string &b;
+    size_t p;
+    bool ok;
+    explicit BcReader(const std::string &s) : b(s), p(0), ok(true) {}
+    unsigned u8()
+    {
+        if (p + 1 > b.size()) { ok = false; return 0; }
+        return (unsigned)(unsigned char)b[p++];
+    }
+    unsigned u32()
+    {
+        if (p + 4 > b.size()) { ok = false; return 0; }
+        unsigned v = 0;
+        for (int i = 0; i < 4; i++) v |= ((unsigned)(unsigned char)b[p + i]) << (i * 8);
+        p += 4;
+        return v;
+    }
+    unsigned long long u64()
+    {
+        if (p + 8 > b.size()) { ok = false; return 0; }
+        unsigned long long v = 0;
+        for (int i = 0; i < 8; i++) v |= ((unsigned long long)(unsigned char)b[p + i]) << (i * 8);
+        p += 8;
+        return v;
+    }
+    std::string str()
+    {
+        unsigned n = u32();
+        if (!ok || p + n > b.size()) { ok = false; return std::string(); }
+        std::string r = b.substr(p, n);
+        p += n;
+        return r;
+    }
+};
+
+static std::string bcSerialize()
+{
+    std::string out;
+    out += "ESCB";
+    bcPutU32(out, 1);
+    bcPutU32(out, (unsigned)g_bcUnits.size());
+    for (size_t i = 0; i < g_bcUnits.size(); i++)
+    {
+        BcUnit &u = g_bcUnits[i];
+        bcPutStr(out, u.path);
+        bcPutStr(out, u.src);
+        bcPutU32(out, (unsigned)u.toks.size());
+        for (size_t k = 0; k < u.toks.size(); k++)
+        {
+            const Token &t = u.toks[k];
+            bcPutU8(out, (unsigned)t.type);
+            unsigned fl = 0;
+            if (t.hasInt) fl |= 1u;
+            if (t.isFloatLit) fl |= 2u;
+            bcPutU8(out, fl);
+            bcPutU32(out, (unsigned)t.line);
+            bcPutU32(out, (unsigned)t.col);
+            unsigned long long bits = 0;
+            std::memcpy(&bits, &t.numberVal, sizeof(double));   // 存位模式，别走文本
+            bcPutU64(out, bits);
+            bcPutU64(out, (unsigned long long)t.intVal);
+            bcPutStr(out, t.strVal);
+        }
+    }
+    return out;
+}
+
+static bool bcDeserialize(const std::string &blob)
+{
+    if (blob.size() < 12 || blob.compare(0, 4, "ESCB") != 0) return false;
+    BcReader r(blob);
+    r.p = 4;
+    if (r.u32() != 1) return false;
+    unsigned n = r.u32();
+    if (!r.ok || n == 0 || n > 100000) return false;
+    g_bcUnits.clear();
+    g_bcByBase.clear();
+    g_bcByPath.clear();
+    for (unsigned i = 0; i < n && r.ok; i++)
+    {
+        BcUnit u;
+        u.path = r.str();
+        u.src = r.str();
+        unsigned tc = r.u32();
+        if (!r.ok || tc > 20000000u) return false;
+        u.base = pathBaseName(u.path);
+        u.toks.reserve(tc);
+        for (unsigned k = 0; k < tc; k++)
+        {
+            Token t;
+            t.type = (TokenType)r.u8();
+            unsigned fl = r.u8();
+            t.hasInt = (fl & 1u) != 0;
+            t.isFloatLit = (fl & 2u) != 0;
+            t.line = (int)r.u32();
+            t.col = (int)r.u32();
+            unsigned long long bits = r.u64();
+            std::memcpy(&t.numberVal, &bits, sizeof(double));
+            t.intVal = (long long)r.u64();
+            t.strVal = r.str();
+            t.srcId = 0;
+            if (!r.ok) return false;
+            u.toks.push_back(t);
+        }
+        g_bcUnits.push_back(u);
+    }
+    if (!r.ok) return false;
+    for (size_t i = 0; i < g_bcUnits.size(); i++)
+        if (!g_bcUnits[i].base.empty() && !g_bcByBase.count(g_bcUnits[i].base))
+            g_bcByBase[g_bcUnits[i].base] = (int)i;
+    return !g_bcUnits.empty();
+}
+
+// token 里的 srcId 要跟着这次运行重新绑（跨进程的编号没意义）
+static void bcBindSrcId(int unitIdx, int srcId)
+{
+    if (unitIdx < 0 || unitIdx >= (int)g_bcUnits.size()) return;
+    for (size_t i = 0; i < g_bcUnits[unitIdx].toks.size(); i++)
+        g_bcUnits[unitIdx].toks[i].srcId = srcId;
+}
+
+// 按文件名找单位；skipMain = 不要把主脚本当成被 import 的库
+static int findBcUnitByBase(const std::string &base, bool skipMain)
+{
+    std::map<std::string, int>::iterator it = g_bcByBase.find(base);
+    if (it == g_bcByBase.end()) return -1;
+    if (skipMain && it->second == 0) return -1;
+    return it->second;
+}
 #ifdef ESC_EMBED_LIBS
 extern const char *g_embedLibs[][2];
 
@@ -4688,6 +4849,11 @@ bool loadSourceFile(const std::string &path, std::string &out)
     std::ifstream f(ioPath(path));
     if (!f.is_open())
     {
+        // 磁盘上没有：先看字节码里有没有这个文件（--pack 出来的 exe 靠这个跑 import）
+        {
+            int bu = findBcUnitByBase(pathBaseName(path), true);
+            if (bu >= 0) { out = g_bcUnits[bu].src; return true; }
+        }
 #ifdef ESC_EMBED_LIBS
         // 磁盘上没有这个 .esc，就用编进 exe 的那份
         if (path.size() > 4 && path.compare(path.size() - 4, 4, ".esc") == 0 &&
@@ -6659,6 +6825,23 @@ void Parser::parseImport()
 // 找到 import 的真实路径：先按当前工作目录，再按脚本所在目录
 // 库搜索路径：import "math.esc" 这种只给文件名的写法，依次搜
 //   1) 当前脚本目录  2) 脚本目录/lib  3) exe 目录/lib  4) $ESC_LIB
+// 解释器自身的完整路径（--pack 要复制自己）
+static std::string selfExePath()
+{
+    char buf[4096];
+#ifdef _WIN32
+    unsigned long n = GetModuleFileNameA(nullptr, buf, sizeof(buf) - 1);
+#elif defined(__APPLE__)
+    uint32_t sz = (uint32_t)sizeof(buf) - 1;
+    long n = (_NSGetExecutablePath(buf, &sz) == 0) ? (long)strlen(buf) : -1;
+#else
+    long n = (long)readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+#endif
+    if (n <= 0) return std::string();
+    buf[n] = 0;
+    return ansiToUtf8(std::string(buf));
+}
+
 static std::string exeDirPath()
 {
     char buf[4096];
@@ -7478,6 +7661,17 @@ void runFileInCurrentScope(const std::string &path)
     std::string savedDir = g_scriptDir;
     g_scriptDir = dirOfPath(real);   // 嵌套 import 按被导入文件所在目录找
     Lexer sub(src);
+    if (!g_bcUnits.empty())
+    {
+        int bu = findBcUnitByBase(pathBaseName(real), true);
+        if (bu >= 0)
+        {
+            bcBindSrcId(bu, sub.mySrcId);
+            sub.replayMode = true;
+            sub.replaySrc = &g_bcUnits[bu].toks;
+            sub.replayIdx = 0;
+        }
+    }
     Parser ip(sub);
     ip.parseProgram();
     g_scriptDir = savedDir;
@@ -16250,12 +16444,15 @@ static void collectLibImports(const std::string &filePath,
             continue;
         }
 
-        if (rel.size() < 4 || rel.compare(rel.size() - 4, 4, ".esc") != 0) continue;
+        // 裸模块名（import math）运行期会自动补 .esc，收集时也得补，否则打出来的 exe 里缺这个库
+        std::string relEsc = rel;
+        bool hasEsc = relEsc.size() > 4 && relEsc.compare(relEsc.size() - 4, 4, ".esc") == 0;
+        if (!hasEsc) relEsc += ".esc";
         std::vector<std::string> cands;
-        cands.push_back(dirOfPath(filePath) + rel);
-        cands.push_back(rel);
+        cands.push_back(dirOfPath(filePath) + relEsc);
+        cands.push_back(relEsc);
         // 兜底：按文件名去标准库目录找一遍（脚本被拷到别处时 import "../lib/x.esc" 也能打包）
-        std::string base0 = pathBaseName(rel);
+        std::string base0 = pathBaseName(relEsc);
         cands.push_back(dirOfPath(filePath) + "lib/" + base0);
         cands.push_back(exeDirPath() + "lib/" + base0);
         cands.push_back(exeDirPath() + "../lib/" + base0);
@@ -16269,6 +16466,192 @@ static void collectLibImports(const std::string &filePath,
             break;
         }
     }
+}
+
+// ---------- 字节码编译 / 打包 ----------
+static bool readBinaryAll(const std::string &path, std::string &out)
+{
+    std::ifstream f(ioPath(path).c_str(), std::ios::binary);
+    if (!f.is_open()) return false;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+static bool writeBinaryAll(const std::string &path, const std::string &data)
+{
+    std::ofstream f(ioPath(path).c_str(), std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(data.data(), (std::streamsize)data.size());
+    return f ? true : false;
+}
+
+// 词法一把梭：源码 -> token 数组（末尾带 TOK_EOF）
+static bool bcLexAll(const std::string &src, std::vector<Token> &out)
+{
+    Lexer lx(src);
+    for (int guard = 0; guard < 40000000; guard++)
+    {
+        Token t = lx.nextToken();
+        bool bad = (t.type == TOK_ERROR);
+        out.push_back(t);
+        if (bad) return false;
+        if (t.type == TOK_EOF) return true;
+    }
+    return false;
+}
+
+static std::string bcDefaultOut(const std::string &scriptPath, const char *ext)
+{
+    std::string out = scriptPath;
+    size_t dot = out.find_last_of('.');
+    size_t sep = out.find_last_of("\\/");
+    if (dot != std::string::npos && (sep == std::string::npos || dot > sep)) out = out.substr(0, dot);
+    out += ext;
+    return out;
+}
+
+// 编译：主脚本 + 它 import 的库（复用 collectLibImports），全词法化后序列化
+static bool bcCompile(const std::string &scriptPath, std::string &blob)
+{
+    std::string src;
+    if (!loadSourceFile(scriptPath, src))
+    {
+        printf("找不到脚本: %s\n", scriptPath.c_str());
+        return false;
+    }
+    std::map<std::string, std::string> libs;
+    collectLibImports(scriptPath, libs, 0);
+
+    g_bcUnits.clear();
+    BcUnit main;
+    main.path = scriptPath;
+    main.base = pathBaseName(scriptPath);
+    main.src = src;
+    if (!bcLexAll(src, main.toks))
+    {
+        printf("词法错误，编译中止: %s\n", scriptPath.c_str());
+        g_bcUnits.clear();
+        return false;
+    }
+    g_bcUnits.push_back(main);
+    for (auto &kv : libs)
+    {
+        BcUnit u;
+        u.path = kv.first;
+        u.base = kv.first;
+        u.src = kv.second;
+        if (!bcLexAll(u.src, u.toks))
+        {
+            printf("词法错误，编译中止: %s\n", kv.first.c_str());
+            g_bcUnits.clear();
+            return false;
+        }
+        g_bcUnits.push_back(u);
+    }
+    blob = bcSerialize();
+    return true;
+}
+
+// esc --bc script.esc [out.escb]：只编字节码，交给 esc 或别的机器跑
+static int bcCommand(int argc, char **argv)
+{
+    if (argc < 3)
+    {
+        printf("用法: esc --bc script.esc [输出.escb]\n");
+        return 1;
+    }
+    std::string scriptPath = argv[2];
+    if (!pathExists(scriptPath))
+    {
+        printf("找不到脚本: %s\n", scriptPath.c_str());
+        return 1;
+    }
+    std::string blob;
+    if (!bcCompile(scriptPath, blob)) return 1;
+    std::string outPath = (argc >= 4) ? std::string(argv[3]) : bcDefaultOut(scriptPath, ".escb");
+    if (!writeBinaryAll(outPath, blob))
+    {
+        printf("写不了 %s\n", outPath.c_str());
+        return 1;
+    }
+    printf("已生成: %s（%d 个单位，%d 字节）\n", outPath.c_str(), (int)g_bcUnits.size(), (int)blob.size());
+    return 0;
+}
+
+// 自身尾部有没有 --pack 追加的字节码
+static bool selfPackedBlob(std::string &blob)
+{
+    std::string self = selfExePath();
+    if (self.empty()) return false;
+    std::ifstream f(ioPath(self).c_str(), std::ios::binary);
+    if (!f.is_open()) return false;
+    f.seekg(0, std::ios::end);
+    std::streamoff size = f.tellg();
+    if (size < 24) return false;
+    // 先只读尾部 8 字节：普通 esc.exe 走到这里就回退，不用把 1.5MB 读进来
+    f.seekg(size - 8, std::ios::beg);
+    char tail[8];
+    f.read(tail, 8);
+    if (f.gcount() != 8 || std::memcmp(tail, "ESCAPP00", 8) != 0) return false;
+    f.seekg(size - 16, std::ios::beg);
+    unsigned char lenb[8];
+    f.read((char *)lenb, 8);
+    if (f.gcount() != 8) return false;
+    unsigned long long n = 0;
+    for (int i = 0; i < 8; i++) n |= ((unsigned long long)lenb[i]) << (i * 8);
+    if (n == 0 || (std::streamoff)n > size - 16) return false;
+    f.seekg(size - 16 - (std::streamoff)n, std::ios::beg);
+    blob.resize((size_t)n);
+    f.read(&blob[0], (std::streamsize)n);
+    return f.gcount() == (std::streamsize)n;
+}
+
+// esc --pack script.esc [out.exe]：复制解释器自己 + 尾部追加字节码（不需要编译器）
+static int packExe(int argc, char **argv)
+{
+    if (argc < 3)
+    {
+        printf("用法: esc --pack script.esc [输出.exe]\n");
+        return 1;
+    }
+    std::string scriptPath = argv[2];
+    if (!pathExists(scriptPath))
+    {
+        printf("找不到脚本: %s\n", scriptPath.c_str());
+        return 1;
+    }
+    std::string blob;
+    if (!bcCompile(scriptPath, blob)) return 1;
+
+    std::string outExe = (argc >= 4) ? std::string(argv[3]) : bcDefaultOut(scriptPath, ".exe");
+
+    std::string self = selfExePath();
+    std::string body;
+    if (self.empty() || !readBinaryAll(self, body))
+    {
+        printf("读不了解释器自身（%s），--pack 需要能定位到自己\n", self.c_str());
+        return 1;
+    }
+
+    std::string outData = body;
+    outData += blob;
+    unsigned long long n = (unsigned long long)blob.size();
+    for (int i = 0; i < 8; i++) outData.push_back((char)((n >> (i * 8)) & 0xFFull));
+    outData += "ESCAPP00";
+
+    if (!writeBinaryAll(outExe, outData))
+    {
+        printf("写不了 %s\n", outExe.c_str());
+        return 1;
+    }
+#ifndef _WIN32
+    chmod(ioPath(outExe).c_str(), 0755);
+#endif
+    printf("已生成: %s\n", outExe.c_str());
+    printf("  解释器 %d 字节 + 字节码 %d 字节（%d 个单位）\n", (int)body.size(), (int)blob.size(), (int)g_bcUnits.size());
+    return 0;
 }
 
 // esc --build script.esc [out.exe]：把脚本 + 解释器一起编成独立 exe
@@ -16661,7 +17044,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.9";
+static const char *ESC_VERSION = "0.23.0";
 
 static void printUsage()
 {
@@ -16669,7 +17052,9 @@ static void printUsage()
     printf("用法:\n");
     printf("  esc <脚本.esc> [参数...]            运行脚本（脚本里可读 args / argc）\n");
     printf("  esc                                不带参数：交互模式（一行一条语句，exit 退出）\n");
-    printf("  esc --build <脚本.esc> [输出.exe]    把脚本和它 import 的库打包成独立 exe\n");
+    printf("  esc --pack  <脚本.esc> [输出.exe]   复制解释器 + 追加字节码，不需要编译器（毫秒级）\n");
+    printf("  esc --bc    <脚本.esc> [输出.escb]  只编字节码，用 esc xxx.escb 跑（跳过词法分析）\n");
+    printf("  esc --build <脚本.esc> [输出.exe]   把脚本和它 import 的库打包成独立 exe（需要 g++）\n");
     printf("  esc --check <脚本.esc>             只查语法（括号/关键字/结构），不执行、不查未定义变量\n");
     printf("  esc --lint <脚本.esc>              按行查风格问题（TAB、行尾空白、bool、else if ...）\n");
     printf("  esc --fmt <脚本.esc> [--write]     格式化输出到屏幕；加 --write 原地重写\n");
@@ -16791,6 +17176,8 @@ static int escMain(int argc, char **argv)
     // ---- 选项：可以放在脚本路径前后，顺序随意 ----
     std::vector<std::string> rest;
     bool doBuild = false;
+    bool doBc = false;
+    bool doPack = false;
     bool doCheck = false;
     bool doFmt = false;
     bool doLintMode = false;
@@ -16817,6 +17204,8 @@ static int escMain(int argc, char **argv)
             return pkgCommand(pkgAct, pkgArg);
         }
         if (a == "--build") { doBuild = true; continue; }
+        if (a == "--bc") { doBc = true; continue; }
+        if (a == "--pack") { doPack = true; continue; }
         if (a == "--check") { doCheck = true; continue; }
         if (a == "--fmt") { doFmt = true; continue; }
         if (a == "--lint") { doLintMode = true; continue; }
@@ -16865,7 +17254,19 @@ static int escMain(int argc, char **argv)
         rest.push_back(a);
     }
 
-    if (rest.empty())
+    // --pack 出来的 exe：脚本在自己的尾部，rest 里全是脚本参数
+    bool packedSelf = false;
+    if (g_bcMainUnit < 0)
+    {
+        std::string selfBlob;
+        if (selfPackedBlob(selfBlob) && bcDeserialize(selfBlob))
+        {
+            g_bcMainUnit = 0;
+            packedSelf = true;
+        }
+    }
+
+    if (rest.empty() && !packedSelf)
     {
         printUsage();
         // 交互模式：作用域和函数表都留着；未闭合的 { ( [ 和行尾 ':' 会自动续行
@@ -16969,12 +17370,65 @@ static int escMain(int argc, char **argv)
         return rc;
     }
 
-    std::string scriptArg = rest[0];
-    std::string src;
-    if (!loadSourceFile(scriptArg, src))
+    // esc --bc x.esc [out.escb]  ->  只编字节码
+    if (doBc)
     {
-        printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), scriptArg.c_str());
-        return 1;
+        std::vector<char *> bv;
+        bv.push_back(argv[0]);
+        bv.push_back((char *)"--bc");
+        for (auto &s : rest) bv.push_back((char *)s.c_str());
+        return bcCommand((int)bv.size(), bv.data());
+    }
+
+    // esc --pack x.esc [out.exe]  ->  复制解释器自己 + 尾部追加字节码
+    if (doPack)
+    {
+        std::vector<char *> bv;
+        bv.push_back(argv[0]);
+        bv.push_back((char *)"--pack");
+        for (auto &s : rest) bv.push_back((char *)s.c_str());
+        int rc = packExe((int)bv.size(), bv.data());
+#ifdef _WIN32
+        if (isOwnConsole())
+        {
+            printf("\n[打包结束] 按回车键退出...");
+            std::cin.clear();
+            std::cin.get();
+        }
+#endif
+        return rc;
+    }
+
+    // 主脚本从哪来：① packed exe 的尾部字节码 ② .escb 文件 ③ .esc 源码
+    std::string scriptArg;
+    std::string src;
+    size_t argStart = 1;   // args 从 rest 的第几个开始（打包 exe 没有脚本名，从 0 起）
+    if (packedSelf)
+    {
+        scriptArg = g_bcUnits[0].path;
+        src = g_bcUnits[0].src;
+        argStart = 0;
+    }
+    else
+    {
+        scriptArg = rest[0];
+        bool isBc = scriptArg.size() > 5 && scriptArg.compare(scriptArg.size() - 5, 5, ".escb") == 0;
+        if (isBc)
+        {
+            std::string blob;
+            if (!readBinaryAll(scriptArg, blob) || !bcDeserialize(blob))
+            {
+                printf(trMsg("error: broken bytecode %s\n", "error: 字节码文件坏了 %s\n"), scriptArg.c_str());
+                return 1;
+            }
+            g_bcMainUnit = 0;
+            src = g_bcUnits[0].src;
+        }
+        else if (!loadSourceFile(scriptArg, src))
+        {
+            printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), scriptArg.c_str());
+            return 1;
+        }
     }
 
     if (doLintMode) return doLint(scriptArg);
@@ -17006,11 +17460,11 @@ static int escMain(int argc, char **argv)
         printf("[debug] %s  ·  断点 %d 个  ·  h 看命令，n 下一步，c 继续，q 退出\n",
                scriptArg.c_str(), (int)g_breakpoints.size());
     }
-    g_scriptDir = dirOfPath(scriptArg);   // import 相对路径按脚本所在目录找
+    g_scriptDir = packedSelf ? dirOfPath(argv[0]) : dirOfPath(scriptArg);   // import 相对路径按脚本所在目录找
 
     // 命令行参数：esc x.esc a b c  ->  args = {"a","b","c"}、argc = 3
     ArrayT argvList;
-    for (size_t i = 1; i < rest.size(); i++) argvList.push_back(Variant(rest[i]));
+    for (size_t i = argStart; i < rest.size(); i++) argvList.push_back(Variant(rest[i]));
     scope.push_back(makeVar("args", Variant(argvList)));
     scope.push_back(makeVar("argc", Variant((long long)argvList.size())));
     if (doCheck) { g_exec = false; g_checkMode = true; }   // --check：只解析、预扫，不执行任何语句
@@ -17026,6 +17480,14 @@ static int escMain(int argc, char **argv)
     scope.push_back(makeVar("argc", Variant((long long)argvList.size())));
 #endif
     Lexer lex(src);
+    if (g_bcMainUnit >= 0)
+    {
+        // 有字节码：跳过词法分析，Parser 直接吃 token 数组
+        bcBindSrcId(g_bcMainUnit, lex.mySrcId);
+        lex.replayMode = true;
+        lex.replaySrc = &g_bcUnits[g_bcMainUnit].toks;
+        lex.replayIdx = 0;
+    }
     Parser p(lex);
     auto tStart = std::chrono::steady_clock::now();
     try

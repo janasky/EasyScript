@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.22.9</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.23.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.22.9-win64.zip">下载 esc-0.22.9-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.23.0-win64.zip">下载 esc-0.23.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -398,7 +398,9 @@ for v in count(3) { print(v) }    # 0 1 2</code></pre>
         <thead><tr><th>命令</th><th>作用</th></tr></thead>
         <tbody>
           <tr><td class="cmd">esc run.esc [args...]</td><td>运行脚本，脚本里读 <code>args</code> / <code>argc</code></td></tr>
-          <tr><td class="cmd">esc --build run.esc out.exe</td><td>把脚本和它 import 的库打包成独立 exe</td></tr>
+          <tr><td class="cmd">esc --pack run.esc out.exe</td><td>打包独立 exe，<b>不用编译器</b>：复制解释器 + 尾部追加字节码，毫秒级</td></tr>
+        <tr><td class="cmd">esc --bc run.esc out.escb</td><td>只出字节码；<code>esc out.escb</code> 直接跑（跳过词法分析）</td></tr>
+        <tr><td class="cmd">esc --build run.esc out.exe</td><td>老办法：现编一个 exe（要 g++，1~2 分钟）</td></tr>
           <tr><td class="cmd">esc --check run.esc</td><td>只查语法，不执行</td></tr>
           <tr><td class="cmd">esc --lint run.esc</td><td>按行查风格问题（TAB、行尾空白、bool 等）</td></tr>
           <tr><td class="cmd">esc --fmt run.esc --write</td><td>格式化，原地改写</td></tr>
@@ -434,11 +436,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
   <section id="download">
     <h2>Download</h2>
     <div class="dl">
-      <h3>esc-0.22.9-win64.zip</h3>
+      <h3>esc-0.23.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.22.9-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.22.9" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.23.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.23.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

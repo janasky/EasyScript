@@ -2,6 +2,21 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.23.0 — 2026-12-06
+
+**IR：脚本先编成字节码，`--pack` 毫秒出 exe（不用编译器）**
+
+- `esc --pack app.esc [out.exe]`：把脚本 + 它 import 的库编成字节码，追加到**解释器自己**的尾部
+  （尾 16 字节 = 8 字节长度 + 标记 `ESCAPP00`）。exe 启动先看自己尾巴：有字节码就直接跑，没有就当解释器
+- `esc --bc app.esc [out.escb]`：只出字节码；`esc app.escb` 直接跑，**跳过词法分析**
+- 字节码格式 `ESCB` v1：magic + 版本 + 单位表（路径 / 源码 / token 流）。token 存 `type / flags / 行 / 列 / 数值位模式 / intVal / strVal`，平台无关，Windows 编的 `.escb` 拿到 Linux/macOS 也能跑
+- 执行侧复用现成的 Lexer 回放通道：给 `replaySrc` 指过去就能吐 token，Parser 一行没改
+- `import` 三种来源都通：磁盘上的文件 / 字节码里的同名单位（按 basename 兜底）/ `pkg:` 装进来的包
+- 顺手修了个老 bug：`collectLibImports` 只认 `.esc` 结尾的裸写法，`import math` 这种裸模块名一个都没收集，
+  导致 `--build` 出来的 exe 换个目录就满屏 `cannot open math for import`。现在两种写法都收
+- 实测（Windows）：`--bc` + `esc x.escb` / `--pack` + 跑 exe 两路输出与源码逐字节一致；`importlib`（5 个单位）
+  打个 exe 丢进空目录，输出完全正确。新增 `esc/test_ir.ps1` + `esc/test_ir.sh` 做三路往返自检，8 个代表性用例全过
+- 回归：Windows 144/144 保持
 ## 0.22.9 — 2026-12-06
 
 **跨平台：同一份 esc.cpp 现在能编出 Linux / macOS 版**

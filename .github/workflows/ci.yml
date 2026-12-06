@@ -47,6 +47,12 @@ jobs:
           node test-completion.js
           if ($LASTEXITCODE -ne 0) { throw "扩展单测没过" }
 
+      - name: IR 往返自检（源码 / 字节码 / 打包 exe）
+        shell: pwsh
+        run: |
+          ./esc/test_ir.ps1
+          if ($LASTEXITCODE -ne 0) { throw "IR 往返不一致" }
+
       - name: 跑一个示例脚本（冒烟）
         shell: pwsh
         run: |
@@ -66,6 +72,9 @@ jobs:
       - name: 全量用例
         run: bash run_all.sh
 
+      - name: IR 往返自检（源码 / 字节码 / 打包 exe）
+        run: bash esc/test_ir.sh
+
       - name: 跑一个示例脚本（冒烟）
         run: ./esc/esc code/sort.esc
 
@@ -81,3 +90,9 @@ jobs:
 
       - name: 全量用例
         run: bash run_all.sh
+
+      - name: IR 往返自检（源码 / 字节码 / 打包 exe）
+        run: bash esc/test_ir.sh
+
+      - name: 跑一个示例脚本（冒烟）
+        run: ./esc/esc code/sort.esc
