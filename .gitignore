@@ -9,3 +9,4 @@ vscode-esc/_pkg/
 *.tmp
 *.log
 esc/esc
+*.escb
