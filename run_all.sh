@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# EasyScript 全量用例跑测（Linux / macOS）：跑 test/*.esc，结果写 _run/，按 error / 超时 / 基线 判定
+#   - 文件名以 _error.esc 结尾 = 负例：必须报错（输出含 error:），不建基线
+#   - 其余 = 正常用例：必须零 error:，有 baseline 则逐字比对
+#   - -w / --write-baseline：把正常用例的当前输出写入 test/baseline/
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ESC="$ROOT/esc/esc"
+TESTDIR="$ROOT/test"
+OUTDIR="$ROOT/_run"
+BASEDIR="$TESTDIR/baseline"
+TIMEOUT_SEC=5
+WRITE_BASE=0
+
+for a in "$@"; do
+  case "$a" in
+    -w|--write-baseline) WRITE_BASE=1 ;;
+  esac
+done
+
+if [ ! -x "$ESC" ]; then
+  echo "[x] 没有 esc/esc，先编：cd esc && g++ esc.cpp -o esc -std=c++17 -O2 -lpthread"
+  exit 1
+fi
+
+rm -rf "$OUTDIR"; mkdir -p "$OUTDIR"
+[ "$WRITE_BASE" = 1 ] && mkdir -p "$BASEDIR"
+
+total=0; pass=0; negs=0; failed=""
+
+for f in $(ls "$TESTDIR"/*.esc | sort); do
+  base="$(basename "$f" .esc)"
+  total=$((total+1))
+  out="$OUTDIR/$base.txt"
+  limit=$TIMEOUT_SEC
+  [ "$base" = "perf" ] && limit=60
+
+  ( cd "$TESTDIR" && timeout "$limit" "$ESC" "$f" < /dev/null 2>&1 ) > "$out"
+  rc=$?
+  text="$(cat "$out")"
+  status=""
+
+  if [ $rc -eq 124 ]; then
+    status="TIMEOUT"
+  else
+    case "$base" in
+      *_error)
+        negs=$((negs+1))
+        case "$text" in *"error:"*) status="PASS" ;; *) status="FAIL" ;; esac
+        ;;
+      *)
+        case "$text" in *"error:"*) status="FAIL" ;; *) status="PASS" ;; esac
+        case "$base" in
+          libmodules|sysbuiltin) ;;                       # 输出不稳定，不比对
+          *)
+            if [ "$WRITE_BASE" = 1 ] && [ "$status" = "PASS" ]; then
+              printf '%s' "$text" > "$BASEDIR/$base.txt"
+            elif [ -f "$BASEDIR/$base.txt" ]; then
+              if [ "$(cat "$BASEDIR/$base.txt")" = "$text" ]; then status="PASS"; else status="DIFF"; fi
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  fi
+
+  if [ "$status" = "PASS" ]; then pass=$((pass+1)); else failed="$failed $base($status)"; fi
+done
+
+echo ""
+echo "total $total (negative $negs) / pass $pass / fail $((total-pass))"
+[ -n "$failed" ] && echo "failed:$failed"
+echo "details in _run/"
+[ $((total-pass)) -eq 0 ]

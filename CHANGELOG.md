@@ -2,6 +2,20 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.22.9 — 2026-12-06
+
+**跨平台：同一份 esc.cpp 现在能编出 Linux / macOS 版**
+
+- 协程（生成器的惰性 yield）：Windows 继续用 Fiber，POSIX 换成 `ucontext`（`makecontext` / `swapcontext`），语义不变——仍是同一个线程里手动切栈，切换前后搬运全局状态的做法一行没动
+- POSIX 侧不能借 `g_curFiberHandle` 判断"当前在谁身上"：yield 里会先把那个变量改成调用方再切，`from == to` 会让切换被跳过（表现是生成器全吐 `null`）。改用只由切换函数维护的 `g_curCtx`
+- 大栈：Windows 用 `CreateThread` 开 256MB 线程跑主逻辑，POSIX 换成 `pthread_attr_setstacksize` 同样 256MB（`rec.esc` 的 f(1000) 在默认 8MB 栈上会段错误）
+- `_mkdir` / `_rmdir` / `_fullpath` 各补一条 POSIX 分支（`mkdir(p,0777)` / `rmdir` / `realpath`）；macOS 取 exe 路径用 `_NSGetExecutablePath`（没有 `/proc/self/exe`）
+- `import lib\time.esc` 这种反斜杠写法在 Linux/macOS 上也能用：路径搜索前统一把 `\` 换成 `/`
+- 文件名里带 `<>:"|?*` 现在两个平台都拒绝。Linux 本来能写 `16:52:37.save`，但同一个脚本换到 Windows 就崩，不如当场报一样的错
+- 正则的 `\w` / `\d` 展开成显式字符类（ASCII + CJK 汉字 / ASCII + 全角数字）。原来 Windows 的 msvcrt 把中文算字母、Linux 的 C locale 只认 ASCII，同一脚本两边结果不同；展开后两个平台一致
+- 新增 `esc/build.sh`（Linux/macOS 编译，`-pthread`）和 `run_all.sh`（144 个用例，规则与 `run_all.ps1` 一致：负例判 `error:`、正常用例逐字比对基线、支持 `-w` 重建基线）
+- CI 拆成 windows / linux / macos 三个 job（macOS 先设 `continue-on-error`，Apple Silicon 上 ucontext 不保证）
+- **实测**：Ubuntu 22.04 + g++ 11.4 上编译零错误，`./run_all.sh` 144/144 全过
 ## 0.22.8 — 2026-12-06
 
 **包管理：`esc --add` 从 GitHub 装包，`import "pkg:名字"` 引用**

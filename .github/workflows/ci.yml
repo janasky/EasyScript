@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-and-test:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,3 +52,33 @@ jobs:
         run: |
           ./esc/esc.exe code/sort.esc 2>$null
           if ($LASTEXITCODE -ne 0) { throw "示例脚本跑不起来" }
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 编译 esc
+        run: |
+          g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread
+          ./esc/esc -v
+
+      - name: 全量用例
+        run: ./run_all.sh
+
+      - name: 跑一个示例脚本（冒烟）
+        run: ./esc/esc code/sort.esc
+
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true   # ucontext 在 Apple Silicon 上不保证可用，先只看着
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 编译 esc
+        run: |
+          g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread
+          ./esc/esc -v
+
+      - name: 全量用例
+        run: ./run_all.sh

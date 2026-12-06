@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.19.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.22.9`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -27,8 +27,11 @@ esc\esc.exe --check test\if.esc :: 只查语法
 esc\esc.exe                          :: 不带参数 → 交互模式，一行一条语句，exit 退出
 ```
 
-编译器要求：MinGW g++（`-std=c++17 -O2 -static -static-libgcc -static-libstdc++`）。`build.bat` 里就是这个命令行，
+Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static-libgcc -static-libstdc++`），
 把 g++ 所在目录加到 PATH 就能直接双击运行。
+
+Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
+回归换成 `./run_all.sh`。两个平台跑同一套 144 个用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。

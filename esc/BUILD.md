@@ -1,4 +1,17 @@
-# 把脚本打成独立 exe
+# 编译与打包
+
+## 编译解释器
+
+| 平台 | 命令 | 额外要求 |
+|---|---|---|
+| Windows | `esc\build.bat` | MinGW-w64 g++，`-static -static-libgcc -static-libstdc++`，带图标资源 |
+| Linux | `esc/build.sh` 或 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread` | `build-essential` |
+| macOS | `esc/build.sh` | Xcode 命令行工具（`xcode-select --install`） |
+
+`-pthread` 在 Linux/macOS 上必须加：生成器的惰性 yield 用 `ucontext` 切栈，主逻辑跑在 256MB 栈的线程里。
+回归：Windows 用 `run_all.ps1`，Linux/macOS 用 `./run_all.sh`（同样 144 个用例、同样判法）。
+
+## 把脚本打成独立 exe
 
 ```
 esc --build hello.esc            # 生成 hello.exe

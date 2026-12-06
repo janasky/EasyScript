@@ -23,10 +23,28 @@
 #include <ctime>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <climits>
 #ifdef _WIN32
 #include <direct.h>
 #else
 #include <unistd.h>
+#include <ucontext.h>
+#include <pthread.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>   // macOS 没有 /proc/self/exe，取 exe 路径要用这个
+#endif
+#endif
+
+// 跨平台小件：编目录/删目录，以及协程入口的调用约定
+// （协程本身：Windows 用 Fiber，POSIX 用 ucontext，都是同一个线程里手动切栈）
+#ifdef _WIN32
+#define ESC_STDCALL __stdcall
+#define escMkdir(p) _mkdir(p)
+#define escRmdir(p) _rmdir(p)
+#else
+#define ESC_STDCALL
+#define escMkdir(p) mkdir(p, 0777)
+#define escRmdir(p) rmdir(p)
 #endif
 
 // 只用 kernel32 的两个导出函数，不引入 <windows.h>
@@ -2353,6 +2371,93 @@ struct GenState
 
 GenState *g_curGen = nullptr;                                    // 当前正在跑的生成器（yield 时切回调用方）
 void *g_curFiberHandle = nullptr;                                // 当前代码跑在哪个 fiber 上（生成器嵌套用）
+
+#ifndef _WIN32
+// ---------- POSIX 协程（ucontext）----------
+// Windows 的 SwitchToFiber 自己知道「从谁切到谁」，ucontext 要显式给两个上下文，
+// 所以每次切换都把「当前在谁身上」记进 g_curFiberHandle，切回来再设回自己：
+// 这样生成器里再 yield（嵌套生成器）也能落回正确的位置。
+struct EscFiberCtx
+{
+    ucontext_t uc;
+    char *stack = nullptr;
+    size_t stackSize = 0;
+    void (*start)(void *) = nullptr;
+    void *param = nullptr;
+};
+
+// 当前跑在哪个上下文上：只由下面三个函数维护。
+// 不能借 g_curFiberHandle 判断——yield 里会先把 g_curFiberHandle 改成调用方再切，
+// 那样 from 和 to 会变成同一个，切换直接被跳过（生成器全变 null 的坑）。
+static EscFiberCtx *g_curCtx = nullptr;
+
+extern "C" void escFiberTramp(unsigned int lo, unsigned int hi)
+{
+    uintptr_t v = ((uintptr_t)hi << 32) | (uintptr_t)lo;
+    EscFiberCtx *f = (EscFiberCtx *)v;
+    f->start(f->param);
+    // start 正常会在结束时自己切回调用方；真返回了也不能让线程掉进空栈
+    for (;;) { }
+}
+
+// 相当于 ConvertThreadToFiber：给当前线程建一个上下文对象
+static void *escFiberNewThread()
+{
+    if (!g_curCtx)
+    {
+        EscFiberCtx *f = new EscFiberCtx();
+        if (getcontext(&f->uc) != 0) { delete f; return nullptr; }
+        g_curCtx = f;
+    }
+    return (void *)g_curCtx;
+}
+
+static void *escFiberCreate(size_t stackSize, void (*start)(void *), void *param)
+{
+    char *st = (char *)malloc(stackSize);
+    if (!st) return nullptr;
+    EscFiberCtx *f = new EscFiberCtx();
+    f->stack = st;
+    f->stackSize = stackSize;
+    f->start = start;
+    f->param = param;
+    if (getcontext(&f->uc) != 0) { free(st); delete f; return nullptr; }
+    f->uc.uc_stack.ss_sp = st;
+    f->uc.uc_stack.ss_size = stackSize;
+    f->uc.uc_link = nullptr;
+    uintptr_t v = (uintptr_t)f;
+    makecontext(&f->uc, (void (*)())escFiberTramp, 2,
+                (unsigned int)(v & 0xffffffffu), (unsigned int)((v >> 32) & 0xffffffffu));
+    return (void *)f;
+}
+
+static void escFiberSwitch(void *h)
+{
+    if (!h) return;
+    EscFiberCtx *from = g_curCtx;          // from 是各自栈上的局部变量，切回来还是自己的
+    EscFiberCtx *to = (EscFiberCtx *)h;
+    if (!from || from == to) return;
+    g_curCtx = to;
+    swapcontext(&from->uc, &to->uc);
+    g_curCtx = from;
+}
+
+static void escFiberDelete(void *h)
+{
+    if (!h) return;
+    EscFiberCtx *f = (EscFiberCtx *)h;
+    if (f->stack) free(f->stack);
+    delete f;
+}
+#else
+static void *escFiberNewThread() { return ConvertThreadToFiber(nullptr); }
+static void *escFiberCreate(size_t stackSize, void (*start)(void *), void *param)
+{
+    return CreateFiber((unsigned __int64)stackSize, start, param);
+}
+static void escFiberSwitch(void *h) { SwitchToFiber(h); }
+static void escFiberDelete(void *h) { DeleteFiber(h); }
+#endif
 static bool genNext(std::shared_ptr<GenState> g);                // 取下一个值：真 = 有值，放在 g->value
 std::set<std::string> g_globalDecls;   // 用 global 声明过的名字，函数里只认全局
 // 用 global 声明过的名字真正住在这里：所有文件（import 进来的模块）共用同一份
@@ -4803,7 +4908,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         std::string p;
         if (!filePathArg(args, 0, "mkdir", p)) return Variant::makeBool(false);
 #ifdef _WIN32
-        return Variant::makeBool(_mkdir(ioPath(p).c_str()) == 0);
+        return Variant::makeBool(escMkdir(ioPath(p).c_str()) == 0);
 #else
         return Variant::makeBool(mkdir(p.c_str(), 0755) == 0);
 #endif
@@ -5027,6 +5132,10 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         return Variant(a);
     }
     // ---------- 正则（ECMAScript 语法，按字符匹配，中文当一个字符）----------
+    // \w / \W 的字符类跟着 locale 走：C locale 只认 ASCII（Linux），
+    // Windows 的 msvcrt 却把中文也算字母——同一个脚本两边结果不一样。
+    // 这里把 \w 显式展开成「ASCII 字母数字下划线 + CJK 统一汉字」，两个平台就一致了。
+    // （脚本里写 \\\\w 这种转义过的字面反斜杠不受影响：反斜杠成对出现时整对原样带走）
     if (fn == "reMatch" || fn == "reFullMatch" || fn == "reFind" || fn == "reFindAll" ||
         fn == "reReplace" || fn == "reReplaceFirst" || fn == "reSplit" || fn == "reGroups")
     {
@@ -5039,8 +5148,34 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         std::string pat = toStr(args[1]);
         std::wstring wtext = utf8ToW(text);
         std::wstring wpat = utf8ToW(pat);
+        // 把 \w / \W 展开成显式字符类：ASCII 字母数字下划线 + CJK 统一汉字。
+        // 不展开的话，C locale 只认 ASCII（Linux），Windows 的 msvcrt 却把中文算字母，
+        // 同一个脚本两个平台匹配结果不一样。成对的反斜杠（\\w 这种字面量）原样带走。
+        auto expandWordClass = [](const std::wstring &in) -> std::wstring
+        {
+            std::wstring out;
+            for (size_t i = 0; i < in.size(); i++)
+            {
+                wchar_t c = in[i];
+                if (c == L'\\' && i + 1 < in.size())
+                {
+                    wchar_t nx = in[i + 1];
+                    if (nx == L'w') { out += L"[0-9A-Za-z_\u4e00-\u9fff]"; i++; continue; }
+                    if (nx == L'W') { out += L"[^0-9A-Za-z_\u4e00-\u9fff]"; i++; continue; }
+                    // \d 也带上全角数字（U+FF10..FF19）：Windows 的 msvcrt 本来就认
+                    if (nx == L'd') { out += L"[0-9\uff10-\uff19]"; i++; continue; }
+                    if (nx == L'D') { out += L"[^0-9\uff10-\uff19]"; i++; continue; }
+                    out += c;
+                    out += nx;
+                    i++;
+                    continue;
+                }
+                out += c;
+            }
+            return out;
+        };
         std::wregex re;
-        try { re = std::wregex(wpat); }
+        try { re = std::wregex(expandWordClass(wpat)); }
         catch (const std::regex_error &e)
         {
             if (g_exec) perr("bad regex '%s': %s\n", pat.c_str(), e.what());
@@ -5233,22 +5368,18 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         std::string path;
         if (!filePathArg(args, 0, fn.c_str(), path)) return Variant::makeBool(false);
         std::string text = toStr(args[1]);
-        bool ok = saveTextFile(path, text, fn == "appendFile");
-        if (!ok && g_exec)
+        // 文件名里带 <>:"|?* 一律拒绝：Windows 写不进去，Linux 虽然能写，
+        // 但同一个脚本换到 Windows 就崩，不如两边行为一致、当场说清楚
+        size_t badCh = path.find_first_of("<>:\"|?*");
+        if (badCh != std::string::npos && !(path[badCh] == ':' && badCh == 1))
         {
-#ifdef _WIN32
-            // 失败最常见的原因就是文件名里带了 Windows 不让用的字符，
-            // 比如把 timeOf() 的 "16:52:37" 直接拼进文件名，要把话说清楚
-            size_t at = path.find_first_of("<>:\"|?*");
-            if (at != std::string::npos && !(path[at] == ':' && at == 1))
+            if (g_exec)
                 perr("cannot write %s: '%c' is not allowed in Windows file names (use '-' or '_')\n",
-                     path.c_str(), path[at]);
-            else
-                perr("cannot write %s\n", path.c_str());
-#else
-            perr("cannot write %s\n", path.c_str());
-#endif
+                     path.c_str(), path[badCh]);
+            return Variant::makeBool(false);
         }
+        bool ok = saveTextFile(path, text, fn == "appendFile");
+        if (!ok && g_exec) perr("cannot write %s\n", path.c_str());
         return Variant::makeBool(ok);
     }
     if (fn == "readText")
@@ -6528,6 +6659,9 @@ static std::string exeDirPath()
     char buf[4096];
 #ifdef _WIN32
     unsigned long n = GetModuleFileNameA(nullptr, buf, sizeof(buf) - 1);
+#elif defined(__APPLE__)
+    uint32_t sz = (uint32_t)sizeof(buf) - 1;
+    long n = (_NSGetExecutablePath(buf, &sz) == 0) ? (long)strlen(buf) : -1;
 #else
     long n = (long)readlink("/proc/self/exe", buf, sizeof(buf) - 1);
 #endif
@@ -6640,9 +6774,9 @@ static bool makeDirsRec(const std::string &dir)
         if (norm[i] != '/') continue;
         if (cur.size() <= 1) continue;
         if (cur.size() == 3 && cur[1] == ':') continue;   // "C:/" 盘根不建
-        _mkdir(ioPath(cur).c_str());
+        escMkdir(ioPath(cur).c_str());
     }
-    if (!isDirPath(norm)) _mkdir(ioPath(norm).c_str());
+    if (!isDirPath(norm)) escMkdir(ioPath(norm).c_str());
     return isDirPath(norm);
 }
 
@@ -6671,7 +6805,7 @@ static bool removeDirRec(const std::string &dir)
     listDirNames(dir, fs, ds);
     for (size_t i = 0; i < fs.size(); i++) std::remove(ioPath(dir + "/" + fs[i]).c_str());
     for (size_t i = 0; i < ds.size(); i++) removeDirRec(dir + "/" + ds[i]);
-    _rmdir(ioPath(dir).c_str());
+    escRmdir(ioPath(dir).c_str());
     return true;
 }
 
@@ -6920,8 +7054,13 @@ static int pkgCommand(const std::string &action, const std::string &arg)
     printf("--pkg 只认 list / remove\n");
     return 2;
 }
-bool resolveImportPath(const std::string &path, std::string &src, std::string &real)
+bool resolveImportPath(const std::string &pathIn, std::string &src, std::string &real)
 {
+    // 脚本里写 lib\time.esc 也行：POSIX 只认正斜杠，先把反斜杠换掉再找
+    std::string path = pathIn;
+    for (size_t i = 0; i < path.size(); i++)
+        if (path[i] == '\\') path[i] = '/';
+
     real = path;
     if (path.empty()) return false;
 
@@ -6964,7 +7103,11 @@ bool resolveImportPath(const std::string &path, std::string &src, std::string &r
 std::string canonicalPath(const std::string &p)
 {
     char buf[4096];
+#ifdef _WIN32
     if (_fullpath(buf, p.c_str(), sizeof(buf) - 1)) return std::string(buf);
+#else
+    if (realpath(p.c_str(), buf)) return std::string(buf);
+#endif
     return p;
 }
 
@@ -10891,7 +11034,7 @@ void Parser::execTokenBlock(const std::vector<Token> &toks)
 // ---------- 生成器 fiber ----------
 // 生成器函数体在它自己的 fiber 上跑：yield 时切回调用方，下次 next 再切回来。
 // C++ 调用栈由 fiber 自己保留，所以「停在 yield 处、下次接着跑」不用手工状态机。
-static void __stdcall genFiberProc(void *p)
+static void ESC_STDCALL genFiberProc(void *p)
 {
     GenState *g = (GenState *)p;
 
@@ -10954,8 +11097,8 @@ static void __stdcall genFiberProc(void *p)
 
     g->done = true;
     g->hasValue = false;
-    SwitchToFiber(g->mainFiber);        // 回调用方；这句之后本 fiber 就结束了
-    for (;;) SwitchToFiber(g->mainFiber);
+    escFiberSwitch(g->mainFiber);       // 回调用方；这句之后本 fiber 就结束了
+    for (;;) escFiberSwitch(g->mainFiber);
 }
 
 // 取生成器的下一个值：真 = 有值（放在 g->value），假 = 生成器结束了
@@ -10966,7 +11109,7 @@ static bool genNext(std::shared_ptr<GenState> gsp)
 
     if (!g->genFiber)
     {
-        if (!g_curFiberHandle) g_curFiberHandle = ConvertThreadToFiber(nullptr);
+        if (!g_curFiberHandle) g_curFiberHandle = escFiberNewThread();
         if (!g_curFiberHandle)
         {
             perr("cannot switch this thread to a fiber, generator unavailable\n");
@@ -10974,7 +11117,7 @@ static bool genNext(std::shared_ptr<GenState> gsp)
             return false;
         }
         g->mainFiber = g_curFiberHandle;
-        g->genFiber = CreateFiber((unsigned __int64)1024 * 1024, genFiberProc, g);
+        g->genFiber = escFiberCreate(1024 * 1024, genFiberProc, g);
         if (!g->genFiber)
         {
             perr("cannot create generator fiber\n");
@@ -11022,7 +11165,7 @@ static bool genNext(std::shared_ptr<GenState> gsp)
 
     void *prevFiber = g_curFiberHandle;
     g_curFiberHandle = g->genFiber;
-    SwitchToFiber(g->genFiber);
+    escFiberSwitch(g->genFiber);
     g_curFiberHandle = prevFiber;
 
     // 生成器上下文：收回来
@@ -11682,7 +11825,7 @@ void Parser::parseYield()
         g_curGen->hasValue = true;
         void *prevFiber = g_curFiberHandle;
         g_curFiberHandle = g_curGen->mainFiber;
-        SwitchToFiber(g_curGen->mainFiber);
+        escFiberSwitch(g_curGen->mainFiber);
         g_curFiberHandle = prevFiber;
         return;
     }
@@ -16513,7 +16656,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.8";
+static const char *ESC_VERSION = "0.22.9";
 
 static void printUsage()
 {
@@ -16930,9 +17073,8 @@ static int escMain(int argc, char **argv)
     return g_errorCount ? 1 : 0;   // 出过错 → 非 0 退出码，脚本串联/CI 能判出来
 }
 
-#ifdef _WIN32
 // 递归和深层表达式都在啃原生栈，默认 1MB 太浅（400 层左右就爆），
-// 所以真正的执行放到一个开了大栈的线程里跑
+// 所以真正的执行放到一个开了大栈的线程里跑（Windows 用 CreateThread，POSIX 用 pthread）
 struct EscRunCtx
 {
     int argc;
@@ -16940,7 +17082,11 @@ struct EscRunCtx
     int rc;
 };
 
+#ifdef _WIN32
 static unsigned long __stdcall escRunThread(void *p)
+#else
+static void *escRunThread(void *p)
+#endif
 {
     EscRunCtx *c = (EscRunCtx *)p;
     try
@@ -16953,7 +17099,6 @@ static unsigned long __stdcall escRunThread(void *p)
     }
     return 0;
 }
-#endif
 
 int main(int argc, char **argv)
 {
@@ -16964,6 +17109,22 @@ int main(int argc, char **argv)
     {
         WaitForSingleObject(h, 0xFFFFFFFFu);
         CloseHandle(h);
+        return ctx.rc;
+    }
+#else
+    EscRunCtx ctx{argc, argv, 0};
+    pthread_attr_t attr;
+    pthread_t th;
+    bool started = false;
+    if (pthread_attr_init(&attr) == 0)
+    {
+        if (pthread_attr_setstacksize(&attr, (size_t)256 * 1024 * 1024) == 0)
+            started = (pthread_create(&th, &attr, escRunThread, &ctx) == 0);
+        pthread_attr_destroy(&attr);
+    }
+    if (started)
+    {
+        pthread_join(th, nullptr);
         return ctx.rc;
     }
 #endif
