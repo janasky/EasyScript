@@ -1,0 +1,307 @@
+# EasyScript 表格库：二维行列表 + 一点点 SQL 手感
+# import "../lib/table.esc" as tbl
+# import "table.esc" as tbl
+#
+#   dict t = tbl.fromRows(rows)            # [["name","age"], ["a",3], ["b",5]]
+#   tbl.col(t, "age")                      # [3, 5]
+#   tbl.where(t, "name", "a")              # 只剩一行
+#   tbl.sortBy(t, "age", 1)                # 按 age 倒序
+#   tbl.sumOf(t, "age")                    # 8
+#   tbl.toDicts(t)                         # [{name: a, age: 3}, ...]
+#
+# 表就是 {"header": [...], "rows": [[...], ...]}，没有列类型、没有索引 ——
+# 几万行以内（文件也够小）直接扫，比引个数据库省事。
+
+import "../lib/csv.esc" as csv
+
+func fromRows(array rows) -> dict {
+    if rows.len() == 0 { return { "header": {}, "rows": {} } }
+    array body = {}
+    int i = 1
+    while i < rows.len() {
+        body.push(rows[i])
+        i++
+    }
+    return { "header": rows[0], "rows": body }
+}
+
+func fromDicts(array ds) -> dict {
+    if ds.len() == 0 { return { "header": {}, "rows": {} } }
+    array hd = ds[0].keys()
+    array body = {}
+    int i = 0
+    while i < ds.len() {
+        array r = {}
+        int k = 0
+        while k < hd.len() {
+            r.push(ds[i][hd[k]])
+            k++
+        }
+        body.push(r)
+        i++
+    }
+    return { "header": hd, "rows": body }
+}
+
+func toDicts(dict t) -> array {
+    array hd = t["header"]
+    array rs = t["rows"]
+    array out = {}
+    int i = 0
+    while i < rs.len() {
+        dict d = {}
+        int k = 0
+        while k < hd.len() {
+            d[hd[k]] = rs[i][k]
+            k++
+        }
+        out.push(d)
+        i++
+    }
+    return out
+}
+
+func headers(dict t) -> array { return t["header"] }
+
+func rows(dict t) -> array { return t["rows"] }
+
+func count(dict t) -> int { return t["rows"].len() }
+
+func colIndex(dict t, str name) -> int {
+    array hd = t["header"]
+    int i = 0
+    while i < hd.len() {
+        if hd[i] == name { return i }
+        i++
+    }
+    return 0 - 1
+}
+
+func col(dict t, str name) -> array {
+    int ci = colIndex(t, name)
+    array out = {}
+    if ci < 0 { return out }
+    array rs = t["rows"]
+    int i = 0
+    while i < rs.len() {
+        out.push(rs[i][ci])
+        i++
+    }
+    return out
+}
+
+func cell(dict t, int r, str name) {
+    int ci = colIndex(t, name)
+    if ci < 0 { return null }
+    return t["rows"][r][ci]
+}
+
+# 复制表结构，行和表头都重新装一份（改新表不会影响原表）
+func copyOf(dict t) -> dict {
+    array hd = t["header"]
+    array hdCopy = {}
+    int h = 0
+    while h < hd.len() {
+        hdCopy.push(hd[h])
+        h++
+    }
+    array rs = t["rows"]
+    array body = {}
+    int i = 0
+    while i < rs.len() {
+        array r = {}
+        int k = 0
+        while k < rs[i].len() {
+            r.push(rs[i][k])
+            k++
+        }
+        body.push(r)
+        i++
+    }
+    return { "header": hdCopy, "rows": body }
+}
+
+func where(dict t, str name, v) -> dict {
+    int ci = colIndex(t, name)
+    dict out = copyOf(t)
+    array keep = {}
+    if ci < 0 { return { "header": t["header"], "rows": keep } }
+    array rs = t["rows"]
+    int i = 0
+    while i < rs.len() {
+        if rs[i][ci] == v { keep.push(rs[i]) }
+        i++
+    }
+    out["rows"] = keep
+    return out
+}
+
+# 传一个收 dict 行的函数：tbl.filter(t, r => r["age"] > 30)
+func filter(dict t, funcref pred) -> dict {
+    array rs = t["rows"]
+    array keep = {}
+    int i = 0
+    while i < rs.len() {
+        if pred(toDicts({ "header": t["header"], "rows": { rs[i] } })[0]) == 1 { keep.push(rs[i]) }
+        i++
+    }
+    return { "header": t["header"], "rows": keep }
+}
+
+func isNum(v) -> int {
+    str ty = typeof(v)
+    if ty == "int" || ty == "float" { return 1 }
+    return 0
+}
+
+func cmpVal(a, b) -> int {
+    int na = isNum(a)
+    int nb = isNum(b)
+    if na == 1 && nb == 1 {
+        if a < b { return 0 - 1 }
+        if a > b { return 1 }
+        return 0
+    }
+    if na == 1 { return 0 - 1 }   # 数字排前面
+    if nb == 1 { return 1 }
+    str sa = format("%s", a)
+    str sb = format("%s", b)
+    if sa < sb { return 0 - 1 }
+    if sa > sb { return 1 }
+    return 0
+}
+
+# 稳定插入排序；desc=1 倒序
+func sortBy(dict t, str name, int desc) -> dict {
+    int ci = colIndex(t, name)
+    dict out = copyOf(t)
+    if ci < 0 { return out }
+    array rs = out["rows"]
+    int i = 1
+    while i < rs.len() {
+        array cur = rs[i]
+        int j = i - 1
+        while j >= 0 {
+            int c = cmpVal(rs[j][ci], cur[ci])
+            int move = 0
+            if desc == 1 { if c < 0 { move = 1 } }
+            else { if c > 0 { move = 1 } }
+            if move == 0 { break }
+            rs[j + 1] = rs[j]
+            j--
+        }
+        rs[j + 1] = cur
+        i++
+    }
+    return out
+}
+
+func sumOf(dict t, str name) {
+    array vs = col(t, name)
+    int si = 0
+    float sf = 0.0
+    int seenFloat = 0
+    int i = 0
+    while i < vs.len() {
+        if isNum(vs[i]) == 0 { i++   continue }
+        if typeof(vs[i]) == "float" { seenFloat = 1 }
+        si = si + vs[i]
+        sf = sf + vs[i]
+        i++
+    }
+    if seenFloat == 1 { return sf }
+    return si
+}
+
+func avgOf(dict t, str name) -> float {
+    array vs = col(t, name)
+    float s = 0.0
+    int n = 0
+    int i = 0
+    while i < vs.len() {
+        if isNum(vs[i]) == 1 { s = s + vs[i]   n++ }
+        i++
+    }
+    if n == 0 { return 0.0 }
+    return s / n
+}
+
+func maxOf(dict t, str name) {
+    array vs = col(t, name)
+    if vs.len() == 0 { return null }
+    var best = vs[0]
+    int i = 1
+    while i < vs.len() {
+        if cmpVal(vs[i], best) > 0 { best = vs[i] }
+        i++
+    }
+    return best
+}
+
+func minOf(dict t, str name) {
+    array vs = col(t, name)
+    if vs.len() == 0 { return null }
+    var best = vs[0]
+    int i = 1
+    while i < vs.len() {
+        if cmpVal(vs[i], best) < 0 { best = vs[i] }
+        i++
+    }
+    return best
+}
+
+# 分组计数：{"a": 2, "b": 1}
+func groupCount(dict t, str name) -> dict {
+    array vs = col(t, name)
+    dict out = {}
+    int i = 0
+    while i < vs.len() {
+        str k = format("%s", vs[i])
+        if out.has(k) { out[k] = out[k] + 1 }
+        else { out[k] = 1 }
+        i++
+    }
+    return out
+}
+
+# 新增一列，值由 f(行 dict) 算出来
+func addColumn(dict t, str name, funcref f) -> dict {
+    dict out = copyOf(t)
+    array hd = out["header"]
+    array rs = out["rows"]
+    int i = 0
+    while i < rs.len() {
+        dict one = { "header": hd, "rows": { rs[i] } }
+        array vals = toDicts(one)
+        var nv = f(vals[0])
+        array row = rs[i]
+        row.push(nv)
+        i++
+    }
+    hd.push(name)
+    return out
+}
+
+func toCsv(dict t) -> str {
+    array hd = t["header"]
+    array rs = t["rows"]
+    str out = csv.toLine(hd)
+    int i = 0
+    while i < rs.len() {
+        out = out + "\n" + csv.toLine(rs[i])
+        i++
+    }
+    return out
+}
+
+func fromCsv(str text) -> dict {
+    array lines = text.split("\n")
+    array rs = {}
+    int i = 0
+    while i < lines.len() {
+        str ln = lines[i].rtrim()
+        if ln.len() > 0 { rs.push(csv.parseLine(ln)) }
+        i++
+    }
+    return fromRows(rs)
+}

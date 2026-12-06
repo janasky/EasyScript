@@ -1,0 +1,14 @@
+# lib/hash.esc：crc32 / adler32 / fnv1a32 / fnv1a64 / md5，全部对齐标准实现
+import "../lib/hash.esc" as h
+
+print("crc32:", h.crc32("123456789"), h.crc32Hex("123456789"))
+print("crc32 hello:", h.crc32("hello"), "empty:", h.crc32(""))
+print("adler32:", h.adler32("Wikipedia"), h.adler32Hex("hello"))
+print("fnv1a32:", h.fnv1a32("hello"), h.fnv1a32Hex("hello"))
+print("fnv1a64:", h.fnv1a64("hello"), h.fnv1a64Hex("hello"))
+print("md5 abc:", h.md5("abc"))
+print("md5 empty:", h.md5(""))
+print("md5 hello world:", h.md5("hello world"))
+print("md5 56B:", h.md5("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+print("md5 chinese:", h.md5("中文字符"))
+print("stable:", h.crc32("a") == h.crc32("a"), h.md5("a") == h.md5("b"))

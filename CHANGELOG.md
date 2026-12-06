@@ -2,6 +2,30 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.31.0 — 2026-12-06
+
+**新增 5 个标准库：hash / store / uuid / table / date（库从 29 个到 34 个）**
+
+- `lib/hash.esc` —— `crc32` `adler32` `fnv1a32` `fnv1a64` `md5` 及对应的 `xxxHex`。
+  全部与标准实现逐位对齐（`crc32("123456789")` = 3421780262 / `cbf43926`，`md5("abc")` =
+  `900150983cd24fb0d6963f7d28e17f72`，含 56 字节跨块边界和中文字符串）
+- `lib/uuid.esc` —— `v4()`（RFC 4122 版本位 / 变体位正确）、`isV4`、`short(n)`、`ordered()`
+  （毫秒时间 + 随机后缀，同一毫秒内自增，字典序严格单调）、`timeOf(id)`、`base36`
+- `lib/store.esc` —— 一个 JSON 文件当键值库：`open` `get` `set` `has` `keys` `count` `incr`
+  `pushItem` `remove` `merge` `save` `saveAs` `drop`。`save` 走 `<path>.tmp` 再改名，
+  写一半中断也不会留坏文件
+- `lib/table.esc` —— 行列表当表格：`fromRows` `fromDicts` `toDicts` `col` `cell` `where`
+  `filter` `sortBy`（稳定排序，数字按数值比）`sumOf` `avgOf` `maxOf` `minOf` `groupCount`
+  `addColumn` `toCsv` `fromCsv`
+- `lib/date.esc` —— 日期运算，用儒略日（JDN）自己算，不依赖 `lib/time.esc`：
+  `parseDate` `strOf` `stampOf` `dayOfWeek`（1 = 周一）`startOfDay/Month/Week`
+  `addDays` `addMonths`（日超出压到月末）`dayOfYear` `diffDays` `diffParts` `ago`
+- 库内部 `import` 一律写成 `../lib/xxx.esc`：裸文件名（`import "codec.esc"`）在脚本同级目录
+  有同名文件时会引错（`test\codec.esc`、`test\rand.esc` 就撞过）
+- `lib/hash.esc` 的 MD5 填充循环加了上限保护，`toBytes` 异常时不会死循环
+- 新增 5 个回归用例 `test\lib{hash,store,uuid,table,date}.esc` + 对应基线
+- README 补上这 5 个库的说明表与示例
+- 回归 171/171、IR 往返 8/8
 ## 0.30.0 — 2026-12-06
 
 **可空声明默认 null + 模块同名类真隔离**

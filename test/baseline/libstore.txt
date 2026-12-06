@@ -1,0 +1,11 @@
+empty: 0 []
+get: esc dflt
+incr: 5 2
+tags: [a, b]
+has: 1 0
+file: {"name":"esc","n":5,"fresh":2,"tags":["a","b"]}
+tmp left: false
+reload: [a, b] 5
+merge: 1 9
+after remove: 4
+after drop exists: false

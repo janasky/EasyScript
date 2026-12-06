@@ -1,0 +1,106 @@
+# EasyScript 键值存储库：一个 JSON 文件当小型数据库
+# import "../lib/store.esc" as store
+# import "store.esc" as store
+#
+#   dict db = store.open("data/app.json")     # 没有就新建，有就 load
+#   store.set(db, "visits", store.get(db, "visits", 0) + 1)
+#   store.save(db)                            # 写回文件（先写 .tmp 再改名）
+#
+# 整个库就是「一个 dict + 一个文件」，没有索引、没有并发锁 —— 单人脚本 / 小工具够用。
+
+import "../lib/json.esc" as json
+
+func open(str path) -> dict {
+    dict data = {}
+    int ok = 0
+    str raw = ""
+    try { raw = readText(path)   ok = 1 } catch (e) { ok = 0 }
+    if ok == 1 && raw.len() > 0 {
+        try { data = json.decode(raw) } catch (e) { data = {} }
+    }
+    return { "path": path, "data": data }
+}
+
+func pathOf(dict st) -> str { return st["path"] }
+
+func get(dict st, str k, def) {
+    dict d = st["data"]
+    if d.has(k) { return d[k] }
+    return def
+}
+
+func has(dict st, str k) -> int {
+    return st["data"].has(k)
+}
+
+# 写入 / 删除 / 追加都不返回值：顶层语句写 store.set(...) 不会被打印
+func set(dict st, str k, v) -> void {
+    st["data"][k] = v
+}
+
+func remove(dict st, str k) -> void {
+    st["data"].remove(k)
+}
+
+func keys(dict st) -> array {
+    return st["data"].keys()
+}
+
+func count(dict st) -> int {
+    return st["data"].len()
+}
+
+# 自增，键不存在按 0 起算；返回新值
+func incr(dict st, str k, int by) -> int {
+    int cur = get(st, k, 0)
+    int nxt = cur + by
+    set(st, k, nxt)
+    return nxt
+}
+
+# 往列表键里追加；键不存在就开一个空数组
+func pushItem(dict st, str k, v) -> void {
+    array a = get(st, k, {})
+    a.push(v)
+    set(st, k, a)
+}
+
+# 写回：先写 <path>.tmp 再改名，中途崩了原文件还在
+func save(dict st) -> void {
+    str path = st["path"]
+    str txt = json.encode(st["data"])
+    str tmp = path + ".tmp"
+    writeFile(tmp, txt)
+    int ok = 0
+    try { ok = renameFile(tmp, path) } catch (e) { ok = 0 }
+    if ok == 0 {
+        # Windows 上目标已存在时改名可能失败：退一步先删再改名
+        try { removeFile(path) } catch (e) { }
+        try { ok = renameFile(tmp, path) } catch (e) { ok = 0 }
+    }
+    if ok == 0 {
+        writeFile(path, txt)
+        try { removeFile(tmp) } catch (e) { }
+    }
+}
+
+func saveAs(dict st, str path) -> void {
+    st["path"] = path
+    save(st)
+}
+
+# 删掉底层文件（内存里那份还在）
+func drop(dict st) -> void {
+    try { removeFile(st["path"]) } catch (e) { }
+}
+
+# 合并另一个 dict 进来，返回合并的键数
+func merge(dict st, dict other) -> int {
+    array ks = other.keys()
+    int i = 0
+    while i < ks.len() {
+        st["data"][ks[i]] = other[ks[i]]
+        i++
+    }
+    return ks.len()
+}

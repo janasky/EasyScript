@@ -1,0 +1,22 @@
+# lib/date.esc：日期解析、加减、相差天数、星期、月末（输出与时区无关）
+import "../lib/date.esc" as date
+
+int t = date.parseDate("2026-12-06")
+print("roundtrip:", date.strOf(t), date.strOf(date.parseDate("1970-01-01")))
+print("y/m/d:", date.yearOf(t), date.monthOf(t), date.dayOf(t))
+print("dow:", date.dayOfWeek(t), date.strOf(date.startOfWeek(t)))
+print("doy:", date.dayOfYear(t))
+print("diffDays:", date.diffDays(date.parseDate("2026-01-01"), t))
+print("diffDays back:", date.diffDays(t, date.parseDate("2026-01-01")))
+print("daysInMonth:", date.daysInMonth(2024, 2), date.daysInMonth(2026, 2), date.daysInMonth(2026, 12))
+print("leap:", date.isLeap(2000), date.isLeap(1900), date.isLeap(2024))
+print("addDays:", date.strOf(date.addDays(t, 10)), date.strOf(date.addDays(t, -1)))
+print("addMonths:", date.strOf(date.addMonths(date.parseDate("2026-01-31"), 1)))
+print("addMonths back:", date.strOf(date.addMonths(date.parseDate("2026-03-31"), -1)))
+print("month:", date.strOf(date.startOfMonth(t)), date.strOf(date.endOfMonth(date.parseDate("2026-02-10"))))
+print("stamp:", date.stampOf(t), date.strOf(date.startOfDay(t)) == date.strOf(t))
+dict df = date.diffParts(date.parseDate("2026-12-01"), t)
+print("diffParts:", df["days"], df["hours"], df["totalSeconds"])
+print("bad returns 0:", date.parseDate("bad"), date.parseDate("2026-13-01"))
+print("ago:", date.ago(date.nowTs() - 3600), date.ago(date.nowTs() + 7200))
+print("today:", date.strOf(date.todayTs()) == date.strOf(date.nowTs()))

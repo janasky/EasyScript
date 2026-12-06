@@ -1,0 +1,24 @@
+shape: 4 [name, age, city]
+col: [31, 25, 41, 25]
+colIndex: 2 -1
+cell: bob
+sum/avg: 122 30.5
+max/min: 41 amy
+where hz: 2 [amy, cid]
+asc: [bob, dan, amy, cid]
+desc: [cid, amy, bob, dan]
+stable: [25, 25, 31, 41]
+group city: {hz: 2, sh: 1, bj: 1}
+group age: {31: 1, 25: 2, 41: 1}
+filter: 2
+addColumn: [3, 3, 3, 3]
+origin untouched: [name, age, city]
+csv:
+name,age,city
+amy,31,hz
+bob,25,sh
+cid,41,hz
+dan,25,bj
+roundtrip: 4 [hz, sh, hz, bj]
+dicts: {name: amy, age: 31, city: hz}
+fromDicts: 4 [name, age, city]

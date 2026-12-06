@@ -1,0 +1,15 @@
+# lib/uuid.esc：v4 格式与校验、短 ID、时间有序 ID
+import "../lib/uuid.esc" as uuid
+
+str a = uuid.v4()
+print("len:", a.len(), "isV4:", uuid.isV4(a))
+print("bad:", uuid.isV4("xxxx"), uuid.isV4(a[0:35] + "z"))
+print("dashes:", a[8:9], a[13:14], a[18:19], a[23:24], "ver:", a[14:15])
+print("short:", uuid.short(10).len(), uuid.short(24).len())
+
+str o1 = uuid.ordered()
+str o2 = uuid.ordered()
+print("ordered:", o1.len(), "mono:", o1 < o2)
+print("time ok:", uuid.timeOf(o1) > 1700000000000)
+print("distinct:", a != uuid.v4())
+print("base36:", uuid.base36(1000000, 9), uuid.base36(35, 2))

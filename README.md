@@ -1,7 +1,7 @@
 # EasyScript
 
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
-括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
+括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 34 个纯 `.esc` 标准库模块。
 
 当前版本 `0.30.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
@@ -109,7 +109,7 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 ```
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
-├─ lib/            29 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
+├─ lib/            34 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
 ├─ test/           166 个用例（123 正常 + 43 个 _error 负例）；baseline/ 是期望输出（121 个）；_mods/ 是 import 用的辅助模块
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
@@ -2222,8 +2222,8 @@ writeFile(f, "玩家名字：happ")
 
 ## 标准库
 
-`lib/` 下 29 个模块：math、array、str、io、fmt、rand、num、algo、set、dict、path、json、csv、mat、
-time、sys、text、stats、data、stack、queue、deque、heap、bitset、list、codec、log、test、regex。
+`lib/` 下 34 个模块：math、array、str、io、fmt、rand、num、algo、set、dict、path、json、csv、mat、
+time、sys、text、stats、data、stack、queue、deque、heap、bitset、list、codec、log、test、regex、hash、uuid、store、table、date。
 清单和每个模块的函数表见 `lib/README.md`。
 
 ```esc
@@ -2280,6 +2280,45 @@ print(h.peek(), h.pop())                # 1 1
 空容器上 `pop()/peek()/front()/back()` 返回 `null` 不报错；越界的
 `get/set/insertAt/removeAt` 静默忽略或返回 `null`。
 
+### 校验、ID、键值、表格、日期
+
+后加的五个库干的是日常活：
+
+| 模块 | 干什么 | 主要函数 |
+|---|---|---|
+| `hash.esc` | 校验和 / 内容指纹 | `crc32` `crc32Hex` `adler32` `adler32Hex` `fnv1a32` `fnv1a32Hex` `fnv1a64` `fnv1a64Hex` `md5` `toHex` `rol32` |
+| `uuid.esc` | 唯一 ID | `v4()` `isV4(s)` `short(n)` `ordered()` `timeOf(id)` `base36(v,w)` |
+| `store.esc` | 一个 JSON 文件当键值库 | `open(path)` `get(st,k,默认值)` `set` `has` `keys` `count` `incr(st,k,by)` `pushItem` `remove` `merge` `save` `saveAs` `drop` |
+| `table.esc` | 行列表当表格 | `fromRows` `fromDicts` `toDicts` `col` `cell` `where` `filter` `sortBy` `sumOf` `avgOf` `maxOf` `minOf` `groupCount` `addColumn` `toCsv` `fromCsv` |
+| `date.esc` | 日期运算（不依赖 time 库） | `parseDate` `strOf` `stampOf` `dayOfWeek` `startOfWeek` `addDays` `addMonths` `diffDays` `diffParts` `ago` `daysInMonth` |
+
+```esc
+import "hash.esc" as hash
+import "store.esc" as store
+import "table.esc" as tbl
+import "date.esc" as date
+
+print(hash.md5("abc"))                        # 900150983cd24fb0d6963f7d28e17f72
+
+dict db = store.open("app.json")
+store.set(db, "n", 1)
+store.incr(db, "n", 4)
+store.save(db)                                # 文件里就是 {"n":5}
+
+dict t = tbl.fromRows({{"name","age"},{"amy",31},{"bob",25}})
+print(tbl.col(tbl.sortBy(t, "age", 0), "name"))   # [bob, amy]
+print(tbl.avgOf(t, "age"))                    # 28
+
+print(date.strOf(date.addDays(date.parseDate("2026-12-06"), 10)))   # 2026-12-16
+print(date.dayOfWeek(date.parseDate("2026-12-06")))                 # 7（周日）
+```
+
+几个约定：
+
+- `store` 的写操作函数都标 `-> void`，否则顶层语句里调用会把返回值打印出来；`save` 先写 `<path>.tmp` 再改名，避免写一半留下坏文件。
+- `table` 排序时数字按数值比、其它按字符串比，`sortBy` 是稳定排序；`copyOf` 会把表头和数据各复制一份，改新表不影响原表。
+- `date` 自己用儒略日（JDN）算日期，不碰 `timeParts`（它对 1970 年以前的时间戳返回空数组）；时区偏移取 `timeParts(0)[3]`，跟 `lib/time.esc` 一致。
+- `hash` 的 32 位算法靠 `& 4294967295` 模拟无符号截断，`fnv1a64` 用 `& 18446744073709551615`；没有 `auto` 关键字。
 ## 格式化与检查
 
 ```bat

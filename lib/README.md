@@ -38,6 +38,11 @@ import "xxx.esc" as 别名            # 只给文件名：会自动搜 脚本目
 | log.esc | 日志 | setLevel/setTag/debug/info/warn/error/infoKV/count/lines/clearLog |
 | test.esc | 单元测试 | eq/ne/ok/notOK/near/contains/throws/total/failed/summary/reset |
 | regex.esc | 正则 | test/fullMatch/find/findAll/replace/replaceFirst/split/groups/describe，常量 EMAIL/URL/IPV4/PHONE/DATE（底层是内置 reXxx，按字符匹配，中文算一个字符） |
+| hash.esc | 校验和 / 摘要 | crc32/crc32Hex/adler32/adler32Hex/fnv1a32/fnv1a32Hex/fnv1a64/fnv1a64Hex/md5/toHex/rol32 |
+| uuid.esc | 唯一 ID | v4()/isV4/short(n)/ordered()/timeOf(id)/base36(v,w)/hexOf（v4 版本位与变体位合规，ordered 同毫秒内单调） |
+| store.esc | 一个 JSON 文件当键值库 | open(path) → pathOf/get(st,k,默认值)/set/has/keys/count/incr/pushItem/remove/merge/save/saveAs/drop（save 先写 .tmp 再改名） |
+| table.esc | 表格（行列表） | fromRows/fromDicts/toDicts/headers/rows/count/colIndex/col/cell/copyOf/where/filter/sortBy(稳定，数字按数值比)/sumOf/avgOf/maxOf/minOf/groupCount/addColumn/toCsv/fromCsv |
+| date.esc | 日期运算（儒略日实现，不依赖 time.esc） | isLeap/daysInMonth/jdnOf/fromJdn/partsOf/nowTs/todayTs/parseDate/strOf/stampOf/yearOf/monthOf/dayOf/hourOf/dayOfWeek(1=周一)/startOfDay/startOfMonth/endOfMonth/startOfWeek/addDays/addMonths(压月末)/dayOfYear/diffDays/diffParts/ago |
 
 ## 用法示例
 

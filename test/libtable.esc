@@ -1,0 +1,37 @@
+# lib/table.esc：行列表的列取 / 过滤 / 排序 / 聚合 / 分组 / CSV 往返
+import "../lib/table.esc" as tbl
+
+dict t = tbl.fromRows({
+    { "name", "age", "city" },
+    { "amy", 31, "hz" },
+    { "bob", 25, "sh" },
+    { "cid", 41, "hz" },
+    { "dan", 25, "bj" }
+})
+print("shape:", tbl.count(t), tbl.headers(t))
+print("col:", tbl.col(t, "age"))
+print("colIndex:", tbl.colIndex(t, "city"), tbl.colIndex(t, "nope"))
+print("cell:", tbl.cell(t, 1, "name"))
+print("sum/avg:", tbl.sumOf(t, "age"), tbl.avgOf(t, "age"))
+print("max/min:", tbl.maxOf(t, "age"), tbl.minOf(t, "name"))
+
+dict hz = tbl.where(t, "city", "hz")
+print("where hz:", tbl.count(hz), tbl.col(hz, "name"))
+
+print("asc:", tbl.col(tbl.sortBy(t, "age", 0), "name"))
+print("desc:", tbl.col(tbl.sortBy(t, "age", 1), "name"))
+print("stable:", tbl.col(tbl.sortBy(t, "age", 0), "age"))
+
+print("group city:", tbl.groupCount(t, "city"))
+print("group age:", tbl.groupCount(t, "age"))
+print("filter:", tbl.filter(t, r => r["age"] > 30)["rows"].len())
+print("addColumn:", tbl.col(tbl.addColumn(t, "nlen", r => r["name"].len()), "nlen"))
+print("origin untouched:", t["header"])
+
+print("csv:")
+print(tbl.toCsv(t))
+dict back = tbl.fromCsv(tbl.toCsv(t))
+print("roundtrip:", tbl.count(back), tbl.col(back, "city"))
+print("dicts:", tbl.toDicts(t)[0])
+dict fromD = tbl.fromDicts(tbl.toDicts(t))
+print("fromDicts:", tbl.count(fromD), tbl.headers(fromD))

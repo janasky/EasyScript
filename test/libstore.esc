@@ -1,0 +1,27 @@
+# lib/store.esc：一个 JSON 文件当键值库，写入 / 重开 / 合并 / 删除
+import "../lib/store.esc" as store
+
+str p = "_storetest.json"
+if exists(p) { removeFile(p) }
+
+dict db = store.open(p)
+print("empty:", store.count(db), store.keys(db))
+store.set(db, "name", "esc")
+store.set(db, "n", 1)
+print("get:", store.get(db, "name", "?"), store.get(db, "none", "dflt"))
+print("incr:", store.incr(db, "n", 4), store.incr(db, "fresh", 2))
+store.pushItem(db, "tags", "a")
+store.pushItem(db, "tags", "b")
+print("tags:", store.get(db, "tags", {}))
+print("has:", store.has(db, "name"), store.has(db, "zzz"))
+store.save(db)
+print("file:", readText(p))
+print("tmp left:", exists(p + ".tmp"))
+
+dict db2 = store.open(p)
+print("reload:", store.get(db2, "tags", {}), store.get(db2, "n", 0))
+print("merge:", store.merge(db2, { "x": 9 }), store.get(db2, "x", 0))
+store.remove(db2, "x")
+print("after remove:", store.count(db2))
+store.drop(db2)
+print("after drop exists:", exists(p))

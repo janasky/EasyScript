@@ -1,0 +1,8 @@
+len: 36 isV4: 1
+bad: 0 0
+dashes: - - - - ver: 4
+short: 10 24
+ordered: 26 mono: true
+time ok: true
+distinct: true
+base36: 00000lfls 0z

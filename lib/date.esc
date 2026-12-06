@@ -1,0 +1,202 @@
+# EasyScript 日期运算库（本地时区，时间戳单位跟语言内置一致：秒）
+# import "../lib/date.esc" as date
+# import "date.esc" as date
+#
+#   int t = date.parseDate("2026-12-06")     # "YYYY-MM-DD" -> 当天 00:00 的时间戳
+#   print(date.strOf(t))                     # 2026-12-06
+#   print(date.addDays(t, 10))               # 加 10 天
+#   print(date.diffDays(t, date.nowTs()))    # 相差几天（正数 = 后面那个更晚）
+#   print(date.daysInMonth(2024, 2))         # 29
+#   print(date.strOf(date.startOfWeek(t)))   # 本周一
+#   print(date.ago(t))                       # "3 天前" / "2 小时后"
+#
+# 日期全部用儒略日序号算（JDN），不用内置 timeParts —— 它对 1970 年之前的时间戳返回空数组。
+
+import "../lib/str.esc" as str
+
+func isLeap(int y) -> int {
+    if y % 4 != 0 { return 0 }
+    if y % 100 != 0 { return 1 }
+    if y % 400 == 0 { return 1 }
+    return 0
+}
+
+func daysInMonth(int y, int m) -> int {
+    if m == 2 {
+        if isLeap(y) == 1 { return 29 }
+        return 28
+    }
+    if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+    return 31
+}
+
+# 儒略日序号：两个日期相减就是天数，不用管时区和闰年
+func jdnOf(int y, int m, int d) -> int {
+    int a = (14 - m) / 12
+    int yy = y + 4800 - a
+    int mm = m + 12 * a - 3
+    return d + (153 * mm + 2) / 5 + 365 * yy + yy / 4 - yy / 100 + yy / 400 - 32045
+}
+
+# 反过来：JDN -> [年, 月, 日]
+func fromJdn(int jdn) -> array {
+    int a = jdn + 32044
+    int b = (4 * a + 3) / 146097
+    int c = a - (146097 * b) / 4
+    int d = (4 * c + 3) / 1461
+    int e = c - (1461 * d) / 4
+    int m = (5 * e + 2) / 153
+    int day = e - (153 * m + 2) / 5 + 1
+    int month = m + 3 - 12 * (m / 10)
+    int year = 100 * b + d - 4800 + m / 10
+    return { year, month, day }
+}
+
+# 本地时区偏移（小时）。中国没有夏令时，取一个固定值就够
+func tzHours() -> int {
+    return timeParts(0)[3]
+}
+
+# 时间戳 -> [年, 月, 日, 时, 分, 秒]（本地时间，1970 年以前也对）
+func partsOf(int ts) -> array {
+    int local = tzHours()
+    int s = ts + local * 3600
+    int days = s / 86400
+    int rem = s % 86400
+    if rem < 0 {
+        rem = rem + 86400
+        days = days - 1
+    }
+    array dmy = fromJdn(2440588 + days)
+    return { dmy[0], dmy[1], dmy[2], rem / 3600, (rem % 3600) / 60, rem % 60 }
+}
+
+func nowTs() -> int {
+    return nowMs() / 1000
+}
+
+func todayTs() -> int {
+    return startOfDay(nowTs())
+}
+
+# "YYYY-MM-DD" -> 当天 00:00 的时间戳；格式不对返回 0
+func parseDate(str s) -> int {
+    if s.len() < 10 { return 0 }
+    int y = 0
+    int m = 0
+    int d = 0
+    try { y = str.toInt(s[0:4])   m = str.toInt(s[5:7])   d = str.toInt(s[8:10]) }
+    catch (e) { return 0 }
+    if m < 1 || m > 12 || d < 1 || d > 31 { return 0 }
+    return (jdnOf(y, m, d) - 2440588) * 86400 - tzHours() * 3600
+}
+
+func pad2(int n) -> str {
+    if n < 10 { return "0" + format("%d", n) }
+    return format("%d", n)
+}
+
+# "YYYY-MM-DD"
+func strOf(int ts) -> str {
+    array p = partsOf(ts)
+    return format("%d-%s-%s", p[0], pad2(p[1]), pad2(p[2]))
+}
+
+# "YYYY-MM-DD HH:MM:SS"
+func stampOf(int ts) -> str {
+    array p = partsOf(ts)
+    return format("%d-%s-%s %s:%s:%s", p[0], pad2(p[1]), pad2(p[2]), pad2(p[3]), pad2(p[4]), pad2(p[5]))
+}
+
+func yearOf(int ts) -> int { return partsOf(ts)[0] }
+func monthOf(int ts) -> int { return partsOf(ts)[1] }
+func dayOf(int ts) -> int { return partsOf(ts)[2] }
+func hourOf(int ts) -> int { return partsOf(ts)[3] }
+
+# 1 = 周一 ... 7 = 周日（JDN 2440588 = 1970-01-01 = 周四，据此校准）
+func dayOfWeek(int ts) -> int {
+    array p = partsOf(ts)
+    int w = (jdnOf(p[0], p[1], p[2]) + 1) % 7
+    if w == 0 { return 7 }
+    return w
+}
+
+func startOfDay(int ts) -> int {
+    array p = partsOf(ts)
+    return ts - p[3] * 3600 - p[4] * 60 - p[5]
+}
+
+func startOfMonth(int ts) -> int {
+    array p = partsOf(ts)
+    return (jdnOf(p[0], p[1], 1) - 2440588) * 86400 - tzHours() * 3600
+}
+
+func endOfMonth(int ts) -> int {
+    array p = partsOf(ts)
+    int nextM = p[1] + 1
+    int nextY = p[0]
+    if nextM > 12 { nextM = 1   nextY = nextY + 1 }
+    return (jdnOf(nextY, nextM, 1) - 2440588) * 86400 - tzHours() * 3600 - 86400
+}
+
+func startOfWeek(int ts) -> int {
+    return startOfDay(ts) - (dayOfWeek(ts) - 1) * 86400
+}
+
+func addDays(int ts, int n) -> int {
+    return ts + n * 86400
+}
+
+# 加月份，日超出目标月天数就压到月末（1-31 加一个月 -> 2-28/29）
+func addMonths(int ts, int n) -> int {
+    array p = partsOf(ts)
+    int total = p[0] * 12 + (p[1] - 1) + n
+    int y = total / 12
+    int m = total % 12 + 1
+    if m < 1 { m = m + 12   y = y - 1 }
+    int d = p[2]
+    int lim = daysInMonth(y, m)
+    if d > lim { d = lim }
+    return (jdnOf(y, m, d) - 2440588) * 86400 - tzHours() * 3600 + p[3] * 3600 + p[4] * 60 + p[5]
+}
+
+func dayOfYear(int ts) -> int {
+    array p = partsOf(ts)
+    return jdnOf(p[0], p[1], p[2]) - jdnOf(p[0], 1, 1) + 1
+}
+
+# 两个时间戳相差的天数（按日期算，不看具体时刻）
+func diffDays(int a, int b) -> int {
+    array pa = partsOf(a)
+    array pb = partsOf(b)
+    return jdnOf(pb[0], pb[1], pb[2]) - jdnOf(pa[0], pa[1], pa[2])
+}
+
+# 相差多少：{days, hours, minutes, seconds, totalSeconds}
+func diffParts(int a, int b) -> dict {
+    int s = b - a
+    int sign = 1
+    if s < 0 { sign = 0 - 1   s = 0 - s }
+    int days = s / 86400
+    s = s % 86400
+    int hours = s / 3600
+    s = s % 3600
+    int mins = s / 60
+    s = s % 60
+    return { "days": days * sign, "hours": hours, "minutes": mins, "seconds": s, "totalSeconds": b - a }
+}
+
+# 相对说法："3 天前" / "2 小时后" / "刚刚"
+func ago(int ts) -> str {
+    int d = nowTs() - ts
+    int abs = d
+    if abs < 0 { abs = 0 - abs }
+    str tail = "前"
+    if d < 0 { tail = "后" }
+    if abs < 60 { return "刚刚" }
+    if abs < 3600 { return format("%d 分钟%s", abs / 60, tail) }
+    if abs < 86400 { return format("%d 小时%s", abs / 3600, tail) }
+    if abs < 86400 * 30 { return format("%d 天%s", abs / 86400, tail) }
+    if abs < 86400 * 365 { return format("%d 个月%s", abs / (86400 * 30), tail) }
+    return format("%d 年%s", abs / (86400 * 365), tail)
+}

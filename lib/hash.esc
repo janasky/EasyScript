@@ -1,0 +1,191 @@
+# EasyScript 校验和 / 摘要库
+# import "../lib/hash.esc" as hash
+# import "hash.esc" as hash
+#
+#   hash.crc32("123456789")   -> 3421780262   (0xCBF43926)
+#   hash.crc32Hex(...)        -> "cbf43926"
+#   hash.adler32("Wikipedia") -> 300286872
+#   hash.fnv1a32("hello")     -> 1335831723
+#   hash.fnv1a64("hello")     -> 11831194018420276491
+#   hash.md5("abc")           -> "900150983cd24fb0d6963f7d28e17f72"
+
+import "../lib/codec.esc" as codec
+
+# 把整数按固定宽度打成小写十六进制（位数不够前面补 0）
+func toHex(int v, int width) -> str {
+    str digits = "0123456789abcdef"
+    str out = ""
+    int n = width
+    while n > 0 {
+        int sh = (n - 1) * 4
+        int d = (v >> sh) & 15
+        out = out + digits[d:d + 1]
+        n--
+    }
+    return out
+}
+
+# CRC-32（IEEE 802.3，就是 zip / png 用的那个），逐位算，不用查表
+func crc32(str s) -> int {
+    array b = codec.toBytes(s)
+    int crc = 4294967295
+    int i = 0
+    while i < b.len() {
+        crc = (crc ^ b[i]) & 4294967295
+        int k = 0
+        while k < 8 {
+            if crc & 1 == 1 { crc = ((crc >> 1) ^ 3988292384) & 4294967295 }
+            else { crc = (crc >> 1) & 4294967295 }
+            k++
+        }
+        i++
+    }
+    return (crc ^ 4294967295) & 4294967295
+}
+
+func crc32Hex(str s) -> str { return toHex(crc32(s), 8) }
+
+# Adler-32（zlib 用的那个），实现简单、比 CRC 快
+func adler32(str s) -> int {
+    array b = codec.toBytes(s)
+    int a = 1
+    int bb = 0
+    int i = 0
+    while i < b.len() {
+        a = (a + b[i]) % 65521
+        bb = (bb + a) % 65521
+        i++
+    }
+    return (bb << 16) | a
+}
+
+func adler32Hex(str s) -> str { return toHex(adler32(s), 8) }
+
+# FNV-1a 32 位：做哈希表 / 分桶够用，比 MD5 快得多
+func fnv1a32(str s) -> int {
+    array b = codec.toBytes(s)
+    int h = 2166136261
+    int i = 0
+    while i < b.len() {
+        h = (h ^ b[i]) & 4294967295
+        h = (h * 16777619) & 4294967295
+        i++
+    }
+    return h
+}
+
+func fnv1a32Hex(str s) -> str { return toHex(fnv1a32(s), 8) }
+
+# FNV-1a 64 位：碰撞比 32 位少得多，适合给内容做指纹
+func fnv1a64(str s) -> int {
+    array b = codec.toBytes(s)
+    int h = 14695981039346656037
+    int i = 0
+    while i < b.len() {
+        h = (h ^ b[i]) & 18446744073709551615
+        h = (h * 1099511628211) & 18446744073709551615
+        i++
+    }
+    return h
+}
+
+func fnv1a64Hex(str s) -> str { return toHex(fnv1a64(s), 16) }
+
+# 32 位循环左移
+func rol32(int x, int n) -> int {
+    int m = x & 4294967295
+    return ((m << n) | (m >> (32 - n))) & 4294967295
+}
+
+# MD5（RFC 1321）。工程上别再用它做签名，但校验下载、对文件指纹仍然到处都是
+func md5(str s) -> str {
+    array b = codec.toBytes(s)
+    int lenBytes = b.len()
+    # 填充：0x80，补 0 到 56 mod 64，末尾 8 字节小端放位长
+    b.push(128)
+    int guard = 0
+    while b.len() % 64 != 56 {
+        b.push(0)
+        guard++
+        if guard > 128 { return "" }
+    }
+    int bits = lenBytes * 8
+    int w8 = 0
+    while w8 < 8 {
+        b.push((bits >> (w8 * 8)) & 255)
+        w8++
+    }
+
+    int a0 = 1732584193
+    int b0 = 4023233417
+    int c0 = 2562383102
+    int d0 = 271733878
+
+    array K = {
+        3614090360, 3905402710, 606105819, 3250441966, 4118548399, 1200080426, 2821735955, 4249261313,
+        1770035416, 2336552879, 4294925233, 2304563134, 1804603682, 4254626195, 2792965006, 1236535329,
+        4129170786, 3225465664, 643717713, 3921069994, 3593408605, 38016083, 3634488961, 3889429448,
+        568446438, 3275163606, 4107603335, 1163531501, 2850285829, 4243563512, 1735328473, 2368359562,
+        4294588738, 2272392833, 1839030562, 4259657740, 2763975236, 1272893353, 4139469664, 3200236656,
+        681279174, 3936430074, 3572445317, 76029189, 3654602809, 3873151461, 530742520, 3299628645,
+        4096336452, 1126891415, 2878612391, 4237533241, 1700485571, 2399980690, 4293915773, 2240044497,
+        1873313359, 4264355552, 2734768916, 1309151649, 4149444226, 3174756917, 718787259, 3951481745
+    }
+    array S = {
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+    }
+
+    int off = 0
+    while off < b.len() {
+        array M = {}
+        int j = 0
+        while j < 16 {
+            int p = off + j * 4
+            int w = b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)
+            M.push(w & 4294967295)
+            j++
+        }
+        int A = a0
+        int B = b0
+        int C = c0
+        int D = d0
+        int i = 0
+        while i < 64 {
+            int F = 0
+            int g = 0
+            if i < 16 { F = (B & C) | ((B ^ 4294967295) & D)   g = i }
+            else if i < 32 { F = (D & B) | ((D ^ 4294967295) & C)   g = (5 * i + 1) % 16 }
+            else if i < 48 { F = B ^ C ^ D   g = (3 * i + 5) % 16 }
+            else { F = C ^ (B | (D ^ 4294967295))   g = (7 * i) % 16 }
+            int tmp = D
+            D = C
+            C = B
+            int sum = (A + (F & 4294967295) + K[i] + M[g]) & 4294967295
+            B = (B + rol32(sum, S[i])) & 4294967295
+            A = tmp
+            i++
+        }
+        a0 = (a0 + A) & 4294967295
+        b0 = (b0 + B) & 4294967295
+        c0 = (c0 + C) & 4294967295
+        d0 = (d0 + D) & 4294967295
+        off = off + 64
+    }
+    # 输出是小端：每个 word 的字节反着写
+    str out = ""
+    array ws = { a0, b0, c0, d0 }
+    int k2 = 0
+    while k2 < 4 {
+        int w = ws[k2]
+        int q = 0
+        while q < 4 {
+            out = out + toHex((w >> (q * 8)) & 255, 2)
+            q++
+        }
+        k2++
+    }
+    return out
+}

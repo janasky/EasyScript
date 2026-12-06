@@ -1,0 +1,139 @@
+# EasyScript 唯一 ID 库
+# import "../lib/uuid.esc" as uuid
+# import "uuid.esc" as uuid
+#
+#   uuid.v4()        -> "3f1c9a2e-7b4d-4c8a-9f10-2d5b6e7a8c91"（标准 UUID v4）
+#   uuid.short(10)   -> "K7dQ2mZx9P"（10 位 base62，够短）
+#   uuid.ordered()   -> "m3k9x1s2-1a2b3c4d5e6f7a8b"（时间前缀，字典序≈生成序，适合当排序键）
+#   uuid.isV4(s)     -> 1 / 0
+#
+# 随机源是 lib/rand.esc 的 xorshift32，各取 4 段拼出来；不是密码学安全的随机数，
+# 但做订单号、会话 ID、临时文件名完全够。
+
+import "../lib/rand.esc" as rnd
+
+# 第一次用到时按时间播一次种；之后沿用同一串随机序列，快很多
+func ensureSeed() -> void {
+    static int done = 0
+    if done == 0 {
+        rnd.autoSeed()
+        done = 1
+    }
+}
+
+func hexVal(str c) -> int {
+    str digits = "0123456789abcdef"
+    int i = 0
+    while i < 16 {
+        if digits[i:i + 1] == c { return i }
+        i++
+    }
+    return 0
+}
+
+# 整数按固定宽度打小写十六进制
+func hexOf(int v, int width) -> str {
+    str digits = "0123456789abcdef"
+    str out = ""
+    int n = width
+    while n > 0 {
+        int sh = (n - 1) * 4
+        int d = (v >> sh) & 15
+        out = out + digits[d:d + 1]
+        n--
+    }
+    return out
+}
+
+# 整数按固定宽度打 base36（0-9a-z），比 hex 短
+func base36(int v, int width) -> str {
+    str digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    str out = ""
+    int x = v
+    int n = width
+    while n > 0 {
+        int d = x % 36
+        out = digits[d:d + 1] + out
+        x = x / 36
+        n--
+    }
+    return out
+}
+
+# 标准 UUID v4：8-4-4-4-12，第 13 位固定 4，第 17 位取 8/9/a/b
+func v4() -> str {
+    ensureSeed()
+    str h = hexOf(rnd.randRaw(), 8) + hexOf(rnd.randRaw(), 8) + hexOf(rnd.randRaw(), 8) + hexOf(rnd.randRaw(), 8)
+    str digits = "0123456789abcdef"
+    int varBit = 8 + (hexVal(h[16:17]) % 4)
+    return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-" + digits[varBit:varBit + 1] + h[17:20] + "-" + h[20:32]
+}
+
+func isV4(str s) -> int {
+    if s.len() != 36 { return 0 }
+    if s[8:9] != "-" || s[13:14] != "-" || s[18:19] != "-" || s[23:24] != "-" { return 0 }
+    if s[14:15] != "4" { return 0 }
+    str v = s[19:20]
+    if v != "8" && v != "9" && v != "a" && v != "b" { return 0 }
+    str hexDigits = "0123456789abcdef"
+    int i = 0
+    while i < 36 {
+        str c = s[i:i + 1]
+        if c != "-" {
+            int found = 0
+            int k = 0
+            while k < 16 {
+                if hexDigits[k:k + 1] == c { found = 1   break }
+                k++
+            }
+            if found == 0 { return 0 }
+        }
+        i++
+    }
+    return 1
+}
+
+# 短 ID：base62 随机 n 位
+func short(int n) -> str {
+    ensureSeed()
+    str digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    str out = ""
+    int i = 0
+    while i < n {
+        int d = rnd.randRaw() % 62
+        out = out + digits[d:d + 1]
+        i++
+    }
+    return out
+}
+
+# 按时间有序的 ID：9 位 base36 毫秒时间戳 + 16 位 hex 随机。
+# 同一毫秒里连续生成时时间戳自增（不是重复），所以字典序严格等于生成序，直接当排序键用。
+func ordered() -> str {
+    ensureSeed()
+    static int last = 0
+    int t = nowMs()
+    if t <= last { t = last + 1 }
+    last = t
+    return base36(t, 9) + "-" + hexOf(rnd.randRaw(), 8) + hexOf(rnd.randRaw(), 8)
+}
+
+# 时间戳可以从 ordered() 里取回来（毫秒）
+func timeOf(str id) -> int {
+    if id.len() < 9 { return 0 }
+    str digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    int v = 0
+    int i = 0
+    while i < 9 {
+        str c = id[i:i + 1]
+        int d = 0
+        int k = 0
+        while k < 36 {
+            if digits[k:k + 1] == c { d = k   break }
+            k++
+        }
+        v = v * 36 + d
+        i++
+    }
+    return v
+}
