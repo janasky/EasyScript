@@ -1,3 +1,8 @@
+#if defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+// macOS 把 ucontext 标成 deprecated，不声明 XOPEN 就直接 #error
+#define _XOPEN_SOURCE 700
+#endif
+
 #include <iostream>
 #include <string>
 #include <vector>

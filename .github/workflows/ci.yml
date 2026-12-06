@@ -64,7 +64,7 @@ jobs:
           ./esc/esc -v
 
       - name: 全量用例
-        run: ./run_all.sh
+        run: bash run_all.sh
 
       - name: 跑一个示例脚本（冒烟）
         run: ./esc/esc code/sort.esc
@@ -81,4 +81,4 @@ jobs:
           ./esc/esc -v
 
       - name: 全量用例
-        run: ./run_all.sh
+        run: bash run_all.sh
