@@ -47,6 +47,7 @@ esc\esc.exe                          :: 不带参数 → 交互模式，一行�
 | `esc --stop-on-error <脚本>` | 第一条错误就停，立刻以 `2` 退出 |
 | `esc --trace <脚本.esc>` | 每条语句执行前打印它的 `行:列`，看执行路径用 |
 | `esc --time <脚本.esc>` | 跑完打印总耗时（`[time] 12.34 ms`） |
+| `esc --profile <脚本.esc>` | 跑完按函数打印耗时表（self / total / 占比，前 30 个） |
 | `esc --debug <脚本.esc>` | 进断点调试：语句级单步、看变量、求值、临时断点 |
 | `esc --debug <脚本> --break 3,12` | 同上，并在第 3、12 行预设断点（逗号分隔） |
 | `esc --errorlang ZH-CN <脚本.esc>` | 错误消息用中文（默认 `EN-US`；也认 `--errorlang=zh-cn`、`zh`、`cn`） |

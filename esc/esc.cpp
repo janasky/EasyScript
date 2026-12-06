@@ -515,6 +515,73 @@ static bool lexErrOnce(const char *tag, int sid, int ln, int cl)
     return true;
 }
 
+// ---------- 按函数 profile（--profile） ----------
+// 统计具名函数 / 方法 / 静态方法 / 函数值调用；lambda 与生成器不单独列。
+// self = 本函数自己花的（已扣掉子调用），total = 含子调用，递归会在 total 里重复累加。
+struct ProfEntry { long long calls = 0; double ns = 0.0; double selfNs = 0.0; };
+static bool g_profMode = false;
+static std::map<std::string, ProfEntry> g_prof;
+
+struct ProfFrame { std::string key; long long t0; double childNs; };
+static std::vector<ProfFrame> g_profStack;
+
+static inline long long profNowNs()
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+struct ProfTimer
+{
+    bool on;
+    size_t idx;
+    explicit ProfTimer(const std::string &k) : on(g_profMode), idx(0)
+    {
+        if (!on) return;
+        ProfFrame f;
+        f.key = k;
+        f.t0 = profNowNs();
+        f.childNs = 0.0;
+        g_profStack.push_back(f);
+        idx = g_profStack.size() - 1;
+    }
+    ~ProfTimer()
+    {
+        if (!on) return;
+        double total = (double)(profNowNs() - g_profStack[idx].t0);
+        std::string k = g_profStack[idx].key;
+        double child = g_profStack[idx].childNs;
+        g_profStack.pop_back();
+        ProfEntry &e = g_prof[k];
+        e.calls++;
+        e.ns += total;
+        e.selfNs += (child < total) ? (total - child) : 0.0;
+        if (!g_profStack.empty()) g_profStack.back().childNs += total;
+    }
+};
+
+static void printProfile(double totalMs)
+{
+    if (!g_profMode || g_prof.empty()) return;
+    std::vector<std::pair<std::string, ProfEntry>> v(g_prof.begin(), g_prof.end());
+    std::sort(v.begin(), v.end(),
+              [](const std::pair<std::string, ProfEntry> &a, const std::pair<std::string, ProfEntry> &b) {
+                  return a.second.selfNs > b.second.selfNs;
+              });
+    size_t top = v.size() < 30 ? v.size() : 30;
+    if (g_errorLang == 1)
+        printf("[profile] 按自身耗时排序前 %d 个（程序总耗时 %.2f ms）\n", (int)top, totalMs);
+    else
+        printf("[profile] top %d by self time (total %.2f ms)\n", (int)top, totalMs);
+    printf("  %-30s %8s %11s %11s %7s\n", "func", "calls", "self ms", "total ms", "share");
+    for (size_t i = 0; i < top; i++)
+    {
+        double selfMs = v[i].second.selfNs / 1e6;
+        double totMs = v[i].second.ns / 1e6;
+        double share = totalMs > 0.0 ? selfMs / totalMs * 100.0 : 0.0;
+        printf("  %-30s %8lld %11.3f %11.3f %6.1f%%\n", v[i].first.c_str(), v[i].second.calls, selfMs, totMs, share);
+    }
+}
 // 报错统一入口：自动带上行号
 void perr(const char *fmt, ...)
 {
@@ -11851,6 +11918,7 @@ bool Parser::tryCallFunc(Variant &out)
     g_callStack.push_back({def.name, callLine});
     g_modScope.push_back(def.modScope);
     g_modCtx.push_back(def.modKey);
+    ProfTimer __pt(def.name);
     runWithDefers(*this, def.body, def.defers, def.statics);
     g_modCtx.pop_back();
     g_modScope.pop_back();
@@ -12047,6 +12115,7 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
     g_callStack.push_back({def.name, callLine});
     g_modScope.push_back(def.modScope);
     g_modCtx.push_back(def.modKey);
+    ProfTimer __pt(def.name);
     runWithDefers(*this, def.body, def.defers, def.statics);
     g_modCtx.pop_back();
     g_modScope.pop_back();
@@ -13845,6 +13914,7 @@ Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool 
     Parser runner(tmp);
     g_modScope.push_back(def.modScope);
     g_modCtx.push_back(def.modKey);
+    ProfTimer __pt(def.name);
     runWithDefers(runner, def.body, def.defers, def.statics);
     g_modCtx.pop_back();
     g_modScope.pop_back();
@@ -14000,6 +14070,7 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
     Parser runner(tmp);
     g_modScope.push_back(nullptr);
     g_modCtx.push_back(findStructRaw(owner) ? findStructRaw(owner)->modKey : "");
+    ProfTimer __pt(owner + "." + m);
     runWithDefers(runner, md.body, md.defers, md.statics);
     g_modCtx.pop_back();
     g_modScope.pop_back();
@@ -14191,6 +14262,7 @@ Variant callStaticMethod(const std::string &cls, const std::string &m,
     Parser runner(tmp);
     g_modScope.push_back(nullptr);
     g_modCtx.push_back(findStructRaw(owner) ? findStructRaw(owner)->modKey : "");
+    ProfTimer __pt(owner + "::" + m);
     runWithDefers(runner, md.body, md.defers, md.statics);
     g_modCtx.pop_back();
     g_modScope.pop_back();
@@ -16076,7 +16148,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.6";
+static const char *ESC_VERSION = "0.22.7";
 
 static void printUsage()
 {
@@ -16206,6 +16278,7 @@ static int escMain(int argc, char **argv)
     bool doLintMode = false;
     bool writeBack = false;
     bool doTime = false;
+    bool doProfile = false;
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -16254,6 +16327,7 @@ static int escMain(int argc, char **argv)
             continue;
         }
         if (a == "--time") { doTime = true; continue; }
+                if (a == "--profile" || a == "--prof") { doProfile = true; g_profMode = true; continue; }
         if (a == "--continue-on-error") { g_stopOnError = false; continue; }
         if (a == "--stop-on-error") { g_stopOnError = true; continue; }
         rest.push_back(a);
@@ -16451,6 +16525,11 @@ static int escMain(int argc, char **argv)
     {
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
         printf("[time] %.2f ms\n", ms);
+    }
+    if (doProfile)
+    {
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
+        printProfile(ms);
     }
     if (g_errorCount > 0 && !doCheck)
         printf(trMsg("[%d error(s)]\n", "[共 %d 处错误]\n"), g_errorCount);   // 收集模式的汇总行（不含 "error:" 字样）
