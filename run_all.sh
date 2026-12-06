@@ -80,7 +80,14 @@ for f in $(ls "$TESTDIR"/*.esc | sort); do
             if [ "$WRITE_BASE" = 1 ] && [ "$status" = "PASS" ]; then
               printf '%s' "$text" > "$BASEDIR/$base.txt"
             elif [ -f "$BASEDIR/$base.txt" ]; then
-              if [ "$(cat "$BASEDIR/$base.txt")" = "$text" ]; then status="PASS"; else status="DIFF"; fi
+              if [ "$(cat "$BASEDIR/$base.txt")" = "$text" ]; then status="PASS"; else
+                status="DIFF"
+                # 平台差异排查用：把期望 / 实际并排打出来（CI 日志里直接能看到）
+                echo "---- DIFF $base ----"
+                echo "--- expect ---"; printf '%s\n' "$(cat "$BASEDIR/$base.txt")"
+                echo "--- actual ---"; printf '%s\n' "$text"
+                echo "---- DIFF $base end ----"
+              fi
             fi
             ;;
         esac
