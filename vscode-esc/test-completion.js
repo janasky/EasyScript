@@ -463,6 +463,22 @@ console.log('[9] 参数提示');
   ok(!sigAt(['print("a")'], 0, 10), '括号已闭合不弹');
 }
 
+// ---------------- 13. 块注释自动补全 ----------------
+console.log('[13] 块注释自动补全');
+{
+  const fs4 = require('fs');
+  const lc = JSON.parse(fs4.readFileSync(pathMod.join(ROOT, 'vscode-esc', 'language-configuration.json'), 'utf8'));
+  ok(lc.comments && lc.comments.lineComment === '//', 'Ctrl+/ 用 // 注释');
+  ok(lc.comments && Array.isArray(lc.comments.blockComment) && lc.comments.blockComment[0] === '/*' && lc.comments.blockComment[1] === '*/', '块注释开关 /* */');
+  const acp = lc.autoClosingPairs || [];
+  const pair = acp.filter(x => x && x.open === '/*' && x.close === '*/');
+  ok(pair.length === 1, '/* 自动补 */');
+  ok(pair.length === 1 && Array.isArray(pair[0].notIn) && pair[0].notIn.indexOf('string') >= 0, '字符串里不补 /*');
+  const sp = lc.surroundingPairs || [];
+  ok(sp.some(x => x[0] === '/*' && x[1] === '*/'), '选中后可包裹成块注释');
+  const langs = (JSON.parse(fs4.readFileSync(pathMod.join(ROOT, 'vscode-esc', 'package.json'), 'utf8')).contributes || {}).languages || [{}];
+  ok(langs[0].configuration === './language-configuration.json', 'package.json 挂着这个配置文件');
+}
 // ---------------- 12. 注释高亮与斜体 ----------------
 console.log('[12] 注释高亮与斜体');
 {
