@@ -101,7 +101,7 @@ inline bool isListCloseTok(TokenType t)
 // 能出现在自定义运算符里的字符（不含 . , ; : \ " ' 括号这类结构性符号）
 inline bool isUserOpChar(char c)
 {
-    return strchr("+-*/%<>=!&|^~?@$", c) != nullptr;
+    return strchr("+-*/%<>=!&|^~?@$\\", c) != nullptr;
 }
 
 // 语言本来就有的运算符符号：这些不走 TOK_USEROP，仍旧按标准 token 走
@@ -4158,7 +4158,7 @@ bool ptrWrite(const Variant &pv, Variant v, bool report)
     *slot = (slot->tag == Variant::TAG_CHR) ? makeChr(v) : v;
     return true;
 }
-Variant elemCopyKey(Variant *slot, const Variant &key, const std::string &name);
+Variant elemCopyKey(Variant *slot, const Variant &key, const std::string &name, bool quiet = false);
 
 // 按同样的规则写回
 bool elemWriteKey(Variant *slot, const Variant &key, Variant val);
@@ -4268,7 +4268,7 @@ std::vector<Var> buildFrame(const FuncDef &def, const std::vector<Variant> &args
 }
 
 // ---------- 下标统一读写（数组 / 字典 / 字符串通吃）----------
-Variant elemCopyKey(Variant *slot, const Variant &key, const std::string &name)
+Variant elemCopyKey(Variant *slot, const Variant &key, const std::string &name, bool quiet)
 {
     if (!slot) return Variant(0LL);
     if (slot->tag == Variant::TAG_ARRAY)
@@ -4277,7 +4277,7 @@ Variant elemCopyKey(Variant *slot, const Variant &key, const std::string &name)
         long long i = normIdx(toInt(key), (long long)a.size());
         if (i < 0 || i >= (long long)a.size())
         {
-            if (g_exec) perr("index %lld out of range (size %d)\n", toInt(key), (int)a.size());
+            if (g_exec && !quiet) perr("index %lld out of range (size %d)\n", toInt(key), (int)a.size());
             return Variant(0LL);
         }
         return a[i];
@@ -4298,7 +4298,7 @@ Variant elemCopyKey(Variant *slot, const Variant &key, const std::string &name)
         long long i = normIdx(toInt(key), (long long)utf8Len(s));
         if (i < 0 || i >= (long long)utf8Len(s))
         {
-            if (g_exec) perr("index %lld out of range (size %d)\n", toInt(key), utf8Len(s));
+            if (g_exec && !quiet) perr("index %lld out of range (size %d)\n", toInt(key), utf8Len(s));
             return Variant(0LL);
         }
         return utf8AtVariant(s, i);
@@ -4313,8 +4313,12 @@ bool elemWriteKey(Variant *slot, const Variant &key, Variant val)
     if (slot->tag == Variant::TAG_ARRAY)
     {
         ArrayT &a = arrOf(*slot);
-        long long i = normIdx(toInt(key), (long long)a.size());
-        if (i < 0 || i >= (long long)a.size()) return false;
+        long long n0 = (long long)a.size();
+        long long i = toInt(key);
+        if (i < 0) i = normIdx(i, n0);
+        // a[len] = v 当作压入：按行构造二维表、DP 表全靠它，否则得先 push 占位
+        if (i == n0) { a.push_back(std::move(val)); return true; }
+        if (i < 0 || i > n0) return false;
         a[i] = std::move(val);
         return true;
     }
@@ -5522,7 +5526,7 @@ public:
     void parseStruct(bool isClass = false);             // struct Point { ... } / class Dog : Animal { ... }
     void parseStructEx(bool isClass, bool isAbstract, bool isInterface);   // abstract class / interface
     void parseMethodDef(StructDef &sd, bool isPrivate = false, bool isStatic = false,
-                        const std::string &forcedName = "");  // class 里的 func
+                        const std::string &forcedName = "", bool alreadyAdvanced = false);  // class 里的 func
     bool trySuperCall(Variant &out);                    // super.m(...)
     Variant sliceValue(const Variant &c, Variant st, bool hasSt, Variant en, bool hasEn, std::string &err);
     void recoverToEOL();                                // 出错后把这一行剩下的 token 吃掉，避免连环报错
@@ -6886,6 +6890,21 @@ void runFileInCurrentScope(const std::string &path)
 
 Variant Parser::parseAtom()
 {
+    // 自定义符号当前缀用：operator !!! (int a) -> int { ... } 然后 !!!x
+    if (current.type == TOK_USEROP)
+    {
+        std::string sym = current.strVal;
+        advance();
+        Variant v = parsePrimary();
+        if (g_exec)
+        {
+            Variant ov;
+            if (tryUnaryOp(v, sym.c_str(), ov)) return ov;
+            perr("operator %s has no unary form (define operator %s (T a) -> T ...)\n", sym.c_str(), sym.c_str());
+            return Variant(0LL);
+        }
+        return Variant(0LL);
+    }
     // 一元 ! + - ~：先给用户 operator 定义一个机会，没有定义才走内置语义
     if (current.type == TOK_NOT)
     {
@@ -7546,6 +7565,8 @@ void Parser::parseStruct(bool isClass)
 }
 
 // abstract class X : Base / interface I : J
+static std::string opTokenName(TokenType t);   // 前置声明：类体里的 operator 分支要用
+
 void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface)
 {
     advance();   // 吃掉 struct / class / interface
@@ -7611,6 +7632,48 @@ void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface)
             if (current.strVal == "private" || current.strVal == "protected") fPriv = true;
             else if (current.strVal == "static") fStatic = true;
             advance();
+        }
+        // 类内运算符：operator +(P o) -> P { ... }，等价于 func +(P o)
+        if (current.type == TOK_IDENT && current.strVal == "operator")
+        {
+            advance();   // 吃掉 operator
+            std::string sym;
+            bool ateSym = false;
+            if (current.type == TOK_USEROP)
+            {
+                sym = current.strVal;
+                advance();
+                ateSym = true;
+            }
+            else if (current.type == TOK_LBRACK)
+            {
+                advance();
+                if (current.type != TOK_RBRACK) { perr("need ']' to make operator[]\n"); continue; }
+                advance();
+                sym = "[]";
+                ateSym = true;
+            }
+            else if (current.type == TOK_LPAREN)
+            {
+                advance();
+                if (current.type != TOK_RPAREN) { perr("need ')' to make operator()\n"); continue; }
+                advance();
+                sym = "()";
+                ateSym = true;
+            }
+            if (!ateSym)
+            {
+                sym = opTokenName(current.type);
+                if (sym.empty()) sym = kwTokenName(current.type);
+                if (sym.empty())
+                {
+                    perr("need an operator symbol after operator\n");
+                    continue;
+                }
+                advance();
+            }
+            parseMethodDef(sd, fPriv, fStatic, sym, true);
+            continue;
         }
         // 构造函数：init func(参数) { ... }（名字写在 func 前面；老的 func init(...) 也照样能用）
         if (current.type == TOK_IDENT && current.strVal == "init")
@@ -7839,9 +7902,9 @@ static std::string kwTokenName(TokenType t)
 }
 
 // class 体里的 func：和 parseFunc 一个套路，只是把 body 挂在类上，不注册进全局 funcs
-void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const std::string &forcedName)
+void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const std::string &forcedName, bool alreadyAdvanced)
 {
-    advance();   // 吃掉 func
+    if (!alreadyAdvanced) advance();   // 吃掉 func（类内 operator + 从别的入口进来时已吃过）
     MethodDef md;
     md.isPrivate = isPrivate;
     md.isStatic = isStatic;
@@ -10038,7 +10101,7 @@ bool Parser::tryAssign()
         }
     }
     if (!gotCur) cur = path.empty() ? *slot
-                    : (lvl.back().size() == 1 ? elemCopyKey(slot, path.back(), name) : Variant(0LL));
+                    : (lvl.back().size() == 1 ? elemCopyKey(slot, path.back(), name, true) : Variant(0LL));
     // o.y++ / o.y += 1：字段不存在但有 getter 就先取 getter 的值
     if (objNoField && g_exec)
     {
@@ -15983,7 +16046,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.22.4";
+static const char *ESC_VERSION = "0.22.5";
 
 static void printUsage()
 {

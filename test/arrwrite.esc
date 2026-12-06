@@ -1,0 +1,30 @@
+// a[len] = v 当压入：空数组可以按顺序往里写，不用先 push 占位
+array a = {}
+a[0] = 10
+a[1] = 20
+a[2] = 30
+print(a)
+print(a.len())
+
+// 二维表：逐行构造
+array t = {}
+int i = 0
+while i < 2 {
+    array row = {}
+    int j = 0
+    while j < 3 {
+        row[j] = i * 10 + j
+        j += 1
+    }
+    t[i] = row
+    i += 1
+}
+print(t)
+
+// 已经够长的数组照旧按下标改
+a[1] = 99
+print(a)
+
+// 负索引还是从尾巴数
+a[-1] = 77
+print(a)

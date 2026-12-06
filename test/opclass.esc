@@ -1,0 +1,30 @@
+// 类内运算符：operator +(P o) 和 func +(P o) 等价
+class P {
+    int v
+    init func(int x) { v = x }
+    operator +(P o) -> P { return P(v + o.v) }
+    operator -(P o) -> P { return P(v - o.v) }
+    operator ==(P o) -> bool { return v == o.v }
+    operator [](int i) -> int { return v * 10 + i }
+}
+
+print((P(3) + P(4)).v)
+print((P(9) - P(4)).v)
+print(P(1) == P(1))
+print(P(2)[5])
+
+// 旧写法 func + 照样能用
+class Q {
+    int v
+    init func(int x) { v = x }
+    func +(Q o) -> Q { return Q(v * o.v) }
+}
+print((Q(3) + Q(4)).v)
+
+// 一元自定义符号：先定义后使用
+operator !!! (int a) -> int { return -a }
+print(!!!5)
+
+// 顶层二元新符号
+operator @@ (int a, int b) -> int { return a * b + 1 }
+print(3 @@ 4)

@@ -2,6 +2,51 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留档。
 
+## 0.22.5 — 2026-12-06
+
+### 语言
+
+- **`a[len] = v` 当追加**：以前往空数组写 `c[0] = 1` 直接报 `index 0 out of range (size 0)`，
+  按行拼二维表、写 DP 表都得先 `push` 占位。现在下标正好等于长度就是压入：
+
+  ```esc
+  array a = {}
+  a[0] = 10
+  a[1] = 20
+  print(a)              # [10, 20]
+
+  array t = {}
+  t[0] = {1, 2}         # 二维表逐行搭起来
+  ```
+
+  写成 `a[5]`（比长度大）照样报错，负索引还是从尾巴数。写路径取旧值的那一步也不再
+  顺手打一条越界错误（以前 `a[i] += 1` 会多一条噪音）。
+
+- **类内运算符支持 `operator` 写法**：以前类里只能写 `func +(P o)`，写 `operator +(P o)`
+  会被当成字段、报一串 `need a field name in class`。现在两种写法等价：
+
+  ```esc
+  class P {
+      int v
+      init func(int x) { v = x }
+      operator +(P o) -> P { return P(v + o.v) }
+      operator ==(P o) -> bool { return v == o.v }
+      operator [](int i) -> int { return v * 10 + i }
+  }
+  print((P(3) + P(4)).v)   # 7
+  ```
+
+- **一元自定义符号能用**：`operator !!! (int a) -> int { return -a }` 定义之后 `print(!!!5)`
+  以前报 `unexpected token`（前缀位不认自定义符号），现在正常输出 -5；没定义一元形式会
+  明确报 `operator !!! has no unary form`。
+
+- **新符号可用的字符**多了 `\`。
+
+### 测试
+
+- 新增 `test/arrwrite.esc`（空数组逐格写、二维表、负索引）、`test/opclass.esc`
+  （类内 operator + / - / == / []、旧 func 写法、一元 `!!!`、顶层 `@@`）、
+  `test/arrwrite_error.esc`（越界写仍报错）。全量 141 用例通过。
 ## 0.22.4 — 2026-12-05
 
 ### 工具链
