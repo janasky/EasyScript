@@ -1554,6 +1554,46 @@ static std::string genericKindOfName(const std::string &t)
     return t;
 }
 
+// 泛型类型绑定表：模板一般就 1~2 个类型参数，用固定小数组线性查找就够了。
+// 泛型调用是热路径（每次调用都要推断一次），这里刻意不用 std::map —— 省掉节点分配和析构。
+// 参数超过 CAP 个的模板（基本不存在）直接标 overflow，整次调用退化成动态版，不做单态化。
+struct TypeBind
+{
+    static const size_t CAP = 6;
+    std::pair<std::string, std::string> kv[CAP];
+    size_t n = 0;
+    bool overflow = false;
+
+    const std::string *find(const std::string &k) const
+    {
+        for (size_t i = 0; i < n; i++)
+            if (kv[i].first == k) return &kv[i].second;
+        return nullptr;
+    }
+    bool has(const std::string &k) const { return find(k) != nullptr; }
+    // 取槽位；没有且 create=true 就追加一个
+    std::string *slot(const std::string &k, bool create)
+    {
+        for (size_t i = 0; i < n; i++)
+            if (kv[i].first == k) return &kv[i].second;
+        if (!create) return nullptr;
+        if (n >= CAP) { overflow = true; return nullptr; }
+        kv[n].first = k;
+        kv[n].second.clear();
+        return &kv[n++].second;
+    }
+    void put(const std::string &k, const std::string &v)
+    {
+        std::string *p = slot(k, true);
+        if (p) *p = v;
+    }
+    std::string get(const std::string &k) const
+    {
+        const std::string *p = find(k);
+        return p ? *p : std::string();
+    }
+};
+
 // 文件类内建的路径参数：必须是真字符串、非空。
 // 以前是裸 toStr(args[0])，writeFile(0, 0) 会把数字 0 变成文件名 "0"，
 // 在当前目录留下一个叫 0 的文件（内容 "0"），事后特别难查。
@@ -1578,30 +1618,39 @@ static std::string inferGenericArgsCore(const std::vector<std::string> &typePara
                                         const std::vector<std::pair<TokenType, std::string>> &params,
                                         const std::vector<std::string> &paramTypeName,
                                         const std::vector<Variant> &args,
-                                        std::map<std::string, std::string> &bound)
+                                        TypeBind &bound)
 {
-    std::map<std::string, std::string> at;      // T -> 第一次出现在哪个参数上
-    std::map<std::string, std::string> kinds;   // T -> 一致性比较用的粗类型（int/float 都算 num）
+    TypeBind at;      // T -> 第一次出现在哪个参数上
+    TypeBind kinds;   // T -> 一致性比较用的粗类型（int/float 都算 num）
     std::string err;
 
     auto bindOne = [&](const std::string &tp, const Variant &v, const std::string &where) {
         std::string k = genericKind(v);
         if (k == "null") return;
         std::string c = variantTypeName(v);     // 具体类型（单态化要用）
-        auto it = bound.find(tp);
-        if (it == bound.end()) { bound[tp] = c; at[tp] = where; kinds[tp] = k; return; }
-        if (!kinds.count(tp))                   // 调用点显式写了 <int>：拿它当基准
+        std::string *bp = bound.slot(tp, false);
+        if (!bp)
         {
-            kinds[tp] = genericKindOfName(it->second);
-            at[tp] = "the declared type argument";
-        }
-        if (kinds[tp] != k)
-        {
-            if (err.empty())
-                err = "generic " + tp + " was " + kinds[tp] + " (from " + at[tp] + "), but got " + k + " for " + where;
+            bound.put(tp, c);
+            at.put(tp, where);
+            kinds.put(tp, k);
             return;
         }
-        if (it->second != c) it->second = "num";   // int 和 float 混着来：不特化，保持动态
+        const std::string *kp = kinds.find(tp);
+        if (!kp)                                // 调用点显式写了 <int>：拿它当基准
+        {
+            kinds.put(tp, genericKindOfName(*bp));
+            at.put(tp, "the declared type argument");
+            kp = kinds.find(tp);
+        }
+        if (kp && *kp != k)
+        {
+            if (err.empty())
+                err = "generic " + tp + " was " + (kp ? *kp : std::string("?")) +
+                      " (from " + at.get(tp) + "), but got " + k + " for " + where;
+            return;
+        }
+        if (*bp != c) *bp = "num";   // int 和 float 混着来：不特化，保持动态
     };
 
     auto isTypeParam = [&](const std::string &nm) {
@@ -1672,13 +1721,13 @@ static std::string inferGenericArgsCore(const std::vector<std::string> &typePara
 
 // 函数版 / 方法版的包装
 static std::string inferGenericArgs(const FuncDef &def, const std::vector<Variant> &args,
-                                    std::map<std::string, std::string> &bound)
+                                    TypeBind &bound)
 {
     return inferGenericArgsCore(def.typeParams, def.params, def.paramTypeName, args, bound);
 }
 
 static std::string inferGenericArgsMethod(const MethodDef &md, const std::vector<Variant> &args,
-                                          std::map<std::string, std::string> &bound)
+                                          TypeBind &bound)
 {
     return inferGenericArgsCore(md.typeParams, md.params, md.paramTypeName, args, bound);
 }
@@ -1705,13 +1754,14 @@ static TokenType typeKwOf(const std::string &s, bool &isClass)
     return TOK_IDENT;
 }
 
-static bool genericAllBound(const FuncDef &def, const std::map<std::string, std::string> &bnd)
+static bool genericAllBound(const FuncDef &def, const TypeBind &bnd)
 {
+    if (bnd.overflow) return false;
     for (auto &tp : def.typeParams)
     {
-        auto it = bnd.find(tp);
-        if (it == bnd.end()) return false;
-        const std::string &t = it->second;
+        const std::string *p = bnd.find(tp);
+        if (!p) return false;
+        const std::string &t = *p;
         if (t.empty() || t == "num" || t == "null" || t == "func" || t == "?") return false;   // 混合数值 / 推不出：保留动态版
         bool isClass = false;
         typeKwOf(t, isClass);
@@ -1726,14 +1776,15 @@ static bool genericAllBound(const FuncDef &def, const std::map<std::string, std:
 }
 
 // 函数/方法体里的「T 名字」是类型位置，换成具体类型；T 出现在别处（表达式、字符串）不动
-static void specializeTokens(std::vector<Token> &toks, const std::map<std::string, std::string> &bnd)
+static void specializeTokens(std::vector<Token> &toks, const TypeBind &bnd)
 {
     for (size_t i = 0; i + 1 < toks.size(); i++)
     {
         if (toks[i].type != TOK_IDENT) continue;
-        if (!bnd.count(toks[i].strVal)) continue;
+        const std::string *bp = bnd.find(toks[i].strVal);
+        if (!bp) continue;
         if (toks[i + 1].type != TOK_IDENT) continue;
-        const std::string tn = bnd.at(toks[i].strVal);
+        const std::string tn = *bp;
         bool isClass = false;
         TokenType tt = typeKwOf(tn, isClass);
         toks[i].type = tt;
@@ -1741,13 +1792,13 @@ static void specializeTokens(std::vector<Token> &toks, const std::map<std::strin
     }
 }
 
-static void specializeFunc(FuncDef &def, const std::map<std::string, std::string> &bnd)
+static void specializeFunc(FuncDef &def, const TypeBind &bnd)
 {
-    auto isTP = [&](const std::string &s) { return bnd.count(s) > 0; };
+    auto isTP = [&](const std::string &s) { return bnd.has(s); };
     for (size_t i = 0; i < def.params.size() && i < def.paramTypeName.size(); i++)
     {
         if (!isTP(def.paramTypeName[i])) continue;
-        const std::string tn = bnd.at(def.paramTypeName[i]);
+        const std::string tn = bnd.get(def.paramTypeName[i]);
         bool isClass = false;
         TokenType tt = typeKwOf(tn, isClass);
         if (!isClass) def.params[i].first = tt;
@@ -1755,7 +1806,7 @@ static void specializeFunc(FuncDef &def, const std::map<std::string, std::string
     }
     if (def.retType == TOK_IDENT && isTP(def.retTypeName))
     {
-        const std::string tn = bnd.at(def.retTypeName);
+        const std::string tn = bnd.get(def.retTypeName);
         bool isClass = false;
         TokenType tt = typeKwOf(tn, isClass);
         def.retType = tt;
@@ -1768,13 +1819,13 @@ static void specializeFunc(FuncDef &def, const std::map<std::string, std::string
 }
 
 // 泛型方法（func map<T>(T x) -> T）：和函数一样，按这个调用点的实参特化
-static void specializeMethod(MethodDef &md, const std::map<std::string, std::string> &bnd)
+static void specializeMethod(MethodDef &md, const TypeBind &bnd)
 {
-    auto isTP = [&](const std::string &s) { return bnd.count(s) > 0; };
+    auto isTP = [&](const std::string &s) { return bnd.has(s); };
     for (size_t i = 0; i < md.params.size() && i < md.paramTypeName.size(); i++)
     {
         if (!isTP(md.paramTypeName[i])) continue;
-        const std::string tn = bnd.at(md.paramTypeName[i]);
+        const std::string tn = bnd.get(md.paramTypeName[i]);
         bool isClass = false;
         TokenType tt = typeKwOf(tn, isClass);
         if (!isClass) md.params[i].first = tt;
@@ -1782,7 +1833,7 @@ static void specializeMethod(MethodDef &md, const std::map<std::string, std::str
     }
     if (isTP(md.retTypeName))
     {
-        const std::string tn = bnd.at(md.retTypeName);
+        const std::string tn = bnd.get(md.retTypeName);
         bool isClass = false;
         TokenType tt = typeKwOf(tn, isClass);
         md.retType = tt;
@@ -1811,13 +1862,13 @@ static TokenType tokenTypeOfDesc(const std::string &d)
 }
 
 // 把类型描述串里的类型参数换成实参：T -> int、array<T> -> array<int>、dict<str, V> -> dict<str, int>
-static std::string substTypeArgs(const std::string &desc, const std::map<std::string, std::string> &bnd)
+static std::string substTypeArgs(const std::string &desc, const TypeBind &bnd)
 {
     std::string out, word;
     auto flush = [&]() {
         if (word.empty()) return;
-        auto it = bnd.find(word);
-        out += (it == bnd.end()) ? word : it->second;
+        const std::string *p = bnd.find(word);
+        out += p ? *p : word;
         word.clear();
     };
     for (char ch : desc)
@@ -1842,9 +1893,9 @@ static StructDef *instantiateStruct(const StructDef &tmpl, const std::vector<std
     for (auto &s : structs)
         if (s.name == key) return &s;
 
-    std::map<std::string, std::string> bnd;
+    TypeBind bnd;
     for (size_t i = 0; i < tmpl.typeParams.size() && i < targs.size(); i++)
-        bnd[tmpl.typeParams[i]] = targs[i];
+        bnd.put(tmpl.typeParams[i], targs[i]);
 
     StructDef sd = tmpl;
     sd.name = key;
@@ -1857,14 +1908,15 @@ static StructDef *instantiateStruct(const StructDef &tmpl, const std::vector<std
         sd.fields[k].second = tokenTypeOfDesc(d);
     }
 
-    auto isTP = [&](const std::string &s) { return bnd.count(s) > 0; };
+    auto isTP = [&](const std::string &s) { return bnd.has(s); };
     auto fixToks = [&](std::vector<Token> &toks) {
         for (size_t i = 0; i + 1 < toks.size(); i++)
         {
             if (toks[i].type != TOK_IDENT) continue;
-            if (!isTP(toks[i].strVal)) continue;
+            const std::string *bp = bnd.find(toks[i].strVal);
+            if (!bp) continue;
             if (toks[i + 1].type != TOK_IDENT) continue;
-            const std::string tn = bnd.at(toks[i].strVal);
+            const std::string tn = *bp;
             bool isClass = false;
             TokenType tt = typeKwOf(tn, isClass);
             toks[i].type = tt;
@@ -12636,7 +12688,7 @@ bool Parser::tryCallFunc(Variant &out)
     // 这样函数体里 T 也能当类型名用（T s = xs[0]）；推不全就保持动态版，只做一致性检查
     if (g_exec && !dfp->typeParams.empty())
     {
-        std::map<std::string, std::string> bnd;
+        TypeBind bnd;
         if (!targs.empty())          // 调用点写明了：first<int>(xs)
         {
             if (targs.size() != dfp->typeParams.size())
@@ -12646,7 +12698,7 @@ bool Parser::tryCallFunc(Variant &out)
                 out = Variant();
                 return true;
             }
-            for (size_t k = 0; k < targs.size(); k++) bnd[dfp->typeParams[k]] = targs[k];
+            for (size_t k = 0; k < targs.size(); k++) bnd.put(dfp->typeParams[k], targs[k]);
         }
         std::string gerr = inferGenericArgs(*dfp, args, bnd);
         if (!gerr.empty())
@@ -12663,7 +12715,7 @@ bool Parser::tryCallFunc(Variant &out)
             std::string sfx;
             for (auto &tp : dfp->typeParams)
             {
-                const std::string &t = bnd.at(tp);
+                const std::string t = bnd.get(tp);
                 sig += '|';
                 sig += t;
                 sfx += (sfx.empty() ? "<" : ",") + t;
@@ -12684,7 +12736,7 @@ bool Parser::tryCallFunc(Variant &out)
         else if (targs.empty())
         {
             for (auto &tp : dfp->typeParams)
-                if (!bnd.count(tp))
+                if (!bnd.has(tp))
                 {
                     perr("%s: cannot infer %s (no argument mentions it), pass it explicitly\n",
                          nm.c_str(), tp.c_str());
@@ -14923,7 +14975,7 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
     // 泛型方法：按这个调用点的实参推断 T，能推全就特化一份（方法体里 T 也能当类型名用）
     if (g_exec && !md.typeParams.empty())
     {
-        std::map<std::string, std::string> bnd;
+        TypeBind bnd;
         std::string gerr = inferGenericArgsMethod(md, args, bnd);
         if (!gerr.empty())
         {
@@ -14932,11 +14984,12 @@ Variant callMethodOn(const std::string &cls, const std::string &m, Variant *self
             return Variant(0LL);
         }
         bool allBound = true, usable = true;
+        if (bnd.overflow) allBound = false;
         for (auto &tp : md.typeParams)
         {
-            auto it = bnd.find(tp);
-            if (it == bnd.end()) { allBound = false; continue; }
-            const std::string &t = it->second;
+            const std::string *bp = bnd.find(tp);
+            if (!bp) { allBound = false; continue; }
+            const std::string &t = *bp;
             if (t.empty() || t == "num" || t == "null" || t == "func" || t == "?") { usable = false; continue; }
             bool isClass = false;
             typeKwOf(t, isClass);
@@ -17350,7 +17403,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.25.0";
+static const char *ESC_VERSION = "0.25.1";
 
 static void printUsage()
 {

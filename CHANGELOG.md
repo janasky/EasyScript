@@ -2,6 +2,22 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.25.1 — 2026-12-06
+
+**泛型类型推断不再每次调用构造 std::map**
+
+- 新增 `TypeBind`：固定 6 格的小数组 + 线性查找，替掉 `std::map<std::string, std::string>`
+  （泛型模板通常只有 1~2 个类型参数，map 每次调用都要分配/析构节点，属于纯浪费）。
+  参数超过 6 个的模板（基本不存在）标记 `overflow`，整次调用退化成动态版，不做单态化
+- `inferGenericArgsCore` / `inferGenericArgs` / `inferGenericArgsMethod` / `genericAllBound` /
+  `specializeTokens` / `specializeFunc` / `specializeMethod` / `substTypeArgs` / `instantiateStruct`
+  统一改用 `TypeBind`
+- 实测（3 轮取最好那轮，单位 ms）：泛型 vs 非泛型同代码 —— 短函数体 2528 / 2480（差 1.9%，优化前 12%）、
+  长函数体 5875 / 5683（差 3.4%，优化前 5%）
+- 错误信息字面量保持原样：`generic T was num (from a), but got str for b`、
+  `... (from the declared type argument), but got ...` 都实测逐字一致
+- 回归 151/151，IR 往返 8/8
+
 ## 0.25.0 — 2026-12-06
 
 **泛型真正单态化 + 千分位格式修好**
