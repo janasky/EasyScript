@@ -27,6 +27,29 @@ fi
 rm -rf "$OUTDIR"; mkdir -p "$OUTDIR"
 [ "$WRITE_BASE" = 1 ] && mkdir -p "$BASEDIR"
 
+# macOS 没有 GNU timeout：有 timeout/gtimeout 就直接用，没有就后台跑 + 轮询兜底（超时同样返回 124）
+run_with_timeout() {
+  limit="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$limit" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$limit" "$@"
+  else
+    "$@" & p=$!
+    n=0; max=$((limit*10))
+    while kill -0 "$p" 2>/dev/null; do
+      if [ "$n" -ge "$max" ]; then
+        kill -9 "$p" 2>/dev/null
+        wait "$p" 2>/dev/null
+        return 124
+      fi
+      sleep 0.1; n=$((n+1))
+    done
+    wait "$p"
+    return $?
+  fi
+}
+
 total=0; pass=0; negs=0; failed=""
 
 for f in $(ls "$TESTDIR"/*.esc | sort); do
@@ -36,7 +59,7 @@ for f in $(ls "$TESTDIR"/*.esc | sort); do
   limit=$TIMEOUT_SEC
   [ "$base" = "perf" ] && limit=60
 
-  ( cd "$TESTDIR" && timeout "$limit" "$ESC" "$f" < /dev/null 2>&1 ) > "$out"
+  ( cd "$TESTDIR" && run_with_timeout "$limit" "$ESC" "$f" < /dev/null 2>&1 ) > "$out"
   rc=$?
   text="$(cat "$out")"
   status=""
