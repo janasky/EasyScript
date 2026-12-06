@@ -2196,6 +2196,12 @@ static bool structVisible(const StructDef *sd)
 // 基本类型别名 first != TOK_IDENT（type Score = int）；类别名 first == TOK_IDENT（type P = Point）
 std::map<std::string, std::pair<TokenType, std::string>> g_typeAlias;
 
+// 模块别名 → 该模块的 class/struct 名单（成员名 → 真实注册名）。
+// import "x.esc" as m 之后 m.Secret()、m.Secret 类型标注靠它还原成真类名。
+std::map<std::string, std::vector<std::pair<std::string, std::string>>> g_modClasses;
+// 别名 → 模块 key：还原 m.X 时确认那个类确实来自这个模块（两个模块同名类会覆盖，别静默拿错）
+std::map<std::string, std::string> g_modKeyOfAlias;
+
 const StructDef *findStructRaw(const std::string &nm)
 {
     for (size_t i = 0; i < structs.size(); i++)
@@ -2215,7 +2221,30 @@ const StructDef *findStructVis(const std::string &nm)
 const StructDef *findStruct(const std::string &nm)
 {
     if (const StructDef *p = findStructVis(nm)) return p;
-    if (nm.find('.') != std::string::npos) return nullptr;   // 已经是全名，不再兜底
+    if (nm.find('.') != std::string::npos)
+    {
+        // m.Secret：模块别名 + 类名 → 该模块里的类（import "x.esc" as m）
+        size_t dot = nm.rfind('.');
+        auto it = g_modClasses.find(nm.substr(0, dot));
+        if (it != g_modClasses.end())
+        {
+            const std::string want = nm.substr(dot + 1);
+            for (size_t i = 0; i < it->second.size(); i++)
+                if (it->second[i].first == want)
+                {
+                    const StructDef *p = findStructVis(it->second[i].second);
+                    // 同名类被后 import 的模块顶掉时，别把别人的类当自己的
+                    if (p)
+                    {
+                        auto ka = g_modKeyOfAlias.find(nm.substr(0, dot));
+                        if (ka != g_modKeyOfAlias.end() && !p->modKey.empty() && p->modKey != ka->second)
+                            return nullptr;
+                    }
+                    if (p) return p;
+                }
+        }
+        return nullptr;   // 已经是全名，不再兜底
+    }
     // type P = Point：类名别名
     if (!g_typeAlias.empty())
     {
@@ -2282,6 +2311,10 @@ static const MethodDef *findMethodByNamed(const std::string &cls, const std::str
 bool isA(const std::string &t, const std::string &nm)
 {
     if (t == nm) return true;
+    // 声明/判断里写的是 m.Point 这种「模块别名.类名」时还原成真类名再比
+    if (nm.find('.') != std::string::npos)
+        if (const StructDef *p = findStruct(nm))
+            if (p->name != nm) return isA(t, p->name);
     std::vector<const StructDef *> chain = baseChainOf(t);
     for (size_t i = 0; i < chain.size(); i++)
         if (chain[i]->name == nm) return true;
@@ -7619,6 +7652,9 @@ static std::set<std::string> g_importedNoAlias;
 struct ModCacheT {
     DictT vars;                            // 模块顶层变量（不含函数名条目）
     std::vector<std::string> funcNames;    // 模块里定义的函数原始名
+    // 模块里的 class/struct：成员名（最后一段） → 真实注册名（可能带 namespace 前缀）。
+    // import ... as m 之后 m.Secret() / m.Secret 类型标注靠它解析成真类名。
+    std::vector<std::pair<std::string, std::string>> classNames;
     std::shared_ptr<DictT> modScope;       // 函数体读模块常量用
 };
 static std::map<std::string, ModCacheT> g_modCache;
@@ -7811,6 +7847,7 @@ void importAsNamespace(const std::string &path, const std::string &alias, bool i
     else
     {
         size_t funcCountBefore = funcs.size();
+        size_t structCountBefore = structs.size();
 
         // 用一层临时作用域跑模块顶层，声明都落在这层，跑完收走
         frames.push_back({});
@@ -7851,6 +7888,19 @@ void importAsNamespace(const std::string &path, const std::string &alias, bool i
             // 模块自己的函数登记进模块作用域，模块内部调用（含递归）能找到自己那份
             (*nc.modScope)[fn] = Variant::makeFunc(key + "#" + fn);
         }
+        // 模块里的 class/struct：记下 成员名 → 真实名，import ... as m 之后 m.X() 要用。
+        // 同名重复定义会就地覆盖旧条目（structs[idx] = sd），所以整表扫一遍按 modKey 认领。
+        for (size_t i = 0; i < structs.size(); i++)
+        {
+            if (structs[i].modKey != key) continue;
+            if (moduleHasExports(key) && !moduleExportsName(key, structs[i].name)) continue;
+            std::string full = structs[i].name;
+            size_t dot = full.rfind('.');
+            std::string member = (dot == std::string::npos) ? full : full.substr(dot + 1);
+            nc.classNames.push_back({ member, full });
+            if (member != full) nc.classNames.push_back({ full, full });   // m.geo.Vec 也认
+        }
+        (void)structCountBefore;
         g_modCache[key] = nc;
         mc = &g_modCache[key];
     }
@@ -7869,6 +7919,9 @@ void importAsNamespace(const std::string &path, const std::string &alias, bool i
         ns[fn] = Variant::makeFunc(target);
     }
     setVar(alias, Variant::makeDict(ns));
+    // 让 findStruct 认识 m.Secret：别名 → 类名单（同一模块挂多个别名时各记各的）
+    if (!mc->classNames.empty()) g_modClasses[alias] = mc->classNames;
+    g_modKeyOfAlias[alias] = key;
     if (injectScope) injectModuleIntoScope(key);
 }
 
@@ -8465,6 +8518,13 @@ bool Parser::tryStaticCall(Variant &out)
     advance();
     if (current.type != TOK_LPAREN)     // C.field 之类的走原来的字段分支
     {
+        // 类级静态字段读取（Point.count / m.Point.count）：值在 g_statics 里
+        auto it = g_statics.find(cls + "." + mname);
+        if (it != g_statics.end())
+        {
+            out = it->second;
+            return true;
+        }
         lex.restore(snap);
         current = saveTok;
         rollbackRecord();
@@ -11246,6 +11306,18 @@ bool Parser::tryAssign()
                        op == TOK_SLASH_EQ || op == TOK_PERCENT_EQ);
     if (op != TOK_EQ && !isCompound && !isInc)
         return false;
+
+    // m.Point.made = 8：模块别名前缀先折成真类名，后面按「类名.静态字段」处理
+    if (!g_modClasses.empty() && path.size() >= 2 && g_modClasses.count(name))
+    {
+        const StructDef *sd0 = findStruct(name + "." + toStr(path[0]));
+        if (sd0 && g_statics.find(sd0->name + "." + toStr(path[1])) != g_statics.end())
+        {
+            name = sd0->name;
+            path.erase(path.begin());
+            lvl.erase(lvl.begin());
+        }
+    }
 
     advance();   // 吃掉运算符
 
@@ -15251,6 +15323,9 @@ void Parser::parseStmt()
                 }
             }
         }
+        // m.Point p = ...：声明用的名字还原成真类名，否则赋值检查会拿 "m.Point" 去比对象的 "Point"
+        if (tn.find('.') != std::string::npos)
+            if (const StructDef *sdn = findStruct(tn)) tn = sdn->name;
         if (!tn.empty() && current.type == TOK_IDENT)
         {
             std::string nm = current.strVal;
@@ -17897,7 +17972,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.27.0";
+static const char *ESC_VERSION = "0.28.0";
 
 static void printUsage()
 {

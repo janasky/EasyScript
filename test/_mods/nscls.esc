@@ -1,0 +1,20 @@
+class Point {
+    int x = 0
+    int y = 0
+    static int made = 0
+    init func(int a, int b) { this.x = a; this.y = b }
+    func sum() -> int { return x + y }
+    func get len() -> int { return abs(x) + abs(y) }
+}
+namespace geo {
+    class Vec {
+        int n = 5
+    }
+}
+class Box<T> {
+    T v
+    init func(T x) { this.v = x }
+}
+struct Pair { int a = 1 }
+func mk(int a, int b) -> Point { return Point(a, b) }
+func take(Point p) -> int { return p.sum() }

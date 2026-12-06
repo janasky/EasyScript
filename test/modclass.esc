@@ -1,0 +1,22 @@
+# import ... as m 之后，模块里的 class/struct 也能用 m.类名：构造、类型标注、参数/返回、is、静态字段
+import _mods/nscls.esc as m
+
+m.Point p = m.Point(3, 4)
+print(p.x, p.y, p.sum(), p.len)
+print(p is m.Point)
+
+m.Point q = m.mk(10, 20)
+print(q.sum(), m.take(q))
+
+m.Vec v = m.Vec()
+print(v.n)
+
+m.Box<int> b = m.Box<int>(9)
+print(b.v)
+
+m.Pair s = m.Pair()
+print(s.a)
+
+print(m.Point.made)
+m.Point.made = 8
+print(m.Point.made, Point.made)

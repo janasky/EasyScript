@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.27.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.28.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -31,7 +31,7 @@ Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static
 把 g++ 所在目录加到 PATH 就能直接双击运行。
 
 Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
-回归换成 `./run_all.sh`。两个平台跑同一套 158 个用例，CI 里 Windows 和 Ubuntu 都过。
+回归换成 `./run_all.sh`。两个平台跑同一套 159 个用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
@@ -110,7 +110,7 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
 ├─ lib/            29 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           158 个用例（118 正常 + 40 个 _error 负例）；baseline/ 是期望输出（116 个）；_mods/ 是 import 用的辅助模块
+├─ test/           159 个用例（119 正常 + 40 个 _error 负例）；baseline/ 是期望输出（117 个）；_mods/ 是 import 用的辅助模块
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
@@ -1833,6 +1833,49 @@ print(m.keys())                # [VERSION, add]
   照样能用它，也能把它作为返回值带出来。
 - 主脚本里写 `export` 不报错，也没有任何影响。
 
+#### 命名空间下的类：m.Secret()
+
+`import xxx.esc as m` 之后，模块里的 `class` / `struct` 也能挂上别名，跟函数一样用：
+
+```esc
+# _mods/nscls.esc
+class Point {
+    int x = 0
+    int y = 0
+    static int made = 0
+    init func(int a, int b) { this.x = a; this.y = b }
+    func sum() -> int { return x + y }
+    func get len() -> int { return abs(x) + abs(y) }
+}
+namespace geo { class Vec { int n = 5 } }
+class Box<T> { T v
+    init func(T x) { this.v = x }
+}
+func mk(int a, int b) -> Point { return Point(a, b) }
+```
+
+```esc
+import _mods/nscls.esc as m
+
+m.Point p = m.Point(3, 4)        # 构造（带 init）
+print(p.sum(), p.len)            # 7 7
+print(p is m.Point)              # true
+m.Point q = m.mk(10, 20)         # 当返回类型 / 参数类型
+print(q.sum())                   # 30
+m.Vec v = m.Vec()                # namespace 里的类：m.Vec
+print(v.n)                       # 5
+m.Box<int> b = m.Box<int>(9)     # 泛型类
+print(b.v)                       # 9
+print(m.Point.made)              # 静态字段也能走别名
+m.Point.made = 8                 # 写进去的是同一份（Point.made 也变 8）
+```
+
+要点：
+
+- `m.X` 只是个写法，解析时还原成真类名，所以对象类型名、`is`、参数/返回类型检查、静态字段都跟裸名 `X` 是同一个类，不会出现两份。
+- 模块写了 `export` 但没导出某个类时，`m.Hidden` 会报 `unknown dict method .Hidden`，跟函数一样被挡住。
+- 两个模块各自定义同名类时，后 `import` 的会覆盖前一个（类名仍是全局一张表）；这种情况下 `m1.X` 会明确报错，而不是静默给你另一个模块的 `X`。要并存就给其中一个改名。
+
 ```esc
 enum Color { RED, GREEN, BLUE }          # 0 1 2
 enum Level { LOW = 1, MID, HIGH = 10 }   # 1 2 10，后面的接着往上加
@@ -2208,7 +2251,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 
 判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
 其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。
-当前 `total 158 (negative 40) / pass 158 / fail 0`，116 个用例有基线（`libmodules`、`sysbuiltin`
+当前 `total 159 (negative 40) / pass 159 / fail 0`，117 个用例有基线（`libmodules`、`sysbuiltin`
 的输出含时间戳/临时路径，故意不建基线）。`test\modern2.esc` 演示 `?.`、`else if`、`try/finally`、
 前缀 `++`、可变参数、静态方法、`is`/`typeof` 和闭包；`test\newfeat3.esc`、`test\newfeat4.esc`、
 `test\oop3.esc`、`test\regexlib.esc` 覆盖容器方法、语法糖、访问器 / 运算符重载 / 抽象类和正则库；

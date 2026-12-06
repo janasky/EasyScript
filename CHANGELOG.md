@@ -2,6 +2,20 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.28.0 — 2026-12-06
+
+**模块命名空间里能用类了：`m.Point()` / `m.Point p = ...`**
+
+- `import "x.esc" as m` 之后，模块里的 `class` / `struct` 挂上别名（以前只挂函数和变量，
+  `m.Secret()` 直接报 `unknown dict method .Secret`）。构造、`init`、getter、类型标注、
+  参数/返回类型、`is` 判断、`m.C.staticField` 读写、泛型 `m.Box<int>(9)`、`namespace geo` 里的类
+  （`m.Vec()`）全部可用
+- `m.X` 只是写法，解析期还原成真类名：对象类型名仍是 `X`，跟裸名 `X` 是同一个类，不会出现两份
+- 模块写了 `export` 而某个类没导出时，`m.Hidden` 照样被挡住（报 `unknown dict method .Hidden`）
+- 已知限制：两个模块各自定义同名类时仍然后者覆盖前者（类名是全局一张表）；这种情况下 `m1.X`
+  会明确报错，不再静默返回另一个模块的同名类
+- 新增用例 `modclass.esc`（配套 `_mods/nscls.esc`），回归 159/159、IR 往返 8/8
+
 ## 0.27.0 — 2026-12-06
 
 **四项语法补齐 + 诊断走真解释器**
