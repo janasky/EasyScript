@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 29 个纯 `.esc` 标准库模块。
 
-当前版本 `0.29.1`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.30.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -31,7 +31,7 @@ Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static
 把 g++ 所在目录加到 PATH 就能直接双击运行。
 
 Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
-回归换成 `./run_all.sh`。两个平台跑同一套 165 个用例，CI 里 Windows 和 Ubuntu 都过。
+回归换成 `./run_all.sh`。两个平台跑同一套 166 个用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
@@ -110,7 +110,7 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
 ├─ lib/            29 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           165 个用例（122 正常 + 43 个 _error 负例）；baseline/ 是期望输出（120 个）；_mods/ 是 import 用的辅助模块
+├─ test/           166 个用例（123 正常 + 43 个 _error 负例）；baseline/ 是期望输出（121 个）；_mods/ 是 import 用的辅助模块
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
@@ -200,12 +200,15 @@ print(pick(null, "y"))   # y
 
 class Box {
     int? n = null            # 字段可空
-    str? tag
+    str? tag                 # 没写初值就是 null（不是 "" 也不是 0）
     func get() -> int? { return this.n }
 }
 var b = Box()
 print(b.n)           # null
+print("[", b.tag, "]")   # [ null ]
 ```
+
+变量同理：`int? a` / `str? b` 没写初值都是 `null`，`print(a == null)` 得 `true`。
 
 没写 `?` 的参数传 `null` 仍是老行为（按类型默认值，`int` 收 0），不会报错。
 
@@ -1907,7 +1910,20 @@ m.Point.made = 8                 # 写进去的是同一份（Point.made 也变 
 
 - `m.X` 只是个写法，解析时还原成真类名，所以对象类型名、`is`、参数/返回类型检查、静态字段都跟裸名 `X` 是同一个类，不会出现两份。
 - 模块写了 `export` 但没导出某个类时，`m.Hidden` 会报 `unknown dict method .Hidden`，跟函数一样被挡住。
-- 两个模块各自定义同名类时，后 `import` 的会覆盖前一个（类名仍是全局一张表）；这种情况下 `m1.X` 会明确报错，而不是静默给你另一个模块的 `X`。要并存就给其中一个改名。
+- **两个模块各自定义同名类时互不覆盖**：先 `import` 的那个保留裸名 `Point`，后 `import` 那个模块的类统一挂别名前缀（`b.Point`），`a.Point` / `b.Point` 各拿各的，`is` 也不会串。没有同名冲突时不会加前缀，行为跟以前一样。
+
+```esc
+# a.esc: class Point { int x = 1 }   b.esc: class Point { int y = 2 }
+import a.esc as a
+import b.esc as b
+
+a.Point p = a.Point()
+b.Point q = b.Point()
+print(p.x, q.y)                     # 1 2
+print(p is a.Point, p is b.Point)   # true false
+```
+
+模块自己的方法里写裸名 `Point()` / `-> Point` 仍然指本模块那个类（内部会补上别名前缀再查）。
 
 ```esc
 enum Color { RED, GREEN, BLUE }          # 0 1 2
@@ -2315,7 +2331,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 
 判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
 其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。
-当前 `total 165 (negative 43) / pass 165 / fail 0`，120 个用例有基线（`libmodules`、`sysbuiltin`
+当前 `total 166 (negative 43) / pass 166 / fail 0`，121 个用例有基线（`libmodules`、`sysbuiltin`
 的输出含时间戳/临时路径，故意不建基线）。`test\modern2.esc` 演示 `?.`、`else if`、`try/finally`、
 前缀 `++`、可变参数、静态方法、`is`/`typeof` 和闭包；`test\newfeat3.esc`、`test\newfeat4.esc`、
 `test\oop3.esc`、`test\regexlib.esc` 覆盖容器方法、语法糖、访问器 / 运算符重载 / 抽象类和正则库；
@@ -2330,7 +2346,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 `test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；
 `test\generic.esc` 覆盖泛型单态化（`T s = xs[0]` 能声明变量、`array<T>`、类名绑定 `pick<T>`、`type` 分辨 int/float）；
 `test\genericclass.esc` 覆盖泛型类/结构体（`Box<int>` / `Stack<T>` / `Pair<str, int>`）、泛型方法、显式类型实参、嵌套与 `is`、静态字段与泛型静态调用、方法体里构造自身泛型类型；`test\genericclass_error.esc` 报类型实参个数不对，`test\genericclass2_error.esc` 报显式实参与值冲突。
-`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）；`test\retfuncsig.esc` 覆盖带签名的 `-> func(int) -> int`（顶层 / 方法 / 返回类方法），两个负例分别覆盖参数个数对不上和返回非函数值；`test\importalias.esc` 覆盖 `import ... as str` 这类用类型关键字当别名；`test\genmethod.esc` 覆盖方法里的惰性 `yield`（`this` 字段在 `next()` 后写回、`for in` 边取边跑）。
+`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）；`test\retfuncsig.esc` 覆盖带签名的 `-> func(int) -> int`（顶层 / 方法 / 返回类方法），两个负例分别覆盖参数个数对不上和返回非函数值；`test\importalias.esc` 覆盖 `import ... as str` 这类用类型关键字当别名；`test\genmethod.esc` 覆盖方法里的惰性 `yield`（`this` 字段在 `next()` 后写回、`for in` 边取边跑）；`test\mod_sameclass.esc` 覆盖两个模块各自定义同名 `class Point`（各拿各的类、`is` 不串、模块内裸名仍指本模块）。
 
 新增用例：正常用例写 `test\xxx.esc`，故意报错的负例写 `test\xxx_error.esc`。
 重建全部基线：`run_all.ps1 -WriteBaseline`。`test\_mods\` 里是 `import` 用的辅助模块，不参与跑测。

@@ -1,0 +1,6 @@
+class Point {
+    int y = 2
+    func who() -> str { return "m2" }
+    func me() -> Point { return Point() }
+}
+func mk() -> Point { return Point() }

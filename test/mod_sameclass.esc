@@ -1,0 +1,17 @@
+# 两个模块各自定义 class Point：各挂各的名字，互不覆盖
+import _mods/same1.esc as a
+import _mods/same2.esc as b
+
+a.Point p = a.Point()
+b.Point q = b.Point()
+print(p.x, q.y)
+print(p is a.Point, p is b.Point)
+print(p.who(), q.who())
+
+a.Point r = a.mk()
+b.Point s = b.mk()
+print(r.x, s.y, r.who(), s.who())
+
+a.Point t = p.me()
+b.Point u = q.me()
+print(t.x, u.y, t.who(), u.who())

@@ -2202,6 +2202,94 @@ std::map<std::string, std::vector<std::pair<std::string, std::string>>> g_modCla
 // 别名 → 模块 key：还原 m.X 时确认那个类确实来自这个模块（两个模块同名类会覆盖，别静默拿错）
 std::map<std::string, std::string> g_modKeyOfAlias;
 
+// 模块 key → 类名前缀（"m2."）。两个模块各自定义同名类时，后导入那个模块的类统一挂别名前缀，
+// 两份都能活着：m1.Point / m2.Point 各拿各的，is 判断也不会串。
+std::map<std::string, std::string> g_modClassPrefix;
+// 当前正在解析的模块自己定义了哪些类名（裸名），用来判断类型描述里的名字要不要加前缀
+std::set<std::string> g_curModClassNames;
+
+// 把类型描述里的本模块类名加前缀：array<Point> → array<m2.Point>；已经是 m.X / geo.X 的不动
+static std::string addClassPrefix(const std::string &tn, const std::string &pre, const std::set<std::string> &names)
+{
+    std::string out;
+    size_t i = 0;
+    while (i < tn.size())
+    {
+        char c = tn[i];
+        if (isalpha((unsigned char)c) || c == '_')
+        {
+            size_t j = i;
+            while (j < tn.size() && (isalnum((unsigned char)tn[j]) || tn[j] == '_')) j++;
+            std::string word = tn.substr(i, j - i);
+            bool qualified = (i > 0 && tn[i - 1] == '.');
+            if (!qualified && names.count(word)) out += pre + word;
+            else out += word;
+            i = j;
+        }
+        else { out += c; i++; }
+    }
+    return out;
+}
+
+// 类型名最后一段（m1.Point → Point，geo.Vec → Vec）
+static std::string tailAfterDot(const std::string &s)
+{
+    size_t d = s.rfind('.');
+    return (d == std::string::npos) ? s : s.substr(d + 1);
+}
+
+// 扫源码里 class/struct 声明的类名（裸名，跳过注释）。只用来判断「会不会跟别的模块撞名」。
+static std::vector<std::string> scanDeclaredClassNames(const std::string &src)
+{
+    std::vector<std::string> out;
+    size_t i = 0, n = src.size();
+    while (i < n)
+    {
+        if (src[i] == '/' && i + 1 < n && src[i + 1] == '/')            // 行注释
+        {
+            while (i < n && src[i] != '\n') i++;
+            continue;
+        }
+        if (src[i] == '/' && i + 1 < n && src[i + 1] == '*')            // 块注释
+        {
+            i += 2;
+            while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) i++;
+            i = (i + 1 < n) ? i + 2 : n;
+            continue;
+        }
+        if (src[i] == '#')                                              // 行内指令 / 字符串里的 # 不影响：粗扫
+        {
+            while (i < n && src[i] != '\n') i++;
+            continue;
+        }
+        if (src[i] == '"' || src[i] == '\'')
+        {
+            char q = src[i++];
+            while (i < n && src[i] != q) { if (src[i] == '\\') i++; i++; }
+            i++;
+            continue;
+        }
+        bool isKw = (src.compare(i, 5, "class") == 0 || src.compare(i, 6, "struct") == 0);
+        if (isKw)
+        {
+            i += (src.compare(i, 5, "class") == 0) ? 5 : 6;
+            while (i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+            size_t e = i;
+            while (e < n && (isalnum((unsigned char)src[e]) || src[e] == '_')) e++;
+            if (e > i) out.push_back(src.substr(i, e - i));
+            i = e;
+            continue;
+        }
+        if (isalnum((unsigned char)src[i]) || src[i] == '_')
+        {
+            while (i < n && (isalnum((unsigned char)src[i]) || src[i] == '_')) i++;
+            continue;
+        }
+        i++;
+    }
+    return out;
+}
+
 // 枚举：名字 → 成员值集合。enum Color { RED } 之后 Color 能当类型标注用（Color c = Color.RED），
 // 赋值时校验值确实来自这个枚举。
 std::set<std::string> g_enumTypes;
@@ -2225,6 +2313,13 @@ const StructDef *findStructVis(const std::string &nm)
 // 块内写 Vec 也能找到（解析期靠 g_nsPrefix，方法体重放时靠当前类的全名 g_curClass）。
 const StructDef *findStruct(const std::string &nm)
 {
+    // 模块里的裸名：本模块的类挂了别名前缀（m2.Point），先按本模块找，再回退全表裸名
+    if (nm.find('.') == std::string::npos)
+    {
+        auto kp = g_modClassPrefix.find(curModCtx());
+        if (kp != g_modClassPrefix.end() && !kp->second.empty())
+            if (const StructDef *p = findStructVis(kp->second + nm)) return p;
+    }
     if (const StructDef *p = findStructVis(nm)) return p;
     if (nm.find('.') != std::string::npos)
     {
@@ -7865,10 +7960,26 @@ void importAsNamespace(const std::string &path, const std::string &alias, bool i
         std::string savedModKey = g_curModKey;
         g_scriptDir = dirOfPath(real);
         g_curModKey = key;
+        // 这个模块定义的类跟已导入模块的类重名 → 整模块的类都挂别名前缀，
+        // 否则后导入的会把前一个顶掉（类名是一张全局表，对象的类型也只是字符串）
+        bool needPrefix = false;
+        if (!alias.empty())
+        {
+            std::vector<std::string> decl = scanDeclaredClassNames(src);
+            g_curModClassNames.clear();
+            for (auto &cn : decl)
+            {
+                g_curModClassNames.insert(cn);
+                for (size_t i = 0; i < structs.size(); i++)
+                    if (structs[i].modKey != key && tailAfterDot(structs[i].name) == cn) { needPrefix = true; break; }
+            }
+        }
+        if (needPrefix) g_modClassPrefix[key] = alias + ".";
         Lexer sub(src);
         Parser ip(sub);
         ip.parseProgram();
         g_curModKey = savedModKey;
+        g_curModClassNames.clear();
         g_scriptDir = savedDir;
         g_errLine = savedErrLine;
         g_errCol = savedErrCol;
@@ -7898,7 +8009,8 @@ void importAsNamespace(const std::string &path, const std::string &alias, bool i
         for (size_t i = 0; i < structs.size(); i++)
         {
             if (structs[i].modKey != key) continue;
-            if (moduleHasExports(key) && !moduleExportsName(key, structs[i].name)) continue;
+            if (moduleHasExports(key) && !moduleExportsName(key, structs[i].name) &&
+                !moduleExportsName(key, tailAfterDot(structs[i].name))) continue;
             std::string full = structs[i].name;
             size_t dot = full.rfind('.');
             std::string member = (dot == std::string::npos) ? full : full.substr(dot + 1);
@@ -8717,6 +8829,7 @@ bool Parser::tryStructInit(Variant &out)
         if (has)                      o.fields[fnames[i]] = convByDecl(ftypes[i], args[i], nullable);
         else if (fHasDef[i])          o.fields[fnames[i]] = deepCopy(fDefs[i]);   // 每个实例各一份初值
         else if (ftypes[i] == TOK_ARRAY) o.fields[fnames[i]] = Variant(ArrayT{});   // array 字段没写初值：空数组，不是 0
+        else if (nullable)            o.fields[fnames[i]] = Variant::makeNull();    // str? tag 没写初值：null，不是 "0"
         else                          o.fields[fnames[i]] = convByDecl(ftypes[i], Variant(0LL), nullable);
     }
 
@@ -8999,12 +9112,35 @@ void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface)
 
     // 同名重复定义：后一个覆盖前一个
     sd.modKey = g_curModKey;                            // 记下来源模块：没 export 出去的类模块外看不见
+    std::string bareName = sd.name;                     // export 名单用裸名登记
+    {
+        auto itp = g_modClassPrefix.find(g_curModKey);
+        std::string pre = (itp == g_modClassPrefix.end()) ? std::string() : itp->second;
+        if (!pre.empty())
+        {
+            // 本模块有同名类被别的模块占了：自己的类统一改名成 别名.类名，两边都活着
+            sd.name = pre + bareName;
+            if (!sd.base.empty())
+            {
+                const StructDef *bp = findStructRaw(sd.base);
+                std::string tn = tailAfterDot(sd.base);
+                if (g_curModClassNames.count(tn) && (!bp || bp->modKey != g_curModKey)) sd.base = pre + tn;
+            }
+            for (auto &b : sd.bases) b = addClassPrefix(b, pre, g_curModClassNames);
+            for (auto &ft : sd.fieldTypeNames) ft = addClassPrefix(ft, pre, g_curModClassNames);
+            for (auto &m : sd.methods)
+            {
+                for (auto &pt : m.paramTypeName) pt = addClassPrefix(pt, pre, g_curModClassNames);
+                m.retTypeName = addClassPrefix(m.retTypeName, pre, g_curModClassNames);
+            }
+        }
+    }
     size_t idx = structs.size();
     for (size_t i = 0; i < structs.size(); i++)
         if (structs[i].name == sd.name) { idx = i; break; }
     if (idx == structs.size()) structs.push_back(sd);
     else structs[idx] = sd;
-    noteExportName(sd.name);
+    noteExportName(bareName);
 
     // interface / abstract 类：没实现完的抽象方法留在自己身上，继续传给子类
     if (sd.isAbstract || sd.isInterface) structs[idx].isAbstract = true;
@@ -15338,7 +15474,8 @@ void Parser::parseStmt()
             {
                 if (k < dvals.size()) { dfl.push_back(convDecl(dvals[k])); continue; }
                 Variant def(0LL);
-                if (declType == TOK_FLOAT) def = Variant(0.0);
+                if (nullableDecl) def = Variant::makeNull();      // int? a／str? b 没写初值：null
+                else if (declType == TOK_FLOAT) def = Variant(0.0);
                 else if (declType == TOK_STR) def = Variant(std::string());
                 else if (declType == TOK_CHR) def = Variant::makeChar("");
                 else if (declType == TOK_DICT) def = Variant::makeDict(DictT{});
@@ -18093,7 +18230,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.29.1";
+static const char *ESC_VERSION = "0.30.0";
 
 static void printUsage()
 {
