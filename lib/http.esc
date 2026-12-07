@@ -1,0 +1,450 @@
+# EasyScript HTTP 协议工具库
+# import "../lib/http.esc" as http
+#
+# 解释器本身没有 socket，这个库不发真实网络请求，只做协议侧的活：
+#   - URL 拆解 / 拼装（scheme user pass host port path query hash）
+#   - 查询串、表单编解码（application/x-www-form-urlencoded）
+#   - HTTP 请求报文与响应报文的构造 / 解析
+#   - 状态码文案、Cookie（Set-Cookie 解析、Cookie 头拼装）
+#   - toCurl() 把请求翻译成 curl 命令，真发请求交给系统 curl
+#
+#   dict r = http.parseResponse(raw)      # raw 是 curl -i 抓回来的全文
+#   print(r["status"], http.header(r["headers"], "content-type"))
+
+import "../lib/str.esc" as str
+import "../lib/codec.esc" as codec
+
+# ---------------------------------------------------------------- URL
+
+func defaultPort(str scheme) -> int {
+    str s = str.lower(scheme)
+    if s == "http" { return 80 }
+    if s == "https" { return 443 }
+    return 0
+}
+
+# "https://u:p@host:8443/a/b?x=1#f" -> dict
+func parseUrl(str url) -> dict {
+    dict u = { "scheme": "", "user": "", "pass": "", "host": "",
+               "port": 0, "path": "/", "query": "", "hash": "", "raw": url }
+    str rest = str.trim(url)
+    int p = rest.find("://")
+    if p >= 0 {
+        u["scheme"] = rest[0:p]
+        rest = rest[p + 3:rest.len()]
+    }
+    int h = rest.find("#")
+    if h >= 0 {
+        u["hash"] = rest[h + 1:rest.len()]
+        rest = rest[0:h]
+    }
+    int q = rest.find("?")
+    if q >= 0 {
+        u["query"] = rest[q + 1:rest.len()]
+        rest = rest[0:q]
+    }
+    int slash = rest.find("/")
+    str auth = rest
+    if slash >= 0 {
+        auth = rest[0:slash]
+        u["path"] = rest[slash:rest.len()]
+    }
+    int at = auth.find("@")
+    if at >= 0 {
+        str ui = auth[0:at]
+        auth = auth[at + 1:auth.len()]
+        int c = ui.find(":")
+        if c >= 0 {
+            u["user"] = ui[0:c]
+            u["pass"] = ui[c + 1:ui.len()]
+        } else {
+            u["user"] = ui
+        }
+    }
+    int co = _lastIndexOf(auth, ":")
+    if co >= 0 {
+        str ps = auth[co + 1:auth.len()]
+        if str.isDigits(ps) {
+            u["port"] = _toInt(ps)
+            auth = auth[0:co]
+        }
+    }
+    u["host"] = auth
+    if u["path"] == "" { u["path"] = "/" }
+    return u
+}
+
+# 没写端口的数字就自己转，避免 str.toInt 抛异常
+func _toInt(str s) -> int {
+    int n = 0
+    int i = 0
+    while i < s.len() {
+        int c = ord(s[i:i + 1]) - 48
+        if c < 0 || c > 9 { return 0 }
+        n = n * 10 + c
+        i++
+    }
+    return n
+}
+
+# 末尾查一次子串（字符串没有 rfind）
+func _lastIndexOf(str s, str sub) -> int {
+    int found = -1
+    int i = 0
+    while i + sub.len() <= s.len() {
+        if s[i:i + sub.len()] == sub { found = i }
+        i++
+    }
+    return found
+}
+
+func buildUrl(dict u) -> str {    str scheme = format("%s", u["scheme"])
+    str host = format("%s", u["host"])
+    int port = 0
+    if u.has("port") { port = u["port"] }
+    str out = ""
+    if scheme != "" { out = scheme + "://" }
+    str user = ""
+    if u.has("user") { user = format("%s", u["user"]) }
+    if user != "" {
+        out = out + user
+        str pw = ""
+        if u.has("pass") { pw = format("%s", u["pass"]) }
+        if pw != "" { out = out + ":" + pw }
+        out = out + "@"
+    }
+    out = out + host
+    if port != 0 && port != defaultPort(scheme) { out = out + format(":%d", port) }
+    str path = "/"
+    if u.has("path") && format("%s", u["path"]) != "" { path = format("%s", u["path"]) }
+    if path[0:1] != "/" { path = "/" + path }
+    out = out + path
+    str query = ""
+    if u.has("query") { query = format("%s", u["query"]) }
+    if query != "" { out = out + "?" + query }
+    str hash = ""
+    if u.has("hash") { hash = format("%s", u["hash"]) }
+    if hash != "" { out = out + "#" + hash }
+    return out
+}
+
+# ------------------------------------------------------- query / form
+
+# dict、或 {"k": "v"} 这类键值，编码成 a=1&b=2；数组值展开成 a=1&a=2
+func queryEncode(dict q) -> str {
+    array parts = {}
+    array ks = q.keys()
+    int i = 0
+    while i < ks.len() {
+        var v = q[ks[i]]
+        if type(v) == "array" {
+            array items = v
+            int j = 0
+            while j < items.len() {
+                parts.push(codec.urlEncode(ks[i]) + "=" + codec.urlEncode(format("%s", items[j])))
+                j++
+            }
+        } else {
+            parts.push(codec.urlEncode(ks[i]) + "=" + codec.urlEncode(format("%s", v)))
+        }
+        i++
+    }
+    return parts.join("&")
+}
+
+# 保序的键值对数组：{{"k", "v"}, ...}，重复 key 也留得住
+func parseQuery(str qs) -> array {
+    array out = {}
+    str s = qs
+    if s[0:1] == "?" { s = s[1:s.len()] }
+    array parts = s.split("&")
+    int i = 0
+    while i < parts.len() {
+        str seg = parts[i]
+        if seg != "" {
+            int eq = seg.find("=")
+            if eq >= 0 {
+                out.push({ codec.urlDecode(seg[0:eq]), codec.urlDecode(seg[eq + 1:seg.len()]) })
+            } else {
+                out.push({ codec.urlDecode(seg), "" })
+            }
+        }
+        i++
+    }
+    return out
+}
+
+func buildQuery(array pairs) -> str {
+    array parts = {}
+    int i = 0
+    while i < pairs.len() {
+        array kv = pairs[i]
+        parts.push(codec.urlEncode(format("%s", kv[0])) + "=" + codec.urlEncode(format("%s", kv[1])))
+        i++
+    }
+    return parts.join("&")
+}
+
+# 重复 key 后者覆盖前者，够用
+func queryDecode(str qs) -> dict {
+    array pairs = parseQuery(qs)
+    dict out = {}
+    int i = 0
+    while i < pairs.len() {
+        array kv = pairs[i]
+        out[kv[0]] = kv[1]
+        i++
+    }
+    return out
+}
+
+func formEncode(dict d) -> str { return queryEncode(d) }
+func formDecode(str s) -> dict { return queryDecode(s) }
+
+# ------------------------------------------------------------ 报文
+
+func statusText(int code) -> str {
+    if code == 100 { return "Continue" }
+    if code == 101 { return "Switching Protocols" }
+    if code == 200 { return "OK" }
+    if code == 201 { return "Created" }
+    if code == 202 { return "Accepted" }
+    if code == 204 { return "No Content" }
+    if code == 206 { return "Partial Content" }
+    if code == 301 { return "Moved Permanently" }
+    if code == 302 { return "Found" }
+    if code == 303 { return "See Other" }
+    if code == 304 { return "Not Modified" }
+    if code == 307 { return "Temporary Redirect" }
+    if code == 308 { return "Permanent Redirect" }
+    if code == 400 { return "Bad Request" }
+    if code == 401 { return "Unauthorized" }
+    if code == 403 { return "Forbidden" }
+    if code == 404 { return "Not Found" }
+    if code == 405 { return "Method Not Allowed" }
+    if code == 408 { return "Request Timeout" }
+    if code == 409 { return "Conflict" }
+    if code == 413 { return "Payload Too Large" }
+    if code == 415 { return "Unsupported Media Type" }
+    if code == 418 { return "I'm a teapot" }
+    if code == 422 { return "Unprocessable Entity" }
+    if code == 429 { return "Too Many Requests" }
+    if code == 500 { return "Internal Server Error" }
+    if code == 501 { return "Not Implemented" }
+    if code == 502 { return "Bad Gateway" }
+    if code == 503 { return "Service Unavailable" }
+    if code == 504 { return "Gateway Timeout" }
+    if code >= 100 && code < 200 { return "Informational" }
+    if code >= 200 && code < 300 { return "Success" }
+    if code >= 300 && code < 400 { return "Redirection" }
+    if code >= 400 && code < 500 { return "Client Error" }
+    if code >= 500 { return "Server Error" }
+    return "Unknown"
+}
+
+func _headerLines(dict headers) -> str {
+    str out = ""
+    array ks = headers.keys()
+    int i = 0
+    while i < ks.len() {
+        out = out + ks[i] + ": " + format("%s", headers[ks[i]]) + "\r\n"
+        i++
+    }
+    return out
+}
+
+# 拼一个完整的 HTTP/1.1 请求报文；headers 里没有 Host 就自动补，body 非空补 Content-Length
+func buildRequest(str method, str url, dict headers, str body) -> str {
+    dict u = parseUrl(url)
+    str m = str.upper(method)
+    str path = format("%s", u["path"])
+    str query = format("%s", u["query"])
+    if query != "" { path = path + "?" + query }
+    dict h = headers
+    if header(h, "host") == "" {
+        str hp = format("%s", u["host"])
+        int port = u["port"]
+        if port != 0 && port != defaultPort(format("%s", u["scheme"])) { hp = hp + format(":%d", port) }
+        h["Host"] = hp
+    }
+    if body.len() > 0 && header(h, "content-length") == "" {
+        h["Content-Length"] = body.len()
+    }
+    str out = m + " " + path + " HTTP/1.1\r\n" + _headerLines(h) + "\r\n" + body
+    return out
+}
+
+# 大小写不敏感取头
+func header(dict headers, str name) -> str {
+    str want = str.lower(str.trim(name))
+    array ks = headers.keys()
+    int i = 0
+    while i < ks.len() {
+        if str.lower(ks[i]) == want { return format("%s", headers[ks[i]]) }
+        i++
+    }
+    return ""
+}
+
+# 状态行 + 头 + 空行 + 正文；同时兼容 \r\n 和 \n
+func _splitHeadBody(str raw) -> array {
+    int p = raw.find("\r\n\r\n")
+    if p >= 0 { return { raw[0:p], raw[p + 4:raw.len()] } }
+    p = raw.find("\n\n")
+    if p >= 0 { return { raw[0:p], raw[p + 2:raw.len()] } }
+    return { raw, "" }
+}
+
+func _parseHead(str head) -> array {
+    array lines = str.splitLines(head)
+    array kv = {}
+    int i = 1
+    while i < lines.len() {
+        str line = lines[i]
+        if line.len() > 0 && line[0:1] != " " && line[0:1] != "\t" {
+            int c = line.find(":")
+            if c > 0 {
+                kv.push({ str.trim(line[0:c]), str.trim(line[c + 1:line.len()]) })
+            }
+        } else if line.len() > 0 && kv.len() > 0 {
+            array last = kv[kv.len() - 1]
+            kv[kv.len() - 1] = { last[0], last[1] + " " + str.trim(line) }
+        }
+        i++
+    }
+    return { lines, kv }
+}
+
+# "HTTP/1.1 200 OK\r\nContent-Type: ...\r\n\r\n{...}"
+func parseResponse(str raw) -> dict {
+    array hb = _splitHeadBody(raw)
+    array ph = _parseHead(hb[0])
+    array lines = ph[0]
+    array kv = ph[1]
+    str status = str.trim(lines[0])
+    str version = ""
+    int code = 0
+    str reason = ""
+    if status.len() > 0 {
+        array sp = status.split(" ")
+        version = sp[0]
+        if sp.len() > 1 { code = _toInt(sp[1]) }
+        if sp.len() > 2 { reason = status[version.len() + 1 + sp[1].len() + 1:status.len()] }
+    }
+    dict headers = {}
+    int i = 0
+    while i < kv.len() {
+        array e = kv[i]
+        str key = e[0]
+        str val = e[1]
+        if header(headers, key) != "" { val = header(headers, key) + ", " + val }
+        headers[key] = val
+        i++
+    }
+    if reason.len() > 0 && code == 0 { code = _toInt(reason.split(" ")[0]) }
+    return { "version": version, "status": code, "reason": reason,
+             "headers": headers, "body": hb[1], "raw": raw }
+}
+
+# 反过来：解析一个请求报文（写服务端 / 抓包时有用）
+func parseRequest(str raw) -> dict {
+    array hb = _splitHeadBody(raw)
+    array ph = _parseHead(hb[0])
+    array lines = ph[0]
+    array kv = ph[1]
+    str rl = str.trim(lines[0])
+    array sp = rl.split(" ")
+    str method = ""
+    str target = ""
+    str version = ""
+    if sp.len() > 0 { method = sp[0] }
+    if sp.len() > 1 { target = sp[1] }
+    if sp.len() > 2 { version = sp[2] }
+    str path = target
+    str query = ""
+    int q = target.find("?")
+    if q >= 0 {
+        path = target[0:q]
+        query = target[q + 1:target.len()]
+    }
+    dict headers = {}
+    int i = 0
+    while i < kv.len() {
+        array e = kv[i]
+        headers[e[0]] = e[1]
+        i++
+    }
+    return { "method": method, "target": target, "path": path, "query": queryDecode(query),
+             "version": version, "headers": headers, "body": hb[1] }
+}
+
+# ------------------------------------------------------------ Cookie
+
+# "sid=abc; Path=/; HttpOnly; Max-Age=3600; Secure; SameSite=Lax"
+func parseSetCookie(str line) -> dict {
+    array segs = line.split(";")
+    dict out = { "name": "", "value": "", "path": "", "domain": "",
+                 "maxAge": -1, "secure": 0, "httpOnly": 0, "sameSite": "", "expires": "" }
+    int i = 0
+    while i < segs.len() {
+        str seg = str.trim(segs[i])
+        if i == 0 {
+            int eq = seg.find("=")
+            if eq >= 0 {
+                out["name"] = str.trim(seg[0:eq])
+                out["value"] = str.trim(seg[eq + 1:seg.len()])
+            } else {
+                out["name"] = seg
+            }
+        } else if seg != "" {
+            int eq = seg.find("=")
+            str key = seg
+            str val = ""
+            if eq >= 0 {
+                key = str.trim(seg[0:eq])
+                val = str.trim(seg[eq + 1:seg.len()])
+            }
+            str low = str.lower(key)
+            if low == "path" { out["path"] = val }
+            else if low == "domain" { out["domain"] = str.lower(val) }
+            else if low == "max-age" { out["maxAge"] = _toInt(val) }
+            else if low == "expires" { out["expires"] = val }
+            else if low == "samesite" { out["sameSite"] = val }
+            else if low == "secure" { out["secure"] = 1 }
+            else if low == "httponly" { out["httpOnly"] = 1 }
+        }
+        i++
+    }
+    return out
+}
+
+# {"sid": "abc", "lang": "zh"} -> "sid=abc; lang=zh"
+func cookieHeader(dict jar) -> str {
+    array parts = {}
+    array ks = jar.keys()
+    int i = 0
+    while i < ks.len() {
+        parts.push(format("%s=%s", ks[i], jar[ks[i]]))
+        i++
+    }
+    return parts.join("; ")
+}
+
+# ------------------------------------------------------------- curl
+
+func _shq(str s) -> str {
+    return "'" + s.replace("'", "'\\''") + "'"
+}
+
+# 翻译成一条 curl 命令，交给系统真去发
+func toCurl(str method, str url, dict headers, str body) -> str {
+    str out = "curl -sS -i -X " + str.upper(method) + " " + _shq(url)
+    array ks = headers.keys()
+    int i = 0
+    while i < ks.len() {
+        out = out + " -H " + _shq(format("%s: %s", ks[i], headers[ks[i]]))
+        i++
+    }
+    if body.len() > 0 { out = out + " --data-binary " + _shq(body) }
+    return out
+}

@@ -6377,9 +6377,20 @@ public:
 
     // 配合 lex.pos 回滚：把录制缓冲截回标记点，避免重读的 token 被记两遍
     std::vector<size_t> recSizes;
-    void markRecord() { recSizes.clear(); for (auto f : lex.recFrames) recSizes.push_back(f->size()); }
+    std::vector<std::vector<size_t>> recStack;   // 嵌套的 markRecord 各占一层：内层探测不能把外层的标记冲掉
+    void markRecord()
+    {
+        recSizes.clear();
+        for (auto f : lex.recFrames) recSizes.push_back(f->size());
+        recStack.push_back(recSizes);
+    }
     void rollbackRecord()
     {
+        if (!recStack.empty())
+        {
+            recSizes = recStack.back();
+            recStack.pop_back();
+        }
         if (lex.recFrames.size() != recSizes.size()) return;
         for (size_t i = 0; i < recSizes.size(); i++) lex.recFrames[i]->resize(recSizes[i]);
     }
@@ -18230,7 +18241,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.31.0";
+static const char *ESC_VERSION = "0.32.0";
 
 static void printUsage()
 {

@@ -1,0 +1,41 @@
+# lib/ini.esc：INI 解析 / 取值 / 改写 / 回写，含引号、注释、顶层键
+import "../lib/ini.esc" as ini
+
+str text = "; 注释行\napp_name = demo   ; 行尾注释\ndebug = true\nempty =\n\n[db]\nhost = localhost\nport = 5432\npass = \"p ; a # b\"\npath = \"C:\\\\data\\\\x\"\n\n[log]\nlevel = info\nlevel = warn\n"
+
+dict cfg = ini.parse(text)
+print("top:", ini.get(cfg, "", "app_name", "?"), ini.getBool(cfg, "", "debug", 0))
+print("empty:", "[" + ini.get(cfg, "", "empty", "?") + "]")
+print("db:", ini.get(cfg, "db", "host", "?"), ini.getInt(cfg, "db", "port", 0))
+print("quoted:", ini.get(cfg, "db", "pass", "?"))
+print("escape:", ini.get(cfg, "db", "path", "?"))
+print("dup key:", ini.get(cfg, "log", "level", "?"))
+print("missing:", ini.get(cfg, "db", "nope", "dflt"), ini.has(cfg, "db", "nope"), ini.getInt(cfg, "no", "x", 7))
+print("sections:", ini.sections(cfg))
+print("keysOf:", ini.keysOf(cfg, "db"), ini.keysOf(cfg, "none"))
+print("bool:", ini.getBool(cfg, "log", "level", 3), ini.getBool(cfg, "", "debug", 0))
+
+ini.set(cfg, "db", "port", 5433)
+ini.set(cfg, "cache", "ttl", 60)
+ini.set(cfg, "", "debug", false)
+print("after set:", ini.getInt(cfg, "db", "port", 0), ini.get(cfg, "cache", "ttl", "?"), ini.get(cfg, "db", "x", "?"))
+print("set new key:", ini.keysOf(cfg, "cache"))
+ini.removeKey(cfg, "db", "host")
+print("after remove:", ini.keysOf(cfg, "db"), ini.has(cfg, "db", "host"))
+
+str out = ini.encode(cfg)
+print("--- encode ---")
+print(out)
+dict back = ini.parse(out)
+print("roundtrip:", ini.get(back, "db", "port", "?"), ini.get(back, "cache", "ttl", "?"))
+print("roundtrip quoted:", ini.get(back, "db", "pass", "?"))
+print("roundtrip escape:", ini.get(back, "db", "path", "?"))
+print("roundtrip empty file:", ini.parse("") , ini.sections(ini.parse("")))
+
+str tmp = "_ini_tmp.ini"
+print("save:", ini.save(back, tmp), exists(tmp))
+dict fromFile = ini.parseFile(tmp)
+print("parseFile:", ini.get(fromFile, "db", "port", "?"), ini.get(fromFile, "log", "level", "?"))
+print("parseFile missing:", ini.parseFile("_no_such.ini"), ini.sections(ini.parseFile("_no_such.ini")))
+removeFile(tmp)
+print("cleaned:", exists(tmp) == 0)

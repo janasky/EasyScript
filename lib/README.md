@@ -43,6 +43,8 @@ import "xxx.esc" as 别名            # 只给文件名：会自动搜 脚本目
 | store.esc | 一个 JSON 文件当键值库 | open(path) → pathOf/get(st,k,默认值)/set/has/keys/count/incr/pushItem/remove/merge/save/saveAs/drop（save 先写 .tmp 再改名） |
 | table.esc | 表格（行列表） | fromRows/fromDicts/toDicts/headers/rows/count/colIndex/col/cell/copyOf/where/filter/sortBy(稳定，数字按数值比)/sumOf/avgOf/maxOf/minOf/groupCount/addColumn/toCsv/fromCsv |
 | date.esc | 日期运算（儒略日实现，不依赖 time.esc） | isLeap/daysInMonth/jdnOf/fromJdn/partsOf/nowTs/todayTs/parseDate/strOf/stampOf/yearOf/monthOf/dayOf/hourOf/dayOfWeek(1=周一)/startOfDay/startOfMonth/endOfMonth/startOfWeek/addDays/addMonths(压月末)/dayOfYear/diffDays/diffParts/ago |
+| ini.esc | INI 配置读写 | parse/parseFile/get/getInt/getBool/has/set/removeKey/sections/keysOf/encode/save（顶层键在 `""` 下；值含 `;` `#` `=` 或首尾空格时自动加引号，引号内支持 `\n` `\t` `\\`） |
+| http.esc | HTTP 协议侧（解释器无 socket，不发真实请求） | parseUrl/buildUrl/queryEncode/queryDecode/parseQuery/buildQuery/formEncode/formDecode/statusText/buildRequest/parseRequest/parseResponse/header/parseSetCookie/cookieHeader/toCurl |
 
 ## 用法示例
 

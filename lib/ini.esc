@@ -1,0 +1,220 @@
+# EasyScript INI 配置库
+# import "../lib/ini.esc" as ini
+# import "ini.esc" as ini
+#
+#   dict cfg = ini.parseFile("app.ini")
+#   print(ini.get(cfg, "db", "host", "localhost"))
+#   print(ini.getInt(cfg, "db", "port", 5432))
+#   ini.set(cfg, "db", "port", 5433)
+#   ini.save(cfg, "app.ini")
+#
+# 认的写法：[section]、key = value、; 和 # 开头的注释、空行、值两边的引号、
+# 重复 key 后者覆盖前者、没有 section 的 key 落在顶层（section 名是空串）。
+
+import "../lib/str.esc" as str
+
+# 去掉行尾注释：值里带引号就不动（"a ; b" 保留）
+func stripComment(str line) -> str {
+    int i = 0
+    bool inS = false
+    bool inD = false
+    while i < line.len() {
+        str c = line[i:i + 1]
+        if c == "'" && inD == false { inS = (inS == false) }
+        else if c == "\"" && inS == false { inD = (inD == false) }
+        else if (c == ";" || c == "#") && inS == false && inD == false { return line[0:i] }
+        i++
+    }
+    return line
+}
+
+# 去掉值两边的引号，并处理 \" \\ \n \t
+func unquote(str v) -> str {
+    str s = str.trim(v)
+    if s.len() >= 2 {
+        str a = s[0:1]
+        str b = s[s.len() - 1:s.len()]
+        if (a == "\"" && b == "\"") || (a == "'" && b == "'") {
+            str inner = s[1:s.len() - 1]
+            str out = ""
+            int i = 0
+            while i < inner.len() {
+                str c = inner[i:i + 1]
+                if c == "\\" && i + 1 < inner.len() {
+                    str n = inner[i + 1:i + 2]
+                    if n == "n" { out = out + "\n" }
+                    else if n == "t" { out = out + "\t" }
+                    else if n == "\\" { out = out + "\\" }
+                    else { out = out + n }
+                    i = i + 2
+                } else {
+                    out = out + c
+                    i++
+                }
+            }
+            return out
+        }
+    }
+    return s
+}
+
+# 文本 -> {section: {key: value}}；顶层 key 放在 "" 里
+func parse(str text) -> dict {
+    dict root = {}
+    str cur = ""
+    array lines = str.splitLines(text)
+    int i = 0
+    while i < lines.len() {
+        str raw = lines[i]
+        str line = str.trim(stripComment(raw))
+        if line.len() > 0 {
+            if line[0:1] == "[" {
+                int close = line.find("]")
+                if close < 0 { close = line.len() }
+                str name = str.trim(line[1:close])
+                cur = name
+                if root.has(cur) == false { root[cur] = {} }
+            } else {
+                int eq = line.find("=")
+                if eq < 0 { eq = line.find(":") }
+                if eq > 0 {
+                    str k = str.trim(line[0:eq])
+                    str v = unquote(line[eq + 1:line.len()])
+                    if k.len() > 0 {
+                        if root.has(cur) == false { root[cur] = {} }
+                        dict sec = root[cur]
+                        sec[k] = v
+                        root[cur] = sec
+                    }
+                }
+            }
+        }
+        i++
+    }
+    return root
+}
+
+func parseFile(str path) -> dict {
+    if exists(path) == 0 { return {} }
+    return parse(readText(path))
+}
+
+func get(dict root, str section, str key, str def) -> str {
+    if root.has(section) == 0 { return def }
+    dict sec = root[section]
+    if sec.has(key) == 0 { return def }
+    return format("%s", sec[key])
+}
+
+func getInt(dict root, str section, str key, int def) -> int {
+    str v = get(root, section, key, "")
+    if v == "" { return def }
+    int n = 0
+    try { n = str.toInt(v) } catch (e) { return def }
+    return n
+}
+
+func getBool(dict root, str section, str key, int def) -> int {
+    str v = str.lower(get(root, section, key, ""))
+    if v == "" { return def }
+    if v == "1" || v == "true" || v == "yes" || v == "on" { return 1 }
+    if v == "0" || v == "false" || v == "no" || v == "off" { return 0 }
+    return def
+}
+
+func has(dict root, str section, str key) -> int {
+    if root.has(section) == 0 { return 0 }
+    dict sec = root[section]
+    return sec.has(key)
+}
+
+func set(dict root, str section, str key, var value) -> void {
+    if root.has(section) == 0 { root[section] = {} }
+    dict sec = root[section]
+    sec[key] = value
+    root[section] = sec
+}
+
+func removeKey(dict root, str section, str key) -> void {
+    if root.has(section) == 0 { return }
+    dict sec = root[section]
+    sec.remove(key)
+    root[section] = sec
+}
+
+func sections(dict root) -> array {
+    array all = root.keys()
+    array out = {}
+    int i = 0
+    while i < all.len() {
+        if all[i] != "" { out.push(all[i]) }
+        i++
+    }
+    return out
+}
+
+func keysOf(dict root, str section) -> array {
+    if root.has(section) == 0 { return {} }
+    dict sec = root[section]
+    return sec.keys()
+}
+
+# 值里有换行 / 首尾空格 / 以 ; # 开头，就加引号
+func needQuote(str v) -> int {
+    if v.len() == 0 { return 0 }
+    if v != str.trim(v) { return 1 }
+    str c = v[0:1]
+    if c == ";" || c == "#" || c == "\"" || c == "'" { return 1 }
+    if v.find("\n") >= 0 { return 1 }
+    if v.find(";") >= 0 || v.find("#") >= 0 || v.find("=") >= 0 { return 1 }
+    if v[0:1] == " " || v[v.len() - 1:v.len()] == " " { return 1 }
+    return 0
+}
+
+func encode(dict root) -> str {
+    str out = ""
+    array top = root.keys()
+    array secs = {}
+    int i = 0
+    while i < top.len() {
+        if top[i] == "" { i++   continue }
+        secs.push(top[i])
+        i++
+    }
+    secs.sort()
+    # 顶层键先写
+    if root.has("") {
+        dict topSec = root[""]
+        array ks = topSec.keys()
+        int j = 0
+        while j < ks.len() {
+            str v = format("%s", topSec[ks[j]])
+            if needQuote(v) == 1 { out = out + format("%s = \"%s\"\n", ks[j], v) }
+            else { out = out + format("%s = %s\n", ks[j], v) }
+            j++
+        }
+        if ks.len() > 0 { out = out + "\n" }
+    }
+    int s = 0
+    while s < secs.len() {
+        str name = secs[s]
+        if out.len() > 0 && out[out.len() - 1:out.len()] != "\n" { out = out + "\n" }
+        out = out + format("[%s]\n", name)
+        dict sec = root[name]
+        array ks = sec.keys()
+        int j = 0
+        while j < ks.len() {
+            str v = format("%s", sec[ks[j]])
+            if needQuote(v) == 1 { out = out + format("%s = \"%s\"\n", ks[j], v) }
+            else { out = out + format("%s = %s\n", ks[j], v) }
+            j++
+        }
+        out = out + "\n"
+        s++
+    }
+    return out
+}
+
+func save(dict root, str path) -> int {
+    return writeFile(path, encode(root))
+}

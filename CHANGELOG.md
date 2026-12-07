@@ -2,6 +2,26 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.32.0 — 2026-12-07
+
+**修复两处解析器的录制缓存 bug + 新增 2 个标准库（库从 34 个到 36 个）**
+
+- 修 `模块函数体里 a[变量].方法(参数)` 报 `missing ]`：`Parser::markRecord()` 原来用单个
+  `recSizes` 存录制游标，嵌套调用 markRecord 会把外层标记冲掉，回放 token 流时同一段被记两遍，
+  `tryAssign` 读到错位的 `[`。改成栈式 `recStack`（进一层压一层，回滚弹一层），
+  表达式探测和类路径扫描的嵌套标记各归各位
+- 顺带修好「跨模块调用后被调模块函数里的局部数组失效」（同一个根因：回放错位导致变量声明被跳过，
+  之前 `lib/date.esc` 被迫放弃依赖 `lib/time.esc` 就是因为这个）
+- `lib/ini.esc` —— INI 配置读写：`parse` `parseFile` `get` `getInt` `getBool` `has` `set`
+  `removeKey` `sections` `keysOf` `encode` `save`。认 `[section]`、`k=v` / `k: v`、`;` `#` 注释
+  （引号里的不算）、行尾注释、引号与 `\n` `\t` `\\` 转义、重复键后者覆盖；`encode` 对含 `;` `#` `=`
+  或首尾空格的值自动加引号，`encode → parse` 往返一致
+- `lib/http.esc` —— HTTP 协议侧工具（解释器没有 socket，不发真实请求）：`parseUrl` `buildUrl`
+  （scheme/user/pass/host/port/path/query/hash 全拆全装，默认端口省略）、`queryEncode`
+  `queryDecode` `parseQuery`（保序、留得住重复键）`buildQuery` `formEncode` `formDecode`、
+  `statusText`、`buildRequest` `parseRequest` `parseResponse`（CRLF 与纯 LF 都认、同名头合并、
+  折行头续接）、`header`（大小写不敏感）、`parseSetCookie` `cookieHeader`、`toCurl`
+- 新增用例 `test/libini.esc`、`test/libhttp.esc` 与各自基线，回归从 171 个到 173 个
 ## 0.31.0 — 2026-12-06
 
 **新增 5 个标准库：hash / store / uuid / table / date（库从 29 个到 34 个）**

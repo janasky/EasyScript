@@ -1,0 +1,39 @@
+top: demo 1
+empty: []
+db: localhost 5432
+quoted: p ; a # b
+escape: C:\data\x
+dup key: warn
+missing: dflt 0 7
+sections: [db, log]
+keysOf: [host, port, pass, path] []
+bool: 3 1
+after set: 5433 60 ?
+set new key: [ttl]
+after remove: [port, pass, path] 0
+--- encode ---
+app_name = demo
+debug = false
+empty = 
+
+[cache]
+ttl = 60
+
+[db]
+port = 5433
+pass = "p ; a # b"
+path = C:\data\x
+
+[log]
+level = warn
+
+
+roundtrip: 5433 60
+roundtrip quoted: p ; a # b
+roundtrip escape: C:\data\x
+roundtrip empty file: {} []
+save: 1 true
+parseFile: 5433 warn
+parseFile missing: {} []
+true
+cleaned: true

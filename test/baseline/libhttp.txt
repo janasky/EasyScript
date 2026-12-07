@@ -1,0 +1,24 @@
+url: https user pw api.example.com 8443 /v1/items page=2&q=1 top
+rebuild: https://user:pw@api.example.com:8443/v1/items?page=2&q=1#top
+default port: http://a.com/x https://a.com/x
+plain: a.com:9000/p
+empty path: http://a.com/ /
+queryEncode: a=1&b=x%20y&c=%E4%B8%AD%E6%96%87
+queryEncode arr: id=1&id=2
+queryDecode: {a: 1, b: x y, c: 中文, d: }
+pairs: [[a, 1], [a, 2], [b, ]] a=1&a=2&b=
+form: k=v%20v {k: v v}
+req head len: 91
+req hex: 504f5354202f76312f793f6b3d3120485454502f312e310d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6a736f6e0d0a486f73743a206170692e782e636f6d0d0a436f6e74656e742d4c656e6774683a2037
+req crlf count: 4
+parseRequest: POST /v1/y {k: 1} body: {"n":1} len: 7
+get no body: GET
+resp: HTTP/1.1 404 Not Found body: no!
+header case: text/plain 1, 2 
+lf only: 204
+status text: Continue Created Moved Permanently I'm a teapot Service Unavailable Server Error
+cookie: sid abc /app .x.com 3600 1 1 Lax
+cookie short: lang -1
+cookieHeader: sid=abc; lang=zh []
+curl: curl -sS -i -X GET 'http://a.com/x?y=1' -H 'Accept: application/json'
+curl post: curl -sS -i -X POST 'http://a.com/x' --data-binary 'a'\''b'

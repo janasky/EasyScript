@@ -1,0 +1,40 @@
+# lib/http.esc：URL 拆装 / query 编解码 / 请求响应报文 / Cookie / curl 转换
+import "../lib/http.esc" as http
+import "../lib/codec.esc" as codec
+
+dict u = http.parseUrl("https://user:pw@api.example.com:8443/v1/items?page=2&q=1#top")
+print("url:", u["scheme"], u["user"], u["pass"], u["host"], u["port"], u["path"], u["query"], u["hash"])
+print("rebuild:", http.buildUrl(u))
+print("default port:", http.buildUrl(http.parseUrl("http://a.com:80/x")), http.buildUrl(http.parseUrl("https://a.com:443/x")))
+print("plain:", http.buildUrl(http.parseUrl("a.com:9000/p")))
+print("empty path:", http.buildUrl(http.parseUrl("http://a.com")), http.parseUrl("http://a.com")["path"])
+
+print("queryEncode:", http.queryEncode({"a": 1, "b": "x y", "c": "中文"}))
+print("queryEncode arr:", http.queryEncode({"id": {1, 2}}))
+print("queryDecode:", http.queryDecode("a=1&b=x+y&c=%E4%B8%AD%E6%96%87&d"))
+print("pairs:", http.parseQuery("?a=1&a=2&b"), http.buildQuery(http.parseQuery("?a=1&a=2&b")))
+print("form:", http.formEncode({"k": "v v"}), http.formDecode("k=v+v"))
+
+str req = http.buildRequest("post", "https://api.x.com/v1/y?k=1", {"Content-Type": "application/json"}, "{\"n\":1}")
+str head = req[0:req.find("\r\n\r\n")]
+print("req head len:", head.len())
+print("req hex:", codec.hexEncode(head))
+print("req crlf count:", (head + "\r\n").split("\r\n").len() - 1)
+dict rq = http.parseRequest(req)
+print("parseRequest:", rq["method"], rq["path"], rq["query"], "body:", rq["body"], "len:", http.header(rq["headers"], "content-length"))
+print("get no body:", http.parseRequest(http.buildRequest("GET", "http://a.com/p", {}, ""))["method"])
+
+str raw = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nSet-Cookie: sid=abc\r\nX-Dup: 1\r\nX-Dup: 2\r\nContent-Length: 3\r\n\r\nno!"
+dict r = http.parseResponse(raw)
+print("resp:", r["version"], r["status"], r["reason"], "body:", r["body"])
+print("header case:", http.header(r["headers"], "CONTENT-TYPE"), http.header(r["headers"], "x-dup"), http.header(r["headers"], "none"))
+print("lf only:", http.parseResponse("HTTP/1.0 204 No Content\nA: b\n\n")["status"])
+print("status text:", http.statusText(100), http.statusText(201), http.statusText(301), http.statusText(418), http.statusText(503), http.statusText(599))
+
+dict c = http.parseSetCookie("sid=abc; Path=/app; Domain=.X.com; Max-Age=3600; Secure; HttpOnly; SameSite=Lax")
+print("cookie:", c["name"], c["value"], c["path"], c["domain"], c["maxAge"], c["secure"], c["httpOnly"], c["sameSite"])
+print("cookie short:", http.parseSetCookie("lang=zh")["name"], http.parseSetCookie("lang=zh")["maxAge"])
+print("cookieHeader:", http.cookieHeader({"sid": "abc", "lang": "zh"}), "[" + http.cookieHeader({}) + "]")
+
+print("curl:", http.toCurl("get", "http://a.com/x?y=1", {"Accept": "application/json"}, ""))
+print("curl post:", http.toCurl("POST", "http://a.com/x", {}, "a'b"))
