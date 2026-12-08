@@ -1,0 +1,15 @@
+# 新语法：switch 表达式 / case when 守卫 / throw 表达式 / if let / spread
+print("switch expr:", switch (2) { case 1: 10 case 2: 20 default: 0 })
+print("switch range:", switch (5) { case 0..3: "low" case 4..9: "high" default: "?" })
+var n = 7
+print("switch when:", switch (n) { case 7 when n > 5: "big" default: "small" })
+print("switch when2:", switch (n) { case 7 when n < 5: "big" default: "small" })
+try { print("throw expr:", 1 + (throw "bad")) } catch (str e) { print("caught:", e) }
+var d = {"a": 1}
+if let a = d["a"] { print("iflet:", a) } else { print("iflet: none") }
+if let b = d["zz"] { print("iflet2:", b) } else { print("iflet2: none") }
+var x = {1, 2}
+print("spread:", {...x, 3}, {...x, ...x})
+print("spread str:", {..."ab", "c"})
+switch (n) { case 7 when n > 5: print("stmt when: hit") default: print("stmt when: miss") }
+switch (n) { case 7 when n < 5: print("stmt when2: hit") default: print("stmt when2: miss") }

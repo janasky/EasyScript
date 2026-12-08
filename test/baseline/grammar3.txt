@@ -1,0 +1,7 @@
+comp: [0, 2, 4, 6]
+comp str: [a, b, c]
+comp outer: [10, 11, 12]
+nested: 2 2
+abstract: 16 shape
+union: u:1 u:s u:2.5
+any: a:1 a:s a:2.5

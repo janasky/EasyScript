@@ -1,0 +1,11 @@
+switch expr: 20
+switch range: high
+switch when: big
+switch when2: small
+caught: bad
+iflet: 1
+iflet2: none
+spread: [1, 2, 3] [1, 2, 1, 2]
+spread str: [a, b, c]
+stmt when: hit
+stmt when2: miss

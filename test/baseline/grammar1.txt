@@ -1,0 +1,10 @@
+oct: 15 511 0 16
+bin/hex: 10 31
+ncassign: 5
+ncassign2: 1
+elvis: 7 3 9
+range value: [0, 1, 2, 3, 4]
+range incl: [0, 1, 2, 3, 4, 5]
+range step: [0, 2, 4, 6, 8] [0, 3, 6, 9]
+range store: [2, 3, 4, 5] 4
+range in: true false

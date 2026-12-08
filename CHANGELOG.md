@@ -2,6 +2,30 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.33.0 — 2026-12-08
+
+**15 项语法补齐（一批全做）**
+
+- `0o17` 八进制字面量（`0x` / `0b` 本来就有），任意精度 `BigInt::parse` 也认 `0o` 前缀
+- `??=` 空合并赋值：左边是 null 才写右边（`p ??= 5`），变量 / 数组元素 / 静态字段都认
+- `?:` Elvis：`a ?: b`，左边是 null 才取右边，可右结合串写
+- 区间当值：`var r = 0..5` / `0..=5` 直接得到数组，能 `print` / `len` / 下标 / 传参 / `for in`
+- 区间步长 `0..10:2`：旧实现里冒号写法既不报错也算不对（静默 bug），现在 `for` 与当值都认
+  `:n` 和 `step n`，`10..0:2` 这种反向区间按步长正负决定方向
+- `switch` 当表达式：`var n = switch (x) { case 1: 10 case 2: 20 default: 0 }`
+- `case ... when 条件:` 守卫：语句式与表达式式 `switch` 都认
+- `throw` 当表达式：`cond ? 10 : throw E("bad")`（catch 里拿到的还是原值）
+- `if let a = c["a"] { }`（`if var` 也认），else / elif 照常用；非 null 才进分支并绑定
+- `{...a, 3}` 展开：数组摊元素、字符串摊字符、字典摊键值
+- 推导式 `{x * 2 for x in 0..4}`：单变量，源可以是数组或字符串，body 能用外层变量
+- 嵌套类 `class Outer { class Inner { ... } }`，登记成 `Outer.Inner`
+- 类体内的 `abstract func area() -> int` 声明（原来 `abstract` 不被当修饰符，后面整段类解析错位）
+- 联合类型形参 `func f(int|str x)`：函数 / 方法 / 重载挑选都按「任一支匹配」，不再强转
+- `T: any` 泛型约束 = 不设约束
+- 新增用例 `test/grammar1.esc` `test/grammar2.esc` `test/grammar3.esc` 与各自基线，回归 173 → 176
+- 边界：类里字段仍要带类型（`int v = 1`，不认 `var v`）；继承仍是 `class Sq : Shape`
+  （没有 `extends`）；区间当值超过 200 万元素报 `range too large`；`...` 展开字典得到键值交替的数组
+
 ## 0.32.0 — 2026-12-07
 
 **修复两处解析器的录制缓存 bug + 新增 2 个标准库（库从 34 个到 36 个）**

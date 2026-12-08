@@ -1,0 +1,18 @@
+# 新语法：0o 八进制 / ??= / ?: Elvis / 区间当值
+print("oct:", 0o17, 0O777, 0o0, 0o17 + 1)
+print("bin/hex:", 0b1010, 0x1F)
+var p = null
+p ??= 5
+p ??= 9
+print("ncassign:", p)
+var q = null
+q ??= 1
+q ??= 2
+print("ncassign2:", q)
+print("elvis:", null ?: 7, 3 ?: 7, null ?: null ?: 9)
+print("range value:", 0..5)
+print("range incl:", 0..=5)
+print("range step:", 0..10:2, 0..10 step 3)
+var r = 2..6
+print("range store:", r, r.len())
+print("range in:", 3 in 0..5, 5 in 0..5)

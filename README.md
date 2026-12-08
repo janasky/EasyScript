@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.30.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.33.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -31,7 +31,7 @@ Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static
 把 g++ 所在目录加到 PATH 就能直接双击运行。
 
 Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
-回归换成 `./run_all.sh`。两个平台跑同一套 166 个用例，CI 里 Windows 和 Ubuntu 都过。
+回归换成 `./run_all.sh`。两个平台跑同一套 176 个用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
@@ -110,7 +110,7 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
 ├─ lib/            36 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           166 个用例（123 正常 + 43 个 _error 负例）；baseline/ 是期望输出（121 个）；_mods/ 是 import 用的辅助模块
+├─ test/           176 个用例（123 正常 + 43 个 _error 负例）；baseline/ 是期望输出（121 个）；_mods/ 是 import 用的辅助模块
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
@@ -278,7 +278,7 @@ print(type(p))       # Point（真名，别名不改变实际类型）
 ### 字面量
 
 ```esc
-123  1_000  0x1F          # 整数
+123  1_000               # 整数（十进制，`_` 只是分隔）：也认 0x1F / 0o17 / 0b1010
 3.14  1e-3                # 浮点
 'a'                       # 字符
 "文本\n换行"                # 字符串，支持 \n \t \r \0 \\ \' \" \a \b \f
@@ -329,13 +329,13 @@ print(0 - a < a)      # true
 | 正则 | `s =~ 模式` · `s !~ 模式`（等价于 `reMatch`，中文按字符） |
 | 逻辑 | `&&`（与）· `\|\|`（或）· `!`（非），都短路（`&&` `\|\|` 不支持重载，`!` 可以）；另有等价的 `and` `or` `not` |
 | 位运算 | `<< >> & \| ^ ~` |
-| 三元 | `cond ? a : b` |
-| 空合并 | `a ?? b`（a 是 null 才取 b） |
+| 三元 | `cond ? a : b` · `cond ?: b`（Elvis：cond 是 null 才取 b） |
+| 空合并 | `a ?? b`（a 是 null 才取 b）· `a ??= b`（a 是 null 才写 b） |
 | 安全导航 | `o?.x` `o?.m(...)`（`o` 是 null 时整段给 null，不报错，实参也不求值） |
 | 类型判断 | `o is 类名`（子类也算，值是 1/0；`null` 恒为 0） |
 | 多重赋值 | `a, b = 1, 2` · `a, b = b, a`（右边全部算完再一起写）· `x, y = pair()`（右边是数组就按位置解构） |
 | 管道 | `x \|> f`（等价 `f(x)`，可链式；右侧可带额外实参 `x \|> f(10)` → `f(x, 10)`） |
-| 赋值 | `= += -= *= /= %=` |
+| 赋值 | `= += -= *= /= %= ??=` |
 | 自增 | 后缀 `i++` `i--`（先用再加）和前缀 `++i` `--i`（先加再用）都支持 |
 | 取址/解引用 | `&x` `*p` |
 | 下标/切片 | `a[i]` · `a[st:en]`（end 不含，负数从尾部算） |
@@ -373,6 +373,98 @@ print(3 |> addto(10))        # 13     等价 addto(3, 10)
 let sq = func(x) { return x * x }
 print(5 |> sq)               # 25     右边可以是函数值变量
 ```
+
+### 0.33.0 新增语法
+
+一批「以前报语法错」的写法现在都能用：
+
+```esc
+print(0o17, 0b1010, 0x1F)          # 八进制 / 二进制 / 十六进制字面量：15 10 31
+
+var p = null
+p ??= 5                             # 空合并赋值：p 是 null 才写 5
+p ??= 9                             # → 5（已经有值，不动）
+print(null ?: 7, 3 ?: 7)            # Elvis：null 才取右边 → 7 3
+
+print(0..5)                         # 区间当值：当场展开成数组 [0, 1, 2, 3, 4]
+print(0..=5, 0..10:2)               # 右闭 [0..5]；:2 是步长 → [0, 2, 4, 6, 8]
+print(0..10 step 3)                 # step 另一种写法 → [0, 3, 6, 9]
+for x in 0..10:2 { print(x) }       # for 里也能直接带步长
+var r = 2..6                        # 区间能存变量，能 len() / 下标
+```
+
+`switch` 能当表达式用，`case` 后面能跟 `when` 守卫：
+
+```esc
+var n = 7
+print(switch (n) { case 1: "one" case 2..9: "many" default: "?" })   # many
+print(switch (n) { case 7 when n > 5: "big" default: "small" })      # big
+```
+
+`throw` 也能当表达式（写在 `?:` / `??` / 运算的右边）：
+
+```esc
+try { print(1 + (throw "bad")) } catch (str e) { print(e) }   # bad
+```
+
+`if let` 一步做完「取值 + 判 null + 绑定」：
+
+```esc
+var d = {"a": 1}
+if let a = d["a"] { print(a) } else { print("none") }   # 1
+if let b = d["zz"] { print(b) } else { print("none") }  # none
+```
+
+`...` 展开数组 / 字典键值 / 字符串字符：
+
+```esc
+var x = {1, 2}
+print({...x, 3})        # [1, 2, 3]
+print({..."ab", "c"})   # [a, b, c]
+```
+
+推导式（只支持单变量）：
+
+```esc
+print({x * 2 for x in 0..4})    # [0, 2, 4, 6]
+print({c for c in "abc"})       # [a, b, c]
+```
+
+类这里补了几种写法：嵌套类（登记成 `Outer.Inner`）、`abstract func` 抽象方法、
+`int|str` 联合类型形参、`T: any` 泛型约束：
+
+```esc
+class Outer {
+    int v = 1
+    class Inner {
+        int w = 2
+        func sum() -> int { return this.w }
+    }
+}
+print(Outer.Inner().sum())          # 2
+
+abstract class Shape {
+    abstract func area() -> int
+    func label() -> str { return "shape" }
+}
+class Sq : Shape {
+    int a = 0
+    init func(int side) { this.a = side }
+    func area() -> int { return this.a * this.a }
+}
+print(Sq(4).area(), Sq(4).label())  # 16 shape
+
+func uni(int|str x) -> str { return "u:" + str(x) }
+print(uni(1), uni("s"), uni(2.5))   # u:1 u:s u:2.5
+
+func anyT<T: any>(T x) -> str { return str(x) }
+print(anyT(1), anyT("s"))           # 1 s
+```
+
+几处边界：类里写字段要带类型（`int v = 1`，不能写 `var v`）；继承用 `class Sq : Shape`
+（没有 `extends`）；`case ... when` 在语句式 `switch` 和表达式式 `switch` 里都能用；
+区间当值会当场展开，元素超过 200 万报 `range too large`；字典展开 `...d` 摊成
+键、值交替的元素，要按键取值就直接写 `d`。
 
 ### 语句块
 
@@ -2383,7 +2475,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 
 判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
 其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。
-当前 `total 166 (negative 43) / pass 166 / fail 0`，121 个用例有基线（`libmodules`、`sysbuiltin`
+当前 `total 176 (negative 43) / pass 176 / fail 0`，124 个用例有基线（`libmodules`、`sysbuiltin`
 的输出含时间戳/临时路径，故意不建基线）。`test\modern2.esc` 演示 `?.`、`else if`、`try/finally`、
 前缀 `++`、可变参数、静态方法、`is`/`typeof` 和闭包；`test\newfeat3.esc`、`test\newfeat4.esc`、
 `test\oop3.esc`、`test\regexlib.esc` 覆盖容器方法、语法糖、访问器 / 运算符重载 / 抽象类和正则库；
@@ -2398,7 +2490,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 `test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；
 `test\generic.esc` 覆盖泛型单态化（`T s = xs[0]` 能声明变量、`array<T>`、类名绑定 `pick<T>`、`type` 分辨 int/float）；
 `test\genericclass.esc` 覆盖泛型类/结构体（`Box<int>` / `Stack<T>` / `Pair<str, int>`）、泛型方法、显式类型实参、嵌套与 `is`、静态字段与泛型静态调用、方法体里构造自身泛型类型；`test\genericclass_error.esc` 报类型实参个数不对，`test\genericclass2_error.esc` 报显式实参与值冲突。
-`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）；`test\retfuncsig.esc` 覆盖带签名的 `-> func(int) -> int`（顶层 / 方法 / 返回类方法），两个负例分别覆盖参数个数对不上和返回非函数值；`test\importalias.esc` 覆盖 `import ... as str` 这类用类型关键字当别名；`test\genmethod.esc` 覆盖方法里的惰性 `yield`（`this` 字段在 `next()` 后写回、`for in` 边取边跑）；`test\mod_sameclass.esc` 覆盖两个模块各自定义同名 `class Point`（各拿各的类、`is` 不串、模块内裸名仍指本模块）。
+`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）；`test\retfuncsig.esc` 覆盖带签名的 `-> func(int) -> int`（顶层 / 方法 / 返回类方法），两个负例分别覆盖参数个数对不上和返回非函数值；`test\importalias.esc` 覆盖 `import ... as str` 这类用类型关键字当别名；`test\grammar1.esc` / `grammar2.esc` / `grammar3.esc` 覆盖 0.33.0 新增语法（八进制、`??=`、`?:`、区间当值、switch/throw 表达式、`case when`、`if let`、展开、推导式、嵌套类、抽象类、联合类型、`T: any`）；`test\genmethod.esc` 覆盖方法里的惰性 `yield`（`this` 字段在 `next()` 后写回、`for in` 边取边跑）；`test\mod_sameclass.esc` 覆盖两个模块各自定义同名 `class Point`（各拿各的类、`is` 不串、模块内裸名仍指本模块）。
 
 新增用例：正常用例写 `test\xxx.esc`，故意报错的负例写 `test\xxx_error.esc`。
 重建全部基线：`run_all.ps1 -WriteBaseline`。`test\_mods\` 里是 `import` 用的辅助模块，不参与跑测。

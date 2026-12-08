@@ -1,0 +1,29 @@
+# 新语法：推导式 / 嵌套类 / 抽象类 / 联合类型形参 / T: any
+print("comp:", {x * 2 for x in 0..4})
+print("comp str:", {c for c in "abc"})
+var m = 10
+print("comp outer:", {x + m for x in 0..3})
+class Outer {
+    int v = 1
+    class Inner {
+        int w = 2
+        func sum() -> int { return this.w }
+    }
+}
+var ic = Outer.Inner()
+print("nested:", ic.sum(), ic.w)
+abstract class Shape {
+    abstract func area() -> int
+    func label() -> str { return "shape" }
+}
+class Sq : Shape {
+    int a = 0
+    init func(int side) { this.a = side }
+    func area() -> int { return this.a * this.a }
+}
+var sq = Sq(4)
+print("abstract:", sq.area(), sq.label())
+func uni(int|str x) -> str { return "u:" + str(x) }
+print("union:", uni(1), uni("s"), uni(2.5))
+func anyT<T: any>(T x) -> str { return "a:" + str(x) }
+print("any:", anyT(1), anyT("s"), anyT(2.5))
