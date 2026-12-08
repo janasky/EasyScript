@@ -9105,7 +9105,8 @@ bool Parser::tryStructInit(Variant &out)
     o.type = sd.name;
     for (size_t i = 0; i < fnames.size(); i++)
     {
-        bool has = given.empty() ? (i < args.size()) : (i < given.size() && given[i]);
+        // 有 init 时实参归 init 管，别顺手按字段顺序塞进去（否则 init 之外的字段会被实参冲掉）
+        bool has = !hasInit && (given.empty() ? (i < args.size()) : (i < given.size() && given[i]));
         bool nullable = i < fNull.size() && fNull[i];
         if (has)                      o.fields[fnames[i]] = convByDecl(ftypes[i], args[i], nullable);
         else if (fHasDef[i])          o.fields[fnames[i]] = deepCopy(fDefs[i]);   // 每个实例各一份初值
@@ -9152,10 +9153,23 @@ void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface, std:
     // class Box<T> / struct Pair<K, V>：记下类型参数名，用的时候按实参造一份具体类
     if (current.type == TOK_LT) sd.typeParams = collectTypeParams(&sd.typeCons);
 
-    // class Dog : Animal, Pet / interface A : B, C（多继承）
-    if ((isClass || isInterface) && current.type == TOK_COLON)
+    // class Dog extends Animal：兼容写法，等价于 class Dog : Animal
+    bool extKw = false;
+    if (current.type == TOK_IDENT && current.strVal == "extends")
     {
+        extKw = true;
         advance();
+        if (!(isClass || isInterface))
+        {
+            perr("struct cannot extend another type (only class / interface do)\n");
+            if (current.type == TOK_IDENT) advance();   // 吃掉基类名，免得再连带报错
+        }
+    }
+
+    // class Dog : Animal, Pet / interface A : B, C（多继承）
+    if ((isClass || isInterface) && (current.type == TOK_COLON || extKw))
+    {
+        if (current.type == TOK_COLON) advance();
         for (;;)
         {
             if (current.type != TOK_IDENT)
@@ -9329,6 +9343,13 @@ void Parser::parseStructEx(bool isClass, bool isAbstract, bool isInterface, std:
                     }
                 }
             }
+        }
+        else if (current.type == TOK_VAR || current.type == TOK_CONST)
+        {
+            // var v = 1 / const v = 1：不做类型转换，值原样存（和函数体里 var 一致）
+            ft = TOK_IDENT;
+            fTypeName.clear();
+            advance();
         }
         else if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_CHR ||
                  current.type == TOK_STR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
@@ -18688,7 +18709,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.33.0";
+static const char *ESC_VERSION = "0.34.0";
 
 static void printUsage()
 {

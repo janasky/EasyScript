@@ -1,0 +1,4 @@
+# struct 不支持继承：extends 必须报错
+class Base { int x = 1 }
+struct S extends Base { int s = 4 }
+print(S().s)

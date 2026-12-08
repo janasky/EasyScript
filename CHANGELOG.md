@@ -2,6 +2,18 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.34.0 — 2026-12-08
+
+**类语法补两种习惯写法，顺手修一个构造 bug**
+
+- `class Sq extends Shape` 与老的 `class Sq : Shape` 都认；多继承 `class C extends A, B` 同样可用，
+  `interface I extends J` 也行；`struct` 用 `extends` 报 `struct cannot extend another type`
+- 类字段可以写 `var v = 1` / `const v = 1`（不做类型转换、值原样存），不再只认 `int v = 1`；
+  `static var st = 9` 也认
+- 修 bug：有 `init` 的类，构造实参会被顺手按字段顺序写进字段，继承来的字段（`class Chain extends Sq
+  { var extra = 10 }` 里的 `extra`）被第一个实参顶掉；现在有 `init` 时实参只进 `init`，其余字段用默认值
+- 用例 176 → 178（新增 `test/class34.esc`，负例 `test/class34_error.esc`）
+
 ## 0.33.0 — 2026-12-08
 
 **15 项语法补齐（一批全做）**

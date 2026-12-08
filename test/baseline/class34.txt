@@ -1,0 +1,8 @@
+extends: 1 2 kid
+colon: 3 base
+multi: 1 2 4 base
+abstract: 16 shape
+var field: 2 hi 7 0 9 2/hi/7/0
+retype: now str now str/hi/7/0
+generic var: 5 int
+chain: 9 10

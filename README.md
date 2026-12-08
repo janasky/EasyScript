@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.33.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.34.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -31,7 +31,7 @@ Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static
 把 g++ 所在目录加到 PATH 就能直接双击运行。
 
 Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
-回归换成 `./run_all.sh`。两个平台跑同一套 176 个用例，CI 里 Windows 和 Ubuntu 都过。
+回归换成 `./run_all.sh`。两个平台跑同一套 178 个用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
@@ -110,7 +110,7 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
 ├─ lib/            36 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           176 个用例（123 正常 + 43 个 _error 负例）；baseline/ 是期望输出（121 个）；_mods/ 是 import 用的辅助模块
+├─ test/           178 个用例（123 正常 + 43 个 _error 负例）；baseline/ 是期望输出（121 个）；_mods/ 是 import 用的辅助模块
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
@@ -461,8 +461,8 @@ func anyT<T: any>(T x) -> str { return str(x) }
 print(anyT(1), anyT("s"))           # 1 s
 ```
 
-几处边界：类里写字段要带类型（`int v = 1`，不能写 `var v`）；继承用 `class Sq : Shape`
-（没有 `extends`）；`case ... when` 在语句式 `switch` 和表达式式 `switch` 里都能用；
+几处边界：类里写字段既可以是 `int v = 1`，也可以是 `var v = 1`；继承 `class Sq : Shape`
+和 `class Sq extends Shape` 两种写法都认（0.34.0 起）；`case ... when` 在语句式 `switch` 和表达式式 `switch` 里都能用；
 区间当值会当场展开，元素超过 200 万报 `range too large`；字典展开 `...d` 摊成
 键、值交替的元素，要按键取值就直接写 `d`。
 
@@ -1308,7 +1308,7 @@ class Animal {
     }
 }
 
-class Dog : Animal {               # 单继承
+class Dog : Animal {               # 单继承（写 extends Animal 也行）
     str breed
     init func(str n, str b) {
         super.init(n)              # 调父类同名方法
@@ -1332,13 +1332,15 @@ class Robot : Animal, Shape, Named { ... }
 
 要点：
 
-- `class` 和 `struct` 是同一套东西，区别只有两点：class 能写 `: 父类`，struct 不能。
+- `class` 和 `struct` 是同一套东西，区别只有两点：class 能继承（`: 父类` 或 `extends 父类`，多继承用逗号），struct 不能。
 - 可以多继承（`class C : A, B`），`interface` 也能 `: B, C`；字段按「子类在前、祖先在后」摊平，同名方法取最先找到的那个。
   所以 `B b = B(2)`（`B : A` 且 A 有 `int x = 1`）里 2 给 B 自己的字段，A 的 x 保持默认值；
   子类声明了和父类同名的字段时，子类那份生效（位置和默认值都按子类算）。
 - 菱形继承按 BFS 去重，同一个祖先只算一次，不会重复初始化。
 - `super` 指向第一个父类（`bases[0]`），多继承时只是语法糖。
 - 字段默认值、`init`、`this`、方法、链式返回 `this`（`func bump() -> Counter`）都支持。
+- 字段声明可以写 `var v = 1` / `const v = 1`（值原样存、不做类型转换），也可以照旧写 `int v = 1`。
+- 有 `init` 的时候实参只进 `init`，其余字段用各自的默认值；没 `init` 才按字段顺序一个个接。
 - 对象是值语义：`Dog d2 = d` 复制一份字段，改 d2 的普通字段不动 d（但字段里的数组/字典是引用，仍共享）。
 - `-> 类名` 写返回类型，参数也可以写 `Point a`（两个标识符连写）。
 - 方法不存在报 `A has no method nope`，没有父类用 `super` 报 `A has no base class`。
@@ -2475,7 +2477,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 
 判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
 其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。
-当前 `total 176 (negative 43) / pass 176 / fail 0`，124 个用例有基线（`libmodules`、`sysbuiltin`
+当前 `total 178 (negative 44) / pass 178 / fail 0`，125 个用例有基线（`libmodules`、`sysbuiltin`
 的输出含时间戳/临时路径，故意不建基线）。`test\modern2.esc` 演示 `?.`、`else if`、`try/finally`、
 前缀 `++`、可变参数、静态方法、`is`/`typeof` 和闭包；`test\newfeat3.esc`、`test\newfeat4.esc`、
 `test\oop3.esc`、`test\regexlib.esc` 覆盖容器方法、语法糖、访问器 / 运算符重载 / 抽象类和正则库；

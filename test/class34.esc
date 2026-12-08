@@ -1,0 +1,57 @@
+# 0.34.0：class ... extends、多继承、链式继承、类字段 var / const / static var
+class Base {
+    int x = 1
+    func who() -> str { return "base" }
+}
+class Kid extends Base {
+    int y = 2
+    func who() -> str { return "kid" }
+}
+class Kid2 : Base {
+    int z = 3
+}
+class Multi extends Base, Kid {
+    int m = 4
+}
+var k = Kid()
+print("extends:", k.x, k.y, k.who())
+print("colon:", Kid2().z, Kid2().who())
+print("multi:", Multi().x, Multi().y, Multi().m, Multi().who())
+
+abstract class Shape {
+    abstract func area() -> int
+    func label() -> str { return "shape" }
+}
+class Sq extends Shape {
+    int a = 0
+    init func(int s) { this.a = s }
+    func area() -> int { return this.a * this.a }
+}
+print("abstract:", Sq(4).area(), Sq(4).label())
+
+class Bag {
+    var v = 2
+    var s = "hi"
+    const c = 7
+    static var st = 9
+    var n
+    func show() -> str { return str(this.v) + "/" + this.s + "/" + str(this.c) + "/" + str(this.n) }
+}
+var bag = Bag()
+print("var field:", bag.v, bag.s, bag.c, bag.n, Bag.st, bag.show())
+bag.v = "now str"
+print("retype:", bag.v, bag.show())
+
+class Box<T> {
+    var item = null
+    func put(T x) { this.item = x }
+    func peek() { return this.item }
+}
+var bi = Box<int>()
+bi.put(5)
+print("generic var:", bi.peek(), typeof(bi.peek()))
+
+class Chain extends Sq {
+    var extra = 10
+}
+print("chain:", Chain(3).area(), Chain(3).extra)
