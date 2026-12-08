@@ -2,6 +2,14 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.34.1 — 2026-12-08
+
+**补两条中文错误消息，VS Code 语法高亮认 `extends`**
+
+- `struct cannot extend another type` 和 `... can only spread array, dict or string` 补上中文词条，
+  `--errorlang ZH-CN` / `esc.errorLang` 下 editor 的 Problems 与 ErrorLens 都是中文
+- VS Code 扩展语法文件把 `extends` 加进关键字组（和 `class` / `struct` 同一类），扩展版本 0.9.5 → 0.9.6
+
 ## 0.34.0 — 2026-12-08
 
 **类语法补两种习惯写法，顺手修一个构造 bug**

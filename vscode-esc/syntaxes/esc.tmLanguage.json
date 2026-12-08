@@ -152,7 +152,7 @@
         },
         {
           "name": "keyword.other.esc",
-          "match": "\\b(import|as|global|const|struct|class|enum|new|delete|sizeof|namespace|init)\\b"
+          "match": "\\b(import|as|global|const|struct|class|enum|new|delete|sizeof|namespace|init|extends)\\b"
         },
         {
           "name": "keyword.other.type.esc",

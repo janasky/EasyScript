@@ -287,6 +287,7 @@ bool fixupErrToIdent(const char *msg);
 struct ErrMsgPair { const char *en; const char *zh; };
 static const ErrMsgPair g_errMsgTable[] = {
     {"-> func(...) missing )\n", "-> func(...) 少了 )\n"},
+    {"... can only spread array, dict or string\n", "... 只能展开数组、字典或字符串\n"},
     {".%s needs an array, but got %s\n", ".%s 需要数组，但拿到的是 %s\n"},
     {".%s takes no arguments\n", ".%s 不接受参数\n"},
     {"'elif' / 'else' without matching 'if'\n", "'elif' / 'else' 没有对应的 'if'\n"},
@@ -508,6 +509,7 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"sqrt needs a non-negative number\n", "sqrt 要一个非负数\n"},
     {"stray '*/' (no matching /*)\n", "多余的 '*/'（前面没有配对的 /*）\n"},
     {"string too long\n", "字符串太长\n"},
+    {"struct cannot extend another type (only class / interface do)\n", "struct 不能继承（只有 class / interface 能继承）\n"},
     {"substr needs (string, start [, count])\n", "substr 需要 (string, start [, count])\n"},
     {"switch missing )\n", "switch 少了 )\n"},
     {"this function is declared -> void; return without a value\n", "这个函数声明为 -> void，return 后面不能带值\n"},
@@ -18709,7 +18711,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.34.0";
+static const char *ESC_VERSION = "0.34.1";
 
 static void printUsage()
 {
