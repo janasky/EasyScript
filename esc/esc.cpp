@@ -18510,6 +18510,12 @@ static void splitCodeComment(const std::string &l, std::string &code, std::strin
         }
         if (c == '"' || c == '\'') { inStr = true; q = c; continue; }
         if (c == '#') { code = l.substr(0, i); cmt = l.substr(i); return; }
+        if (c == '/' && i + 1 < l.size() && l[i + 1] == '/')
+        {
+            code = l.substr(0, i);
+            cmt = l.substr(i);
+            return;
+        }
     }
 }
 
@@ -18549,6 +18555,12 @@ static std::string fmtTidyCode(const std::string &code)
             i = j;
             continue;
         }
+        if (c == '=' && i > 0 && code[i - 1] == '.')
+        {
+            out += c;   // 0..=5 / 0.. 这类区间运算符里的等号，别拆成「.. =」
+            i++;
+            continue;
+        }
         if (isOpChar(c))
         {
             std::string op;
@@ -18585,6 +18597,20 @@ static std::string fmtTidyCode(const std::string &code)
         }
         if (c == ':')
         {
+            // 区间步长 0..10:2 / 0..10:-1：冒号两侧都是数字，紧凑着写
+            char pch = out.empty() ? '\0' : out.back();
+            size_t j = i + 1;
+            if (inBracket == 0 && isdigit((unsigned char)pch))
+            {
+                while (j < code.size() && code[j] == ' ') j++;
+                if (j < code.size() && (isdigit((unsigned char)code[j]) || code[j] == '-'))
+                {
+                    out += ':';
+                    i = j;
+                    continue;
+                }
+            }
+            if (i + 1 < code.size() && code[i + 1] == '=') { out += ":="; i += 2; continue; }
             // 字典 {"a":1}、三元 a ? b : c 后面补一个空格；切片 a[1:3] 和块头 if x: 不动
             out += ':';
             i++;
@@ -18609,10 +18635,92 @@ static std::string fmtTidyCode(const std::string &code)
     return out;
 }
 
-static std::string fmtLines(const std::vector<std::string> &lines)
+// 一行的「代码骨架」：注释去掉、字符串/字符字面量压成一个 Z（只看结构、不看内容）
+static std::string fmtCodeShape(const std::string &line, bool &inBlock)
+{
+    std::string out;
+    bool inStr = false;
+    char q = 0;
+    for (size_t i = 0; i < line.size(); i++)
+    {
+        char c = line[i];
+        if (inBlock)
+        {
+            if (c == '*' && i + 1 < line.size() && line[i + 1] == '/') { inBlock = false; i++; }
+            continue;
+        }
+        if (inStr)
+        {
+            if (c == '\\') { i++; continue; }
+            if (c == q) { inStr = false; out += 'Z'; }
+            continue;
+        }
+        if (c == '/' && i + 1 < line.size() && line[i + 1] == '*') { inBlock = true; i++; continue; }
+        if (c == '/' && i + 1 < line.size() && line[i + 1] == '/') break;
+        if (c == '#') break;
+        if (c == '"' || c == '\'') { inStr = true; q = c; out += 'Z'; continue; }
+        out += c;
+    }
+    while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
+    return out;
+}
+
+// 一行里代码部分的 { } 个数（跳过字符串、字符、// 与 # 行注释、/* */ 块注释）
+static void fmtScanBraces(const std::string &line, bool &inBlock, int &opens, int &closes)
+{
+    opens = closes = 0;
+    bool inStr = false;
+    char q = 0;
+    for (size_t i = 0; i < line.size(); i++)
+    {
+        char c = line[i];
+        if (inBlock)
+        {
+            if (c == '*' && i + 1 < line.size() && line[i + 1] == '/') { inBlock = false; i++; }
+            continue;
+        }
+        if (inStr)
+        {
+            if (c == '\\') { i++; continue; }
+            if (c == q) inStr = false;
+            continue;
+        }
+        if (c == '/' && i + 1 < line.size() && line[i + 1] == '*') { inBlock = true; i++; continue; }
+        if (c == '/' && i + 1 < line.size() && line[i + 1] == '/') break;
+        if (c == '#') break;
+        if (c == '"' || c == '\'') { inStr = true; q = c; continue; }
+        if (c == '{') opens++;
+        else if (c == '}') closes++;
+    }
+}
+
+// 文件里有「冒号 + 下一行更深」的缩进块写法吗？缩进块靠缩进表达结构，自动重排会改语义，遇到就跳过重排
+static bool fmtHasIndentBlocks(const std::vector<std::string> &lines)
+{
+    bool inBlock = false;
+    int prevInd = -1;
+    bool prevColon = false;
+    for (const auto &l : lines)
+    {
+        int ind = 0;
+        size_t i = 0;
+        while (i < l.size() && (l[i] == ' ' || l[i] == '\t')) { ind += (l[i] == '\t' ? 4 : 1); i++; }
+        std::string t = fmtCodeShape(l, inBlock);
+        while (!t.empty() && (t[0] == ' ' || t[0] == '\t')) t.erase(0, 1);
+        if (t.empty()) continue;              // 空行 / 纯注释行不打断判断
+        if (prevColon && ind > prevInd) return true;
+        prevColon = (t.back() == ':');
+        prevInd = ind;
+    }
+    return false;
+}
+
+static std::string fmtLines(const std::vector<std::string> &lines, bool reindent)
 {
     std::string out;
     int blank = 0;
+    int depth = 0;          // 花括号层级
+    bool inBlock = false;   // 块注释跨行状态（原本就在注释里的行不重排缩进）
     for (const auto &l0 : lines)
     {
         std::string l = l0;
@@ -18627,11 +18735,30 @@ static std::string fmtLines(const std::vector<std::string> &lines)
         body = l.substr(i);
         if (body.empty()) { blank++; if (blank >= 2) continue; out += "\n"; continue; }
         blank = 0;
+        int opens = 0, closes = 0;
+        bool wasInBlock = inBlock;
+        fmtScanBraces(body, inBlock, opens, closes);
         // 代码部分统一空格，注释原样留着（和代码之间固定两个空格）
         std::string code, cmt;
         splitCodeComment(body, code, cmt);
         while (!code.empty() && code.back() == ' ') code.pop_back();
+        size_t k = 0;
+        while (k < code.size() && (code[k] == ' ' || code[k] == '\t')) k++;
+        bool startsClose = (k < code.size() && code[k] == '}');
+        if (reindent && !wasInBlock)
+        {
+            int show = depth - (startsClose ? 1 : 0);
+            if (show < 0) show = 0;
+            led.assign((size_t)show * 4, ' ');
+        }
+        depth += opens - closes;
+        if (depth < 0) depth = 0;
         code = fmtTidyCode(code);
+        if (code.empty() && !cmt.empty())
+        {
+            out += led + cmt + "\n";             // 整行只有注释：别在前面塞两个空格
+            continue;
+        }
         if (cmt.empty()) out += led + code + "\n";
         else out += led + code + "  " + cmt + "\n";
     }
@@ -18711,7 +18838,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.34.1";
+static const char *ESC_VERSION = "0.35.0";
 
 static void printUsage()
 {
@@ -19111,7 +19238,10 @@ static int escMain(int argc, char **argv)
     if (doLintMode) return doLint(scriptArg);
     if (doFmt)
     {
-        std::string out = fmtLines(readLinesOf(scriptArg));
+        std::vector<std::string> src = readLinesOf(scriptArg);
+        bool reindent = !fmtHasIndentBlocks(src);
+        if (!reindent) fprintf(stderr, "fmt: 文件里有缩进块写法（冒号 + 更深的下一行），只整理空格、不重排缩进\n");
+        std::string out = fmtLines(src, reindent);
         if (writeBack)
         {
             if (!saveTextFile(scriptArg, out, false)) { printf(trMsg("error: cannot write %s\n", "error: 写不了 %s\n"), scriptArg.c_str()); return 1; }
