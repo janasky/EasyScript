@@ -1,0 +1,10 @@
+# 冒号后面必须更深一行，这两处都该报错
+var n = 1
+if n > 0:
+print("no indent")
+
+func f() {
+    foreach x in {1, 2}:
+    print(x)
+}
+f()

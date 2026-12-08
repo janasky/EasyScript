@@ -1,0 +1,11 @@
+sum 6
+classify pos zero neg
+small 1
+big 2
+big 3
+tag one two other
+for 0
+for 1
+for 2
+do 2
+top-level colon block ok

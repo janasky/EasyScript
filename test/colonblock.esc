@@ -1,0 +1,53 @@
+# 花括号块里用冒号缩进块（0.35.1 起可用：三种块写法真能混用了）
+func sumOf(array arr) -> int {
+    int s = 0
+    foreach v in arr:
+        s += v
+    return s
+}
+
+func classify(int n) -> str {
+    if n > 0:
+        return "pos"
+    elif n == 0:
+        return "zero"
+    else:
+        return "neg"
+}
+
+func nested(array arr) {
+    foreach a in arr:
+        if a > 1:
+            print("big", a)
+        else:
+            print("small", a)
+}
+
+func tag(int n) -> str {
+    switch n {
+    case 1:
+        return "one"
+    case 2:
+        return "two"
+    default:
+        return "other"
+    }
+}
+
+func loop() {
+    for int i = 0; i < 3; i += 1:
+        print("for", i)
+    int j = 0
+    do:
+        j += 1
+    while j < 2
+    print("do", j)
+}
+
+print("sum", sumOf({1, 2, 3}))
+print("classify", classify(5), classify(0), classify(-3))
+nested({1, 2, 3})
+print("tag", tag(1), tag(2), tag(9))
+loop()
+if true:
+    print("top-level colon block ok")

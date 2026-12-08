@@ -292,6 +292,29 @@ function labelsAt(lines, line, ch, file) {
   ok(ls.indexOf('operator') >= 0 && ls.indexOf('export') >= 0 && ls.indexOf('print') >= 0, '裸位置有 operator/export/print');
 }
 
+// 5.7b 关键字表补齐：extends / when / funcref / input，且每个都带一句说明
+{
+  const items = comp.provideCompletionItems(makeDoc([''], 'fake.esc'), { line: 0, character: 0 }) || [];
+  const ls = items.map(i => i.label);
+  const want = ['extends', 'when', 'funcref', 'input', 'override', 'pass'];
+  const miss = want.filter(k => ls.indexOf(k) < 0);
+  ok(miss.length === 0, '关键字补全含 extends/when/funcref/input: 缺 ' + miss.join(','));
+  const noDoc = items.filter(i => i.kind === 13 /* Keyword */ && !i.documentation).map(i => i.label);
+  ok(noDoc.length === 0, '每个关键字都有说明文字: 缺 ' + noDoc.slice(0, 6).join(','));
+}
+
+// 5.7c 上下文排序：类头后面 extends 排最前，case 后面 when 排最前
+{
+  const itemsOf = (lines, ch) => comp.provideCompletionItems(makeDoc(lines, 'fake.esc'), { line: 0, character: ch }) || [];
+  const st = (its, k) => { const it = its.filter(i => i.label === k)[0]; return it ? (it.sortText || '') : '(none)'; };
+  const its1 = itemsOf(['class A '], 8);
+  ok(/^0/.test(st(its1, 'extends')) && /^2/.test(st(its1, 'func')),
+    '类头后面 extends 排最前: extends=' + st(its1, 'extends') + ' func=' + st(its1, 'func'));
+  const its2 = itemsOf(['    case 1 '], 11);
+  ok(/^0/.test(st(its2, 'when')) && /^2/.test(st(its2, 'func')),
+    'case 后面 when 排最前: when=' + st(its2, 'when'));
+}
+
 // 5.8 一行声明多个变量，每个名字都进补全
 {
   const ls = labelsAt(['int a, bb = 2, cc', 'float x, yy = 1.5', 'array p = {1}, q = {2, 3}', ''], 3, 0);
@@ -423,7 +446,9 @@ function hoverAt(lines, line, ch) {
   ok(/func add\(int a, int b = 2\) -> int/.test(hf), '函数 hover: 完整签名 —— ' + JSON.stringify(hf.slice(0, 50)));
   ok(/命名实参/.test(hf), '函数 hover: 提示可以写命名实参');
   const hk = hoverAt(['if true {', '}'], 0, 1);
-  ok(/关键字/.test(hk), '关键字 hover');
+  ok(/条件/.test(hk), '关键字 hover: 带一句说明 —— ' + JSON.stringify(hk.slice(0, 40)));
+  const he = hoverAt(['class A extends B {', '}'], 0, 8);
+  ok(/extends/.test(he) && /继承/.test(he), '关键字 hover: extends 的说明也有');
   const hb = hoverAt(['print("x")'], 0, 2);
   ok(/内建函数/.test(hb), '内建 hover');
 }

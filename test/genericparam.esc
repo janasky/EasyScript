@@ -1,0 +1,19 @@
+// 泛型参数当声明类型：T v; / T v = 值 / foreach T x in 集合
+class Bag<T> {
+    func peek(T fallback) -> T {
+        T v;
+        T w = fallback;
+        foreach T x in {fallback}:
+            v = x
+        return w
+    }
+    func countAll() -> int {
+        int n = 0
+        foreach T x in {1, 2, 3}:
+            n = n + 1
+        return n
+    }
+}
+print(Bag<int>().peek(8))
+print(Bag<int>().countAll())
+print(Bag<str>().peek("q"))

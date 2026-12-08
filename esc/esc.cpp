@@ -367,6 +367,8 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"dict key must be a string, name or number\n", "字典的键只能是字符串、名字或数字\n"},
     {"divide by zero\n", "除以零\n"},
     {"expected an indented block after ':'\n", "':' 后面应该是一个缩进块\n"},
+    {"expected an indented block after ':' (next line indent %d, same as or shallower than %d; Tab counts as 4 spaces)\n",
+     "':' 后面应该是一个缩进块（下一行缩进 %d，和冒号那行（%d）一样深或更浅；Tab 按 4 个空格算）\n"},
     {"exponent too large\n", "指数太大\n"},
     {"find needs (string, sub)\n", "find 需要 (string, sub)\n"},
     {"foreach needs an array, dict, a string or an object with iter()\n", "foreach 需要数组、字典、字符串，或者写了 iter() 的对象\n"},
@@ -3689,7 +3691,39 @@ std::string processEscapes(const std::string &raw)
     return out;
 }
 
+// 最近一次「块头 + 冒号」那一行的行首缩进：报错时用来告诉用户下一行缩进是不是没加深
+int g_colonIndent = 0;
+// 当前这一行的行首缩进宽度（换行时更新）
+int g_lineIndent = 0;
+
+// 所有模板（class / struct / func）声明过的类型参数名（T、U、K、V ……）。
+// 用途：泛型类的方法体里 `T v = ...` / `T v;` 也能当变量声明解析，不必真的实例化才知道 T 是什么。
+std::set<std::string> g_typeParamNames;
+
+static bool isTypeParamName(const std::string &n)
+{
+    return !n.empty() && g_typeParamNames.count(n) > 0;
+}
+
 // ---------- 词法 ----------
+// 这些关键字开头的行，行尾是冒号时意味着「下一行开始一个缩进块」。
+// 用来区分「真的块头 + 冒号」和多行字典字面量里的 `"key":`（后者的行首是字符串/名字，不是块头）。
+static bool isBlockHeadTok(TokenType t)
+{
+    switch (t)
+    {
+    case TOK_IF: case TOK_ELIF: case TOK_ELSE:
+    case TOK_WHILE: case TOK_FOR: case TOK_FOREACH: case TOK_DO:
+    case TOK_TRY: case TOK_CATCH: case TOK_FINALLY:
+    case TOK_FUNC:
+    case TOK_CLASS: case TOK_STRUCT: case TOK_ENUM:
+        return true;
+    // case / default / switch 刻意不在这里：switch 的 case 体是「读到下一个 case 或 } 为止」，
+    // 不靠缩进分层，给它们发 INDENT 反而会把 case 体读坏
+    default:
+        return false;
+    }
+}
 class Lexer {
 public:
     std::string src;
@@ -3700,6 +3734,14 @@ public:
 
     // 缩进栈 / 行首标记 / 待发 token（NEWLINE、INDENT、DEDENT）
     std::vector<int> indents{0};
+    std::vector<bool> indColon{false};  // 每层缩进是怎么来的：true = 冒号块，false = {} 内的基准层
+    std::vector<int> braceIndents;      // 每进一个 '{' 记下当时缩进栈深度，配对的 '}' 原样退回去
+    bool prevLineColon = false;         // 上一行是「块头关键字 … 冒号」结尾（下一行可能是缩进块）
+    int prevLineCol = 0;                // 上一行行首缩进
+    int curLineCol = 0;                 // 本行行首缩进
+    TokenType lastNonNl = TOK_NEWLINE;  // 上一个非换行 token（用来判断行尾是不是冒号）
+    bool firstTokOfLine = true;         // 本行还没出过真 token
+    bool firstTokBlockHead = false;     // 本行第一个 token 是 if/foreach/... 这类块头
     bool atLineStart = true;
     std::deque<Token> pending;
     int bracketDepth = 0;   // 括号内换行不算语句结束
@@ -3740,9 +3782,17 @@ public:
         std::vector<Token> pending;
         bool atLineStart;
         std::vector<int> indents;
+        std::vector<bool> indColon;
+        std::vector<int> braceIndents;
         int line;
         int col;
         bool rawOpNext;   // operator 后面等符号的状态也得能回滚，否则探测/回退会把它吃掉
+        bool prevLineColon;
+        int prevLineCol;
+        int curLineCol;
+        int lastNonNl;
+        bool firstTokOfLine;
+        bool firstTokBlockHead;
     };
     Snap snapshot() const
     {
@@ -3761,7 +3811,15 @@ public:
             s.pending.assign(pending.begin(), pending.end());
             s.atLineStart = atLineStart;
             s.indents = indents;
+            s.indColon = indColon;
+            s.braceIndents = braceIndents;
+            s.prevLineColon = prevLineColon;
+            s.prevLineCol = prevLineCol;
+            s.curLineCol = curLineCol;
+            s.firstTokOfLine = firstTokOfLine;
+            s.firstTokBlockHead = firstTokBlockHead;
         }
+        s.lastNonNl = (int)lastNonNl;
         return s;
     }
     void restore(const Snap &s)
@@ -3775,7 +3833,15 @@ public:
             pending.assign(s.pending.begin(), s.pending.end());
             atLineStart = s.atLineStart;
             indents = s.indents;
+            indColon = s.indColon;
+            braceIndents = s.braceIndents;
+            prevLineColon = s.prevLineColon;
+            prevLineCol = s.prevLineCol;
+            curLineCol = s.curLineCol;
+            firstTokOfLine = s.firstTokOfLine;
+            firstTokBlockHead = s.firstTokBlockHead;
         }
+        lastNonNl = (TokenType)s.lastNonNl;
         line = s.line;
         col = s.col;
         rawOpNext = s.rawOpNext;
@@ -4029,7 +4095,26 @@ public:
         // 主脚本同一行的报错会显示成被导入文件的行号。
         g_tokLine = line;
         g_tokCol = col;
-        return fetchToken();
+        Token t = fetchToken();
+        // 记「上一行是不是『块头 … 冒号』」：下一行的缩进块要靠这个判断（{} 块里也一样）
+        if (t.type == TOK_NEWLINE)
+        {
+            prevLineColon = (lastNonNl == TOK_COLON && firstTokBlockHead);
+            prevLineCol = curLineCol;
+            if (prevLineColon) g_colonIndent = prevLineCol;
+            firstTokOfLine = true;
+            firstTokBlockHead = false;
+        }
+        else if (t.type != TOK_INDENT && t.type != TOK_DEDENT)
+        {
+            if (firstTokOfLine)
+            {
+                firstTokBlockHead = isBlockHeadTok(t.type);
+                firstTokOfLine = false;
+            }
+            lastNonNl = t.type;
+        }
+        return t;
     }
 
     Token fetchToken()
@@ -4060,22 +4145,41 @@ public:
             }
 
             atLineStart = false;
+            curLineCol = col;
+            g_lineIndent = col;
 
-            if (braceDepth > 0) break;   // {} 块内不生成缩进 token
-
-            if (col > indents.back())
-            {
-                indents.push_back(col);
-                return Token(TOK_INDENT);
-            }
+            // 缩进回退：{} 内的基准层静默丢掉（那是给冒号块垫的台阶），冒号层照常发 DEDENT
             if (col < indents.back())
             {
                 while (indents.size() > 1 && col < indents.back())
                 {
+                    bool wasColon = indColon.size() > 1 ? indColon.back() : true;
                     indents.pop_back();
-                    pending.push_back(Token(TOK_DEDENT));
+                    if (indColon.size() > 1) indColon.pop_back();
+                    if (wasColon) pending.push_back(Token(TOK_DEDENT));
                 }
                 if (!pending.empty()) return popPending();
+            }
+
+            if (braceDepth > 0)
+            {
+                // {} 块里一般不发缩进 token（块内靠换行分句）；
+                // 但「块头 + 冒号」的下一行是缩进块，只要比冒号那行更深，就照常深入一层
+                bool inColon = indColon.size() > 1 && indColon.back();
+                if (!inColon)
+                {
+                    if (!prevLineColon || col <= prevLineCol) break;
+                    indents.push_back(col);
+                    indColon.push_back(true);
+                    return Token(TOK_INDENT);
+                }
+            }
+
+            if (col > indents.back())
+            {
+                indents.push_back(col);
+                indColon.push_back(true);
+                return Token(TOK_INDENT);
             }
             break;
         }
@@ -4208,8 +4312,21 @@ public:
             case ']': if (bracketDepth > 0) bracketDepth--; return Token(TOK_RBRACK);
             // 花括号既是语句块也是字面量：这里不压括号深度，
             // 否则块里的换行会被当成「括号内换行」吞掉，两句会粘成一句
-            case '{': braceDepth++; return Token(TOK_LBRACE);
-            case '}': if (braceDepth > 0) braceDepth--; return Token(TOK_RBRACE);
+            case '{': braceDepth++; braceIndents.push_back((int)indents.size()); return Token(TOK_LBRACE);
+            case '}':
+                if (braceDepth > 0) braceDepth--;
+                // 花括号块结束：块里为冒号块垫的缩进层一起退回去（不配对时也不会把外层搞乱）
+                if (!braceIndents.empty())
+                {
+                    int depth0 = braceIndents.back();
+                    braceIndents.pop_back();
+                    while ((int)indents.size() > depth0)
+                    {
+                        indents.pop_back();
+                        if (indColon.size() > 1) indColon.pop_back();
+                    }
+                }
+                return Token(TOK_RBRACE);
             case ',': return Token(TOK_COMMA);
             case '.':
                 if (peek() == '.')
@@ -7128,6 +7245,7 @@ std::vector<std::string> Parser::collectTypeParams(std::map<std::string, std::ve
         {
             cur = current.strVal;
             out.push_back(cur);
+            g_typeParamNames.insert(cur);   // 记下来：方法体里 T v = ... 也算声明
             advance();
             continue;
         }
@@ -12146,7 +12264,11 @@ void Parser::parseSuite(bool exec)
         advance();
         if (current.type != TOK_INDENT)
         {
-            perr("expected an indented block after ':'\n");
+            int nc = g_lineIndent;
+            if (nc <= g_colonIndent)
+                perr("expected an indented block after ':' (next line indent %d, same as or shallower than %d; Tab counts as 4 spaces)\n", nc, g_colonIndent);
+            else
+                perr("expected an indented block after ':'\n");
             return;
         }
         advance();
@@ -14267,13 +14389,37 @@ void Parser::parseFor()
             declType = current.type;
             advance();
         }
-        if (current.type != TOK_IDENT)
+        // foreach T a in ...：允许在变量前写类型（T 这类泛型参数、类名都行）
+        bool varTaken = false;
+        if (forceForeach && current.type == TOK_IDENT)
         {
-            perr("need a var name after for\n");
-            return;
+            Lexer::Snap tSnap = lex.snapshot();
+            Token tType = current;
+            advance();
+            if (current.type == TOK_IDENT)
+            {
+                Token tVar = current;
+                advance();
+                if (current.type == TOK_IN || current.type == TOK_COMMA)
+                {
+                    declType = TOK_IDENT;      // 类型只作提示，不参与元素类型检查
+                    name = tVar.strVal;
+                    varTaken = true;
+                }
+                else { lex.restore(tSnap); current = tType; }
+            }
+            else { lex.restore(tSnap); current = tType; }
         }
-        name = current.strVal;
-        advance();
+        if (!varTaken)
+        {
+            if (current.type != TOK_IDENT)
+            {
+                perr("need a var name after for\n");
+                return;
+            }
+            name = current.strVal;
+            advance();
+        }
         }
     }
 
@@ -16066,7 +16212,15 @@ void Parser::parseStmt()
         if (!tn.empty() && current.type == TOK_IDENT)
         {
             std::string nm = current.strVal;
+            bool tnIsParam = isTypeParamName(tn);   // tn 是泛型参数（T v = ...）：真实类型要等实例化才知道
             advance();
+            if (current.type == TOK_SEMI && tnIsParam)
+            {
+                // T v; —— 泛型参数上的变量可以先声明、后赋值（值先给 null）
+                advance();
+                if (g_exec) declareLocal(nm, Variant());
+                return;
+            }
             if (current.type != TOK_EQ)
             {
                 perr("need = after %s %s\n", tn.c_str(), nm.c_str());
@@ -16075,6 +16229,11 @@ void Parser::parseStmt()
             advance();
             Variant v = parseExpr();
             if (v.tag == Variant::TAG_NULL)          // A o = null：先声明，后面再赋值
+            {
+                if (g_exec) declareLocal(nm, v);
+                return;
+            }
+            if (tnIsParam)                           // 泛型参数的值类型随实例化而定，不做静态检查
             {
                 if (g_exec) declareLocal(nm, v);
                 return;
@@ -18838,7 +18997,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.35.0";
+static const char *ESC_VERSION = "0.36.0";
 
 static void printUsage()
 {

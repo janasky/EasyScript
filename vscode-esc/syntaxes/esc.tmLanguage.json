@@ -140,7 +140,7 @@
         },
         {
           "name": "keyword.control.flow.esc",
-          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|try|catch|finally|throw|is|defer|yield|match|and|or|not)\\b"
+          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|when|try|catch|finally|throw|is|defer|yield|match|pass|using|replace|input|and|or|not)\\b"
         },
         {
           "name": "keyword.control.member.esc",
@@ -152,11 +152,11 @@
         },
         {
           "name": "keyword.other.esc",
-          "match": "\\b(import|as|global|const|struct|class|enum|new|delete|sizeof|namespace|init|extends)\\b"
+          "match": "\\b(import|as|global|const|struct|class|enum|new|delete|sizeof|namespace|init|extends|operator|export|override)\\b"
         },
         {
           "name": "keyword.other.type.esc",
-          "match": "\\b(int|float|str|chr|array|dict|ptr|void|var|let|bool|type|typeof)\\b(?!\\s*\\()"
+          "match": "\\b(int|float|str|string|chr|array|dict|ptr|void|var|let|bool|funcref|type|typeof)\\b(?!\\s*\\()"
         },
         {
           "name": "constant.language.esc",

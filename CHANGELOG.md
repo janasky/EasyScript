@@ -2,6 +2,28 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.36.0 — 2026-12-08
+
+**花括号块里也能用冒号缩进块；报错带缩进数字；泛型参数能当类型声明；VS Code 关键字补全补齐**
+
+- 修：`{}` 花括号块里写 `foreach x in xs:` 这类缩进块，之前无论缩进多深都报
+  `':' 后面应该是一个缩进块`。根因是词法层「花括号内一律不产生 INDENT/DEDENT」（为了不误判多行字典字面量），
+  于是缩进块在 `{}` 里根本没有「更深」这回事。现在只在**真的块头 + 行尾冒号**时才在 `{}` 内生成缩进层，
+  字典字面量 `"k": v` 照旧不受影响
+- 块头判定刻意排除 `case` / `default`（`switch` 的 case 体按「读到下一个 case 或 `}`」分段，不吃缩进），
+  放进判定会把 `case 1:` 换行体误判成缩进块
+- 报错文案带数字：`':' 后面应该是一个缩进块（下一行缩进 4，和冒号那行（4）一样深或更浅；Tab 按 4 个空格算）`，
+  英文版 `expected an indented block after ':' (next line indent %d, same as or shallower than %d; Tab counts as 4 spaces)`
+- 泛型类/泛型函数的方法体里，类型参数可以直接当类型用：`T v;`（先声明，值默认 null）、`T w = 初值`；
+  `foreach T x in 集合:` 变量前也能写类型（按声明类型转换元素，和 `foreach int x in ...` 一致）
+- VS Code 扩展（0.9.6 → 0.9.7）关键字补全从 66 个补到 72 个：新增 `extends` / `when` / `funcref` / `input`，
+  并且每个关键字都带一句中文说明（补全列表右侧 + hover 卡片都显示）；类头后面 `extends` 自动排最前，
+  `case` / `default` 后面 `when` 排最前
+- 语法高亮补 `when` / `pass` / `using` / `replace` / `input` / `operator` / `export` / `override` / `string` / `funcref`
+- 测试：新增 `test\colonblock.esc`（花括号内 foreach / if-elif-else / 嵌套缩进块 + switch case 换行体 + for/do 缩进块 + 顶层缩进块）、
+  负例 `test\colonblock_error.esc`、`test\genericparam.esc`（`T v;` / `T w = 值` / `foreach T x in`）；
+  回归 178 → 181 全过，`test-completion.js` 100 → 106 项全过
+
 ## 0.35.0 — 2026-12-08
 
 **`esc --fmt` 终于会按块层级重排缩进，并补上一批格式化 bug**

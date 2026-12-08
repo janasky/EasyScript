@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.35.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.36.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -459,6 +459,17 @@ print(uni(1), uni("s"), uni(2.5))   # u:1 u:s u:2.5
 
 func anyT<T: any>(T x) -> str { return str(x) }
 print(anyT(1), anyT("s"))           # 1 s
+
+class Bag<T> {                      # 方法体里 T 可以直接当类型用（0.36.0 起）
+    func peek(T fallback) -> T {
+        T v;                        # 先声明，值默认 null
+        T w = fallback              # 也可以直接给初值
+        foreach T x in {fallback}:  # foreach 里变量前可以写类型
+            v = x
+        return w
+    }
+}
+print(Bag<int>().peek(8))           # 8
 ```
 
 几处边界：类里写字段既可以是 `int v = 1`，也可以是 `var v = 1`；继承 `class Sq : Shape`
@@ -468,7 +479,7 @@ print(anyT(1), anyT("s"))           # 1 s
 
 ### 语句块
 
-三种写法等价，可混用：
+三种写法等价，可混用（0.36.0 起花括号块里面也能用缩进块，两种写法可以随便套）：
 
 ```esc
 if x > 0: print("单行")          # 冒号 + 单行语句
@@ -479,7 +490,16 @@ if x > 0:                        # 冒号 + 缩进块
 if x > 0 {                       # 花括号块，块内靠换行分句
     print("花括号")
 }
+
+func f() {                       # 花括号块里再套缩进块（两种混用）
+    foreach x in {1, 2}:
+        print(x)
+}
 ```
+
+缩进宽度必须比块头那一行更深，Tab 按 4 个空格算。没加深时会直接给数字：
+`':' 后面应该是一个缩进块（下一行缩进 4，和冒号那行（4）一样深或更浅；Tab 按 4 个空格算）`
+（英文同理加 `--errorlang=EN-US` 看原文）。
 
 ### if / elif / else
 
@@ -2583,10 +2603,10 @@ esc\esc.exe bench\bench.esc
 解释器路径默认先找 `<工作区>/esc/esc.exe`，再退回 PATH 里的 `esc`；也可以在设置里填 `esc.executable`。
 
 ```bat
-code --install-extension vscode-esc\esc-0.9.5.vsix
+code --install-extension vscode-esc\esc-0.9.7.vsix
 ```
 
-改完扩展源码重新打包：`cd vscode-esc; .\pack.ps1`（版本号取自 `package.json`）。补全逻辑不依赖 VS Code 运行，`cd vscode-esc; node test-completion.js` 可以离线验一遍（46 项）。
+改完扩展源码重新打包：`cd vscode-esc; .\pack.ps1`（版本号取自 `package.json`）。补全逻辑不依赖 VS Code 运行，`cd vscode-esc; node test-completion.js` 可以离线验一遍（106 项）。
 
 ## 已知限制
 

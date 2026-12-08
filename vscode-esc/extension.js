@@ -16,14 +16,90 @@ const os = require('os');
 
 const KEYWORDS = [
   'func', 'return', 'if', 'elif', 'else', 'while', 'do', 'for', 'foreach', 'in', 'step',
-  'break', 'continue', 'switch', 'case', 'default', 'fallthrough', 'match', 'yield',
-  'try', 'catch', 'finally', 'throw', 'defer', 'pass',
-  'let', 'var', 'int', 'float', 'bool', 'str', 'string', 'chr', 'array', 'dict', 'ptr', 'void', 'const',
+  'break', 'continue', 'switch', 'case', 'default', 'fallthrough', 'match', 'when', 'yield', 'pass',
+  'try', 'catch', 'finally', 'throw', 'defer',
+  'let', 'var', 'int', 'float', 'bool', 'str', 'string', 'chr', 'array', 'dict', 'ptr', 'void', 'const', 'funcref',
   'class', 'struct', 'enum', 'interface', 'abstract', 'private', 'protected', 'public', 'static',
-  'override', 'super', 'this', 'init', 'get', 'set',
-  'namespace', 'import', 'using', 'replace', 'global', 'export', 'operator',
+  'override', 'super', 'this', 'init', 'get', 'set', 'extends',
+  'namespace', 'import', 'as', 'using', 'replace', 'global', 'export', 'operator', 'input',
   'null', 'true', 'false', 'and', 'or', 'not', 'is'
 ];
+
+// 关键字的一句话说明：补全列表里显示在右侧，hover 时显示卡片
+const KEYWORD_DOCS = {
+  'func': '定义函数：func add(int a, int b) -> int { ... }',
+  'return': '从函数返回值：return x',
+  'if': '条件：if 条件: / if 条件 { ... }',
+  'elif': 'else if 的写法：elif 条件:',
+  'else': 'else 分支，跟在 if / while / for 后面',
+  'while': '当型循环：while 条件:',
+  'do': '直到型循环：do { ... } while 条件',
+  'for': '计数循环：for i = 0 .. 10 或 for i = 0 .. 10:2',
+  'foreach': '遍历：foreach x in 集合: （集合里的每个元素依次给 x）',
+  'in': 'foreach 里连接变量与集合；也可用在成员判断',
+  'step': 'for 的步长写法：for i = 0 .. 10:2',
+  'break': '跳出当前循环',
+  'continue': '跳过本轮，进下一轮',
+  'switch': '多分支：switch 值 { case ... }',
+  'case': 'switch 的一个分支：case 值:',
+  'default': 'switch 的兜底分支：default:',
+  'fallthrough': '在 switch 里继续执行下一个 case',
+  'match': '匹配表达式：match x { ... }',
+  'when': 'switch / match 的附加条件守卫：case 1 when x > 0:',
+  'yield': '从函数（生成器）产出值',
+  'pass': '空语句占位，什么都不做',
+  'try': '异常处理：try { ... } catch e { ... }',
+  'catch': '捕获异常，可选接收异常对象',
+  'finally': '无论是否出错都执行的收尾块',
+  'throw': '抛出异常：throw Error("消息")',
+  'defer': '延迟到当前块结束时执行',
+  'let': '声明变量，类型由右值推断',
+  'var': '声明变量，类型由右值推断',
+  'int': '整数类型',
+  'float': '浮点数类型',
+  'bool': '布尔类型（true / false）',
+  'str': '字符串类型',
+  'string': 'str 的类型别名，两者完全等价',
+  'chr': '单个字符类型',
+  'array': '动态数组：array<int> a',
+  'dict': '字典：dict<string, int> d',
+  'ptr': '指针类型',
+  'void': '无返回值：func f() -> void',
+  'const': '常量声明：const PI = 3.14',
+  'funcref': '函数值类型：funcref cb = f',
+  'class': '类，可以有方法、继承：class A extends B { ... }',
+  'struct': '结构体，纯数据，不能被继承',
+  'enum': '枚举：enum Color { RED, GREEN }',
+  'interface': '接口，只声明方法签名',
+  'abstract': '抽象类 / 抽象方法，需要子类实现',
+  'private': '只在本类内可见',
+  'protected': '本类与子类可见',
+  'public': '对外可见（默认）',
+  'static': '属于类本身，不属于实例',
+  'override': '标记这是重写父类的方法',
+  'super': '访问父类成员或方法：super.f(...)',
+  'this': '当前实例',
+  'init': '构造函数：init(参数列表) { ... }',
+  'get': '属性读取器：get name() -> str',
+  'set': '属性写入器：set name(str v)',
+  'extends': '继承父类：class A extends B { ... }',
+  'namespace': '命名空间：namespace io { ... }',
+  'import': '导入模块：import lib/str.esc',
+  'as': '起别名：import lib/str.esc as s',
+  'using': '局部引入：using namespace xxx',
+  'replace': 'using 的替换写法',
+  'global': '声明全局变量',
+  'export': '控制导出：export func / export const',
+  'operator': '运算符重载：operator+(P a, P b) -> P',
+  'input': '读一行输入：input()',
+  'null': '空值',
+  'true': '真',
+  'false': '假',
+  'and': '逻辑与，等价于 &&',
+  'or': '逻辑或，等价于 ||',
+  'not': '逻辑非，等价于 !',
+  'is': '类型判断：x is Point'
+};
 
 const BUILTINS = [
   'abs', 'appendFile', 'assert', 'ceil', 'chr', 'cwd', 'enumerate', 'errorInfo', 'exists', 'exit',
@@ -836,17 +912,26 @@ function activate(context) {
 
         const items = [];
         const seen = new Set();
-        const add = (label, kind, detail) => {
+        const add = (label, kind, detail, doc, sortText) => {
           if (seen.has(label)) return;
           seen.add(label);
           const it = new vscode.CompletionItem(label, kind);
           if (detail) it.detail = detail;
+          if (doc) it.documentation = new vscode.MarkdownString(doc);
+          if (sortText) it.sortText = sortText;
           items.push(it);
         };
         for (const s of docSymbols(doc)) {
           add(s.name === 'operator' ? 'operator' : s.name, kindOf(s.kind), s.text);
         }
-        for (const k of KEYWORDS) add(k, vscode.CompletionItemKind.Keyword, 'keyword');
+        // 关键字按上下文排序：类头后面先给 extends，case / default 后面先给 when
+        let kwBoost = '';
+        if (/^\s*(class|interface|struct|enum)\s+[A-Za-z_]\w*\s*$/.test(before)) kwBoost = 'extends';
+        else if (/^\s*(case|default)\b.*\s$/.test(before)) kwBoost = 'when';
+        for (const k of KEYWORDS) {
+          add(k, vscode.CompletionItemKind.Keyword, 'keyword', KEYWORD_DOCS[k],
+              (k === kwBoost ? '0' : '2') + k);
+        }
         for (const b of BUILTINS) add(b, vscode.CompletionItemKind.Function, 'builtin');
         for (const m of LIB_MODULES) add(m, vscode.CompletionItemKind.Module, 'import ' + m);
         return items;
@@ -957,7 +1042,9 @@ function activate(context) {
         }
         // 5) 关键字
         if (KEYWORDS.indexOf(w.word) >= 0) {
-          return new vscode.Hover(new vscode.MarkdownString('`' + w.word + '` — EasyScript 关键字'));
+          const doc = KEYWORD_DOCS[w.word];
+          const body = doc ? '`' + w.word + '` — ' + doc : '`' + w.word + '` — EasyScript 关键字';
+          return new vscode.Hover(new vscode.MarkdownString(body));
         }
         return null;
       }
