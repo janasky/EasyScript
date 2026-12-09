@@ -88,6 +88,7 @@ enum TokenType {
     TOK_CHAR,
     TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_PERCENT,
     TOK_PLUS_EQ, TOK_MINUS_EQ, TOK_STAR_EQ, TOK_SLASH_EQ, TOK_PERCENT_EQ,
+    TOK_SHL_EQ, TOK_SHR_EQ, TOK_BITAND_EQ, TOK_BITOR_EQ, TOK_XOR_EQ,
     TOK_PLUSPLUS, TOK_MINUSMINUS,
     TOK_GT, TOK_LT, TOK_GE, TOK_LE, TOK_EQEQ, TOK_NEQ,
     TOK_MATCH, TOK_NMATCH,
@@ -3932,7 +3933,7 @@ public:
         TokenType t = checkKeyword(name);
         // 类型关键字后面紧跟 '.'：那是模块命名空间（str.upper(...) / array.len(...)），
         // 类型声明里不会出现 "str." 这种写法，所以这里放宽成普通标识符是安全的
-        if (isTypeKwToken(t) && peek() == '.') t = TOK_IDENT;
+        if (isTypeKwToken(t) && peek() == '.' && peekNext() != '.') t = TOK_IDENT;
         // operator 后面那个符号要原样读（哪怕组合还不认识），留给下一次取 token 时处理
         rawOpNext = (name == "operator");
         return Token(t, 0, name);
@@ -4340,9 +4341,11 @@ public:
             case ':': return Token(TOK_COLON);
             case ';': return Token(TOK_SEMI);
             case '&':
+                if (peek() == '=') { advance(); return Token(TOK_BITAND_EQ); }
                 if (peek() == '&') { advance(); return Token(TOK_AND); }
                 return Token(TOK_BITAND);
             case '|':
+                if (peek() == '=') { advance(); return Token(TOK_BITOR_EQ); }
                 if (peek() == '|') { advance(); return Token(TOK_OR); }
                 if (peek() == '>') { advance(); return Token(TOK_PIPE); }   // x |> f
                 return Token(TOK_BITOR);
@@ -4352,13 +4355,24 @@ public:
                 return Token(TOK_NOT);
             case '>':
                 if (peek() == '=') { advance(); return Token(TOK_GE); }
-                if (peek() == '>') { advance(); return Token(TOK_SHR); }
+                if (peek() == '>')
+                {
+                    advance();
+                    if (peek() == '=') { advance(); return Token(TOK_SHR_EQ); }
+                    return Token(TOK_SHR);
+                }
                 return Token(TOK_GT);
             case '<':
                 if (peek() == '=') { advance(); return Token(TOK_LE); }
-                if (peek() == '<') { advance(); return Token(TOK_SHL); }
+                if (peek() == '<')
+                {
+                    advance();
+                    if (peek() == '=') { advance(); return Token(TOK_SHL_EQ); }
+                    return Token(TOK_SHL);
+                }
                 return Token(TOK_LT);
             case '^':
+                if (peek() == '=') { advance(); return Token(TOK_XOR_EQ); }
                 return Token(TOK_XOR);
             case '~':
                 return Token(TOK_TILDE);
@@ -4588,6 +4602,39 @@ static Variant asIntSlot(const Variant &v)
 {
     if (v.tag == Variant::TAG_BIG) return v;
     return Variant(toInt(v));
+}
+
+// 复合赋值里的移位：int 走原生，大整数走 BigInt（左移溢出就自动升成大整数）
+static Variant shiftCalc(const Variant &v, long long n, bool left)
+{
+    if (n < 0) n = 0;
+    if (n > 63) { if (g_exec) perr("shift count too large\n"); n = 0; }
+    if (v.tag == Variant::TAG_INT)
+    {
+        long long a = std::get<long long>(v.data);
+        if (left)
+        {
+            long long lim = (1LL << (63 - n)) - 1;
+            if (a >= -lim - 1 && a <= lim) return Variant(a * (1LL << n));
+            return Variant::fromBig(BigInt::shlBits(toBig(v), n));
+        }
+        return Variant(a >> n);
+    }
+    return Variant::fromBig(left ? BigInt::shlBits(toBig(v), n) : BigInt::shrBits(toBig(v), n));
+}
+
+// 复合赋值里的位运算（&= |= ^=）：大整数也认
+static Variant bitCalc(const Variant &a, const Variant &b, char op)
+{
+    if (a.tag == Variant::TAG_BIG || b.tag == Variant::TAG_BIG)
+        return Variant::fromBig(BigInt::bitOp(toBig(a), toBig(b), op));
+    long long x = toInt(a), y = toInt(b);
+    switch (op)
+    {
+    case '&': return Variant(x & y);
+    case '|': return Variant(x | y);
+    default:  return Variant(x ^ y);
+    }
 }
 
 Variant opAdd(Variant a, Variant b)
@@ -5130,7 +5177,7 @@ bool isBuiltinName(const std::string &n)
            n == "makeTime" || n == "cwd" || n == "isDir" || n == "isFile" || n == "ord" ||
            n == "abs" || n == "min" || n == "max" || n == "pow" || n == "floor" ||
            n == "ceil" || n == "round" || n == "sqrt" || n == "assert" || n == "panic" ||
-           n == "range" || n == "enumerate" || n == "zip" || n == "sorted" ||
+           n == "range" || n == "enumerate" || n == "zip" || n == "sorted" || n == "sum" ||
            n == "rand" || n == "randInt" || n == "lastError" || n == "stackTrace" ||
            n == "reMatch" || n == "reFullMatch" || n == "reFind" || n == "reFindAll" ||
            n == "reReplace" || n == "reReplaceFirst" || n == "reSplit" || n == "reGroups";
@@ -6039,6 +6086,14 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             out.push_back(Variant(row));
         }
         return Variant(out);
+    }
+    if (fn == "sum")
+    {
+        // sum(数组) / sum(数组, 初值)：数字相加（大整数、浮点都跟着走）
+        Variant acc = (args.size() >= 2) ? args[1] : Variant(0LL);
+        if (!args.empty() && args[0].tag == Variant::TAG_ARRAY)
+            for (auto &x : arrOf(args[0])) acc = opAdd(acc, x);
+        return acc;
     }
     if (fn == "sorted")
     {
@@ -11977,7 +12032,9 @@ bool Parser::tryAssign()
     bool isInc = (op == TOK_PLUSPLUS || op == TOK_MINUSMINUS);
     bool plus = (op == TOK_PLUSPLUS);
     bool isCompound = (op == TOK_PLUS_EQ || op == TOK_MINUS_EQ || op == TOK_STAR_EQ ||
-                       op == TOK_SLASH_EQ || op == TOK_PERCENT_EQ || op == TOK_NCASSIGN);
+                       op == TOK_SLASH_EQ || op == TOK_PERCENT_EQ || op == TOK_NCASSIGN ||
+                       op == TOK_SHL_EQ || op == TOK_SHR_EQ || op == TOK_BITAND_EQ ||
+                       op == TOK_BITOR_EQ || op == TOK_XOR_EQ);
     if (op != TOK_EQ && !isCompound && !isInc)
         return false;
 
@@ -12015,6 +12072,11 @@ bool Parser::tryAssign()
                 else if (op == TOK_STAR_EQ)    it->second = opMul(cur, rhs);
                 else if (op == TOK_SLASH_EQ)   it->second = opDiv(cur, rhs);
                 else if (op == TOK_NCASSIGN)   it->second = (cur.tag == Variant::TAG_NULL) ? rhs : cur;
+                else if (op == TOK_SHL_EQ)     it->second = shiftCalc(cur, toInt(rhs), true);
+                else if (op == TOK_SHR_EQ)     it->second = shiftCalc(cur, toInt(rhs), false);
+                else if (op == TOK_BITAND_EQ)  it->second = bitCalc(cur, rhs, '&');
+                else if (op == TOK_BITOR_EQ)   it->second = bitCalc(cur, rhs, '|');
+                else if (op == TOK_XOR_EQ)     it->second = bitCalc(cur, rhs, '^');
                 else                           it->second = opMod(cur, rhs);
             }
             else it->second = rhs;
@@ -12112,6 +12174,11 @@ bool Parser::tryAssign()
     else if (op == TOK_STAR_EQ)       newVal = opMul(cur, rhs);
     else if (op == TOK_SLASH_EQ)      newVal = opDiv(cur, rhs);
     else if (op == TOK_NCASSIGN)      newVal = (cur.tag == Variant::TAG_NULL) ? rhs : cur;
+    else if (op == TOK_SHL_EQ)        newVal = shiftCalc(cur, toInt(rhs), true);
+    else if (op == TOK_SHR_EQ)        newVal = shiftCalc(cur, toInt(rhs), false);
+    else if (op == TOK_BITAND_EQ)     newVal = bitCalc(cur, rhs, '&');
+    else if (op == TOK_BITOR_EQ)      newVal = bitCalc(cur, rhs, '|');
+    else if (op == TOK_XOR_EQ)        newVal = bitCalc(cur, rhs, '^');
     else                              newVal = opMod(cur, rhs);
 
     if (!g_exec) return true;   // 只解析不执行
@@ -12205,7 +12272,9 @@ bool Parser::tryDerefAssign()
     bool isInc = (op == TOK_PLUSPLUS || op == TOK_MINUSMINUS);
     bool plus = (op == TOK_PLUSPLUS);
     bool isCompound = (op == TOK_PLUS_EQ || op == TOK_MINUS_EQ || op == TOK_STAR_EQ ||
-                       op == TOK_SLASH_EQ || op == TOK_PERCENT_EQ || op == TOK_NCASSIGN);
+                       op == TOK_SLASH_EQ || op == TOK_PERCENT_EQ || op == TOK_NCASSIGN ||
+                       op == TOK_SHL_EQ || op == TOK_SHR_EQ || op == TOK_BITAND_EQ ||
+                       op == TOK_BITOR_EQ || op == TOK_XOR_EQ);
     if (op != TOK_EQ && !isCompound && !isInc) return false;
 
     advance();   // 吃掉运算符
@@ -12236,6 +12305,11 @@ bool Parser::tryDerefAssign()
     else if (op == TOK_STAR_EQ)       newVal = opMul(cur, rhs);
     else if (op == TOK_SLASH_EQ)      newVal = opDiv(cur, rhs);
     else if (op == TOK_NCASSIGN)      newVal = (cur.tag == Variant::TAG_NULL) ? rhs : cur;
+    else if (op == TOK_SHL_EQ)        newVal = shiftCalc(cur, toInt(rhs), true);
+    else if (op == TOK_SHR_EQ)        newVal = shiftCalc(cur, toInt(rhs), false);
+    else if (op == TOK_BITAND_EQ)     newVal = bitCalc(cur, rhs, '&');
+    else if (op == TOK_BITOR_EQ)      newVal = bitCalc(cur, rhs, '|');
+    else if (op == TOK_XOR_EQ)        newVal = bitCalc(cur, rhs, '^');
     else                              newVal = opMod(cur, rhs);
 
     ptrWrite(pv, newVal, true);
@@ -13665,6 +13739,19 @@ void Parser::parseFunc()
                 fd.hasRetFuncSig = true;
                 parseRetFuncSig(fd.retFuncParams, fd.retFuncRet);
             }
+        }
+        else if (current.type == TOK_LBRACE)    // -> {int, str}：多返回值，按数组返回
+        {
+            advance();
+            int dpt = 1;
+            while (current.type != TOK_EOF && dpt > 0)
+            {
+                if (current.type == TOK_LBRACE) dpt++;
+                else if (current.type == TOK_RBRACE) dpt--;
+                advance();
+            }
+            fd.retType = TOK_ARRAY;
+            fd.retTypeName = "array";
         }
         else if (current.type == TOK_IDENT)     // -> Point / -> geo.Vec：返回一个类/结构体
         {
@@ -15485,8 +15572,22 @@ void Parser::parseStmt()
         advance();             // 吃掉 defer
         if (current.type != TOK_LBRACE)
         {
-            if (g_exec) perr("need '{' after defer\n");
+            // defer 一条语句（defer print("bye") / defer cleanup()）：
+            // 录成一条语句，同样留到函数出口按 LIFO 跑
+            std::vector<Token> dts;
+            bool savedRec = lex.recording;
+            bool savedG = g_exec;
+            lex.recFrames.push_back(&dts);
+            lex.recording = true;
+            g_exec = false;
+            parseStmt();
+            g_exec = savedG;
+            lex.recording = savedRec;
+            lex.recFrames.pop_back();
+            std::vector<Token> copy1 = dts;
             rollbackRecord();
+            if (g_curDefers) g_curDefers->push_back(copy1);
+            else if (canDefer) g_deferFrames.back().push_back(copy1);
             return;
         }
         advance();             // 吃掉 '{'（在开录之前，块内容里就不会有它）
@@ -16209,6 +16310,7 @@ void Parser::parseStmt()
         // m.Point p = ...：声明用的名字还原成真类名，否则赋值检查会拿 "m.Point" 去比对象的 "Point"
         if (tn.find('.') != std::string::npos)
             if (const StructDef *sdn = findStruct(tn)) tn = sdn->name;
+        if (!tn.empty() && current.type == TOK_QUESTION) advance();   // P? q = null：类变量也可空
         if (!tn.empty() && current.type == TOK_IDENT)
         {
             std::string nm = current.strVal;
@@ -16221,8 +16323,56 @@ void Parser::parseStmt()
                 if (g_exec) declareLocal(nm, Variant());
                 return;
             }
+            // Box? b：类变量也允许可空（写的值是 null 就照收）
+            if (current.type == TOK_QUESTION) advance();
             if (current.type != TOK_EQ)
             {
+                const StructDef *sdD = findStruct(tn);
+                if (sdD)
+                {
+                    // P p（不写初值）：按字段初值造一个实例，跟 int n / str s 一样不用强制写 = P()
+                    const MethodDef *initM = findMethod(tn, "init");
+                    size_t needArgs = 0;
+                    if (initM)
+                        for (size_t k = 0; k < initM->params.size(); k++)
+                            if (!(k < initM->hasDefault.size() && initM->hasDefault[k])) needArgs++;
+                    if (needArgs > 0)
+                    {
+                        perr("%s has init with %d required argument(s), write %s %s = %s(...)\n",
+                             tn.c_str(), (int)needArgs, tn.c_str(), nm.c_str(), tn.c_str());
+                        return;
+                    }
+                    std::vector<std::string> fns2;
+                    std::vector<TokenType> fts2;
+                    std::vector<bool> fhd2, fnl2;
+                    std::vector<Variant> fdf2;
+                    collectFields(tn, fns2, fts2, fhd2, fdf2, fnl2);
+                    ObjT o2;
+                    o2.type = tn;
+                    for (size_t k = 0; k < fns2.size(); k++)
+                    {
+                        if (fhd2[k])                  o2.fields[fns2[k]] = deepCopy(fdf2[k]);
+                        else if (fts2[k] == TOK_ARRAY) o2.fields[fns2[k]] = Variant(ArrayT{});
+                        else if (fnl2[k])             o2.fields[fns2[k]] = Variant::makeNull();
+                        else                          o2.fields[fns2[k]] = convByDecl(fts2[k], Variant(0LL), fnl2[k]);
+                    }
+                    if (initM && g_exec)
+                    {
+                        Variant self2(o2);
+                        bool found2 = false;
+                        std::vector<Variant> noArgs2;
+                        callMethodOn(tn, "init", &self2, noArgs2, found2, nullptr);
+                        if (self2.tag == Variant::TAG_OBJ) o2 = std::get<ObjT>(self2.data);
+                    }
+                    if (g_exec) declareLocal(nm, Variant(o2));
+                    return;
+                }
+                if (tnIsParam)
+                {
+                    // 泛型参数上的变量不写初值：先给 null
+                    if (g_exec) declareLocal(nm, Variant());
+                    return;
+                }
                 perr("need = after %s %s\n", tn.c_str(), nm.c_str());
                 return;
             }
@@ -17199,14 +17349,14 @@ Variant applyArrayMethod(const std::string &m, Variant *slot, std::vector<Varian
         }
         return Variant::makeBool(wantAll);
     }
-    if (m == "contains")
+    if (m == "contains" || m == "has")
     {
         if (args.empty()) return bad("needs (value)");
         for (long long i = 0; i < n; i++)
-            if (eqVariant(a[i], args[0])) return Variant(1LL);
-        return Variant(0LL);
+            if (eqVariant(a[i], args[0])) return Variant::makeBool(true);
+        return Variant::makeBool(false);
     }
-    if (m == "index" || m == "indexOf")
+    if (m == "index" || m == "indexOf" || m == "indexof")
     {
         if (args.empty()) return bad("needs (value)");
         for (long long i = 0; i < n; i++)
@@ -17526,7 +17676,7 @@ Variant applyStrMethod(const std::string &m, Variant *slot, std::vector<Variant>
         if (args.empty()) return bad("needs (sub)");
         return Variant::makeBool(s.find(toStr(args[0])) != std::string::npos);
     }
-    if (m == "find" || m == "index" || m == "indexOf")
+    if (m == "find" || m == "index" || m == "indexOf" || m == "indexof")
     {
         if (args.empty()) return bad("needs (sub)");
         size_t p = s.find(toStr(args[0]));
@@ -19052,7 +19202,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.38.0";
+static const char *ESC_VERSION = "0.39.0";
 
 static void printUsage()
 {

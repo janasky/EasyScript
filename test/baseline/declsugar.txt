@@ -1,0 +1,19 @@
+start
+end
+deferred
+p.v=10
+true
+true
+false
+2
+6
+16
+16
+4
+0
+1
+6
+6
+0
+[1, a]
+1099511627776

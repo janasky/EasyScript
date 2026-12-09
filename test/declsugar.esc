@@ -1,0 +1,50 @@
+# 声明与运算符的补白：defer 单语句、类变量不写初值、可空类、变参、元组返回、复合位运算
+
+func bye() {
+    print("start")
+    defer print("deferred")
+    print("end")
+}
+bye()
+
+class P { int v = 0 }
+P p
+p.v = 10
+print("p.v=" + p.v)
+
+P? q = null
+print(q == null)
+
+array<int> xs = {1, 2, 3}
+print(xs.contains(2))
+print(xs.contains(9))
+print(xs.indexof(3))
+print(sum({1, 2, 3}))
+print(sum({1, 2, 3}, 10))
+
+int n = 1
+n <<= 4
+print(n)
+n >>= 2
+print(n)
+n &= 10
+print(n)
+n |= 1
+print(n)
+n ^= 7
+print(n)
+
+func total(int... items) -> int {
+    int s = 0
+    foreach int x in items: s += x
+    return s
+}
+print(total(1, 2, 3))
+print(total())
+
+func pair() -> {int, str} { return {1, "a"} }
+print(pair())
+
+int big = 1
+big <<= 40
+print(big)

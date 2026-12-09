@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.38.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.39.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -210,6 +210,11 @@ print("[", b.tag, "]")   # [ null ]
 
 变量同理：`int? a` / `str? b` 没写初值都是 `null`，`print(a == null)` 得 `true`。
 
+类 / 结构体变量也能可空（0.39.0 起）：`Box? b = null` 和 `Box? b = Box()` 都行，类型名后那个 `?` 就是「允许 null」。
+
+类变量不写初值也是合法的（0.39.0 起）：`Point p` 直接按字段声明的初值造一个实例，不用再写 `= Point()`；
+如果这个类的 `init` 有必填参数，会提示 `Q has init with 1 required argument(s), write Q q = Q(...)`，不会静默给个空对象。
+
 没写 `?` 的参数传 `null` 仍是老行为（按类型默认值，`int` 收 0），不会报错。
 
 `null` 只和 `null` 相等：`null == 0`、`null == ""`、`null == {}` 都是 `0`（不搞隐式转换），
@@ -335,7 +340,7 @@ print(0 - a < a)      # true
 | 类型判断 | `o is 类名`（子类也算，值是 1/0；`null` 恒为 0） |
 | 多重赋值 | `a, b = 1, 2` · `a, b = b, a`（右边全部算完再一起写）· `x, y = pair()`（右边是数组就按位置解构） |
 | 管道 | `x \|> f`（等价 `f(x)`，可链式；右侧可带额外实参 `x \|> f(10)` → `f(x, 10)`） |
-| 赋值 | `= += -= *= /= %= ??=` |
+| 赋值 | `= += -= *= /= %= ??= <<= >>= &= \|= ^=` |
 | 自增 | 后缀 `i++` `i--`（先用再加）和前缀 `++i` `--i`（先加再用）都支持 |
 | 取址/解引用 | `&x` `*p` |
 | 下标/切片 | `a[i]` · `a[st:en]`（end 不含，负数从尾部算） |
@@ -792,7 +797,7 @@ func check(v) -> void {            # void：明确不返回值
 参数可以带类型（`func f(int a)`），也可以裸名（`func f(a)`）。
 函数体里的局部变量不影响外面；要改全局的就得先 `global x` 声明一下，或传 `ptr`。
 
-`->` 后面能写 `int` `float` `chr` `str` `array` `dict` `ptr` `void`、类名/结构体名，以及 `func`：
+`->` 后面能写 `int` `float` `chr` `str` `array` `dict` `ptr` `void`、类名/结构体名、`func`，以及 `{int, str}` 这种多返回值写法：
 
 ```esc
 func isBig(int n) -> bool { return n > 10 }   # -> bool：真的变成 true/false，打印也是 true/false
@@ -812,6 +817,12 @@ func pick2() -> func(int) -> int {
     return double
 }
 print(pick2()(21))                            # 42
+
+# -> {int, str}：多返回值，实际按数组交回，配合解构用（0.39.0 起）
+func pair() -> {int, str} { return {1, "a"} }
+print(pair())                                 # [1, a]
+let [n, s] = pair()
+print(n, s)                                   # 1 a
 ```
 
 `-> void` 之外的类型都会把返回值转一下（`-> str` 转字符串、`-> bool` 转布尔）；`-> func` 原样交回函数值。
@@ -964,11 +975,12 @@ print({1, 2, 3}.map((int v) => v * 10))
 let add5 = makeAdder(5)
 ```
 
-**defer**：函数里登记，函数返回（含提前 return / throw）时按后进先出执行。
+**defer**：函数里登记，函数返回（含提前 return / throw）时按后进先出执行。后面跟 `{...}` 块，也可以直接跟一条语句。
 
 ```esc
 func work() {
     defer { print("最后执行") }
+    defer print("倒数第二")      # 单语句写法，同样延到出口
     print("先执行")
 }
 ```
@@ -1009,7 +1021,7 @@ print(m)          # 6
 
 实参必须是变量，传表达式会报 `argument 1 of inc must be a variable`。
 
-**可变参数**：参数名前加 `...`，函数里拿到的是打包好的数组。
+**可变参数**：参数名前加 `...`，函数里拿到的是打包好的数组。`int ...xs`、`int... xs`、`...xs`（不带类型）三种写法都认。
 
 ```esc
 func sumAll(int ...xs) -> int {
@@ -1020,7 +1032,7 @@ func sumAll(int ...xs) -> int {
 print(sumAll())        # 0
 print(sumAll(1, 2, 3)) # 6
 
-func tag(str head, int ...rest) -> str {   # 前面照常写固定参数
+func tag(str head, int... rest) -> str {   # 点紧贴类型也认；前面照常写固定参数
     return head + "#" + str(len(rest))
 }
 print(tag("a", 1, 2))  # a#2
@@ -1727,8 +1739,8 @@ a.clear()
 
 a.len()  a.size()    # 长度（len(a) 也行）
 a.count()            # 同 len()；a.count(2) 是某个值出现的次数
-a.contains(2)        # 有没有这个值
-a.index(1)           # 第一次出现的下标，没有返回 -1（indexOf 也行）
+a.contains(2)        # 有没有这个值，返回 true / false
+a.index(1)           # 第一次出现的下标，没有返回 -1（indexOf / indexof 也行）
 a.slice(0, 2)        # 切片，返回新数组
 a.concat({9, 8})     # 拼数组或单个值，返回新数组
 a.join("-")          # 用分隔符拼成字符串
@@ -1853,7 +1865,7 @@ s.len()  s.size()
 s.upper()  s.lower()          # toUpper / toLower 是别名
 s.trim()  s.ltrim()  s.rtrim()          # trimLeft / trimRight 是别名
 s.contains("World")  s.has("x")
-s.find("o")           # 首次出现位置，没有 -1（index / indexOf 同义）
+s.find("o")           # 首次出现位置，没有 -1（index / indexOf / indexof 同义）
 s.reverse()           # 字符倒序，返回新字符串
 s.startsWith("He")  s.endsWith("ld")
 s.replace("l", "L")
@@ -2287,6 +2299,7 @@ let {port} = {"host": "x"}       # dict has no key port
 | `enumerate(数组)` | `{{0, 值}, {1, 值}, ...}` |
 | `zip(a, b, ...)` | 拉链成二维数组，取最短 |
 | `sorted(数组[, 1])` `sorted(数组, 比较器)` | 排序后返回新数组，第二参给 1 是降序 |
+| `sum(数组[, 初值])` | 数组求和（大整数、浮点跟着走），也可写 `a.sum()` |
 | `rand()` `randInt(a, b)` | 随机数 |
 | `reMatch(s, 模式)` `reFullMatch` `reFind` `reFindAll` `reReplace` `reReplaceFirst` `reSplit` `reGroups` | 正则（ECMAScript 语法，按字符匹配：中文算一个字符），更好用的封装见 `lib/regex.esc` |
 | `lastError()` | 最近一次异常的 `{type, message, line, stack}`，`catch` 之后取 |
@@ -2474,7 +2487,7 @@ esc\esc.exe --fmt   test\if.esc --verify  :: 只判断是不是已经格式化�
 （0.37.0 起）。判断「块头」只认行首是 `if` `elif` `else` `while` `for` `foreach` `do` `try` `catch`
 `finally` `func` `class` `struct` `enum` `switch` `case` `default` `match` 的行，且行尾是冒号或者就那个词本身；
 所以多行字典里的 `"key":`、单行块 `if x: print(y)` 都不会被当成新的一层。
-同一份文件格式化两遍结果逐字节相同（幂等），`lib\*.esc` + `test\*.esc` 共 225 个文件格式化后跑全量测试仍是 181/181
+同一份文件格式化两遍结果逐字节相同（幂等），`lib\*.esc` + `test\*.esc` 共 226 个文件格式化后跑全量测试仍是 182/182
 （`fmt_check.ps1` / `fmt_check.sh` 就是干这个的，CI 里 Windows 和 Linux 各跑一次）。
 
 ## 断点调试
@@ -2509,7 +2522,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 
 判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
 其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。
-当前 `total 178 (negative 44) / pass 178 / fail 0`，125 个用例有基线（`libmodules`、`sysbuiltin`
+当前 `total 182 (negative 45) / pass 182 / fail 0`，135 个用例有基线（`libmodules`、`sysbuiltin`
 的输出含时间戳/临时路径，故意不建基线）。`test\modern2.esc` 演示 `?.`、`else if`、`try/finally`、
 前缀 `++`、可变参数、静态方法、`is`/`typeof` 和闭包；`test\newfeat3.esc`、`test\newfeat4.esc`、
 `test\oop3.esc`、`test\regexlib.esc` 覆盖容器方法、语法糖、访问器 / 运算符重载 / 抽象类和正则库；
@@ -2524,7 +2537,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 `test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；
 `test\generic.esc` 覆盖泛型单态化（`T s = xs[0]` 能声明变量、`array<T>`、类名绑定 `pick<T>`、`type` 分辨 int/float）；
 `test\genericclass.esc` 覆盖泛型类/结构体（`Box<int>` / `Stack<T>` / `Pair<str, int>`）、泛型方法、显式类型实参、嵌套与 `is`、静态字段与泛型静态调用、方法体里构造自身泛型类型；`test\genericclass_error.esc` 报类型实参个数不对，`test\genericclass2_error.esc` 报显式实参与值冲突。
-`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）；`test\retfuncsig.esc` 覆盖带签名的 `-> func(int) -> int`（顶层 / 方法 / 返回类方法），两个负例分别覆盖参数个数对不上和返回非函数值；`test\importalias.esc` 覆盖 `import ... as str` 这类用类型关键字当别名；`test\grammar1.esc` / `grammar2.esc` / `grammar3.esc` 覆盖 0.33.0 新增语法（八进制、`??=`、`?:`、区间当值、switch/throw 表达式、`case when`、`if let`、展开、推导式、嵌套类、抽象类、联合类型、`T: any`）；`test\genmethod.esc` 覆盖方法里的惰性 `yield`（`this` 字段在 `next()` 后写回、`for in` 边取边跑）；`test\mod_sameclass.esc` 覆盖两个模块各自定义同名 `class Point`（各拿各的类、`is` 不串、模块内裸名仍指本模块）。
+`test\generic_error.esc` 是它的负例（`T` 收到 int 又收到 str）；`test\opindex.esc` 覆盖 `operator[]`（类 / 结构体 / 字典接管、int 键与 str 键并存、链式下标、读写两个版本、内置下标不被抢）；`test\opindex_readonly_error.esc` 是它的负例（只有读版本时写回必须报错）；`test\opslot.esc` 覆盖返回 `ptr` 的可写槽（自动解引用、写回、复合赋值、自增、字典建键、嵌套容器、`&变量[i]` 老语义）；`test\opslot_intptr_error.esc` 是它的负例（`&int字段` 必须报错）；`test\opcall.esc` 覆盖 `operator()`（按实参个数挑重载、内置方法不受影响）。`test\opbit.esc` 覆盖 `& | ^ << >> ?? **` 的重载（顶层 + 类内 `func &`、`??` 不短路、没定义时走内置）；`test\chainsub.esc` 覆盖多级下标写回（读版本返回 `ptr`）、顶层 `operator[]` 返回 `ptr` 跨帧读写、多参下标 `m["a", 0]`；`test\chainsub_noptr_error.esc` 是它的负例（中间级返回普通值不许写）；`test\multisub_error.esc` 是负例（多参下标没有重载必须报错）；`test\rettype.esc` 覆盖 `-> bool`（打印 true/false）和 `-> func`（返回函数值、当回调传）；`test\retfuncsig.esc` 覆盖带签名的 `-> func(int) -> int`（顶层 / 方法 / 返回类方法），两个负例分别覆盖参数个数对不上和返回非函数值；`test\importalias.esc` 覆盖 `import ... as str` 这类用类型关键字当别名；`test\grammar1.esc` / `grammar2.esc` / `grammar3.esc` 覆盖 0.33.0 新增语法（八进制、`??=`、`?:`、区间当值、switch/throw 表达式、`case when`、`if let`、展开、推导式、嵌套类、抽象类、联合类型、`T: any`）；`test\genmethod.esc` 覆盖方法里的惰性 `yield`（`this` 字段在 `next()` 后写回、`for in` 边取边跑）；`test\mod_sameclass.esc` 覆盖两个模块各自定义同名 `class Point`（各拿各的类、`is` 不串、模块内裸名仍指本模块）；`test\declsugar.esc` 覆盖 0.39.0 的声明补白（单语句 `defer`、类变量不写初值、`P? q = null`、`int... xs` 变参、`-> {int, str}` 多返回值、`<<=` `>>=` `&=` `|=` `^=`、`contains` 返回 bool、`indexof`、`sum`）。
 
 新增用例：正常用例写 `test\xxx.esc`，故意报错的负例写 `test\xxx_error.esc`。
 重建全部基线：`run_all.ps1 -WriteBaseline`。`test\_mods\` 里是 `import` 用的辅助模块，不参与跑测。
