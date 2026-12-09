@@ -47,8 +47,12 @@ func hex(str s) -> int {
 }
 
 # ---------- 窗口 ----------
-func open(str title, int w, int h) -> int {
+func open(str title, int w, int h) {
     return winOpen(title, w, h)
+}
+
+func supported() -> int {
+    return winSupported()
 }
 
 func close() -> void {

@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.41.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.41.1`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -409,6 +409,7 @@ while window.poll() {                      # 条件本身就是「窗口还开�
 | 函数 | 说明 |
 |---|---|
 | `rgb(r,g,b)` / `hex("#ff8800")` | 颜色，统一成 `0xRRGGBB` 整数；`hex` 接受 `#f80` 三位写法 |
+| `supported()` | 当前平台有没有真窗口（Windows 1，其它 0），先用它判断再决定要不要画 |
 | `open(标题, 宽, 高)` | 开窗（固定尺寸），成功 1、失败 0（非 Windows 恒 0）|
 | `poll()` | 抽系统消息，返回窗口是否还开着 |
 | `close()` / `closed()` | 关窗 / 查询是否已被关掉（点窗口 X 也算）|

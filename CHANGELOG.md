@@ -2,6 +2,16 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.41.1 — 2026-12-09
+
+**修 `window` 在「只 import 不开窗」时就偷偷建窗口的 bug，Linux / macOS 同步绿**
+
+- 根因：解释器在录制 / 预扫阶段（`g_exec = false`）会把 `-> int` 之类带返回值的函数体真执行一遍来推断，`window.open` 里的 `winOpen` 因此被以零参调用，`gw/gh` 被改成 64、窗口去 CreateWindow 又失败，留下一个「没开窗但尺寸变成 64」的怪状态
+- 修法：`win*` 内置在 `g_exec = false` 时直接返回 0，预扫/短路求值阶段不产生任何窗口副作用；`sleep` 同样加了这道闸（预扫时不再真睡）
+- `window.open` 去掉 `-> int` 返回类型声明（返回值仍然是 1/0，`if window.open(...) == 0` 照旧），顺手把 `window.width()` 恢复成未开窗时的 800
+- 非 Windows 的 `winOpen` 不再往 stderr 打「这个平台没有图形窗口」，改成安静返回 0；新增内置 `winSupported()` + `window.supported()`，脚本可先判断平台
+- 验证：`import` 后 `window.width()` 回到 800/600（不再被预扫污染）；回归 185/185、fmt 幂等、IR 8/8、扩展补全 106/106；扩展 0.9.10（补 `winSupported` 高亮与补全）
+
 ## 0.41.0 — 2026-12-09
 
 **新库 `window`（开原生窗口）与 `game`（游戏服务）**
@@ -12,7 +22,7 @@
 - 输入：键盘按 `WM_KEYDOWN/UP` 维护 256 项按下表；鼠标位置、左键、单击脉冲（`winClick` 读一次就清）；关窗口或点 X 置 closed，`winPoll()` 返回 0
 - `lib/window.esc`：`rgb` / `hex`、`open/close/closed/poll`、`clear/rect/line/thickLine/circle/text/flip`、`key/keyCode` + `K_ESC`… 键码常量、鼠标四件套、`width/height/time/fps/title`；画图函数都是 `-> void`，循环里裸调不刷屏
 - `lib/game.esc`：`Sprite`（位置/速度/碰撞/`moveClamped`/`draw`/`drawFrame`）、`Grid`（格子↔像素、`drawLines`）、`Score`、`Timer`、`run(update, 目标帧率)` 主循环、`keyDir()`、`overlap/hitPoint/distance2`、方向常量与 `randomInt`
-- 非 Windows 平台全部是空实现：`winOpen` 直接报「这个平台没有图形窗口」，其余返回 0，macOS / Linux 照常编译与跑回归
+- 非 Windows 平台全部是空实现：`winOpen` 和其余窗口函数一律安静返回 0（`winSupported()` 可先问平台），macOS / Linux 照常编译与跑回归
 - 顶层回显调整：`win*` 内置与 `sleep` 当作动作类，作为语句裸调不再打印返回值（否则游戏循环每帧往终端刷 0）
 - 示例：`examples/snake.esc`（贪吃蛇，方向键/WASD、空格暂停、R 重开、ESC 退出、按 0.13s 一格走、吃食物加长计分）、`examples/window_demo.esc`（鼠标画板，1/2/3 换色、C 清屏、顶部状态条显示 fps）
 - 构建：`release.ps1`、CI 的 Windows job、`esc --build` 的 g++ 命令行统一补 `-lgdi32 -luser32`；打包开始带上 `examples/`

@@ -109,7 +109,7 @@ const BUILTINS = [
   'reFindAll', 'reFullMatch', 'reGroups', 'reMatch', 'removeFile', 'renameFile', 'replace',
   'reReplace', 'reReplaceFirst', 'reSplit', 'round', 'set', 'sleep', 'sorted', 'split', 'sqrt',
   'stackTrace', 'str', 'substr', 'timeParts', 'trim', 'type', 'typeof', 'upper', 'writeFile', 'zip',
-  'winOpen', 'winClose', 'winClosed', 'winPoll', 'winTitle', 'winClear', 'winRect', 'winLine',
+  'winSupported', 'winOpen', 'winClose', 'winClosed', 'winPoll', 'winTitle', 'winClear', 'winRect', 'winLine',
   'winCircle', 'winText', 'winFlip', 'winKey', 'winMouseX', 'winMouseY', 'winMouseDown', 'winClick',
   'winWidth', 'winHeight', 'winTime', 'winFps'
 ];

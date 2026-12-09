@@ -5253,7 +5253,7 @@ bool isBuiltinName(const std::string &n)
            n == "makeTime" || n == "cwd" || n == "isDir" || n == "isFile" || n == "ord" ||
            n == "abs" || n == "min" || n == "max" || n == "pow" || n == "floor" ||
            n == "ceil" || n == "round" || n == "sqrt" || n == "clamp" || n == "assert" || n == "panic" ||
-           n == "winOpen" || n == "winClose" || n == "winClosed" || n == "winPoll" || n == "winClear" ||
+           n == "winSupported" || n == "winOpen" || n == "winClose" || n == "winClosed" || n == "winPoll" || n == "winClear" ||
            n == "winRect" || n == "winLine" || n == "winCircle" || n == "winText" || n == "winFlip" ||
            n == "winKey" || n == "winMouseX" || n == "winMouseY" || n == "winMouseDown" || n == "winClick" ||
            n == "winWidth" || n == "winHeight" || n == "winTime" || n == "winFps" || n == "winTitle" ||
@@ -5958,6 +5958,8 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
 {
     // win* 是动作类内置：顶层裸调用时不要把返回值回显出来（否则游戏循环每帧刷 0）
     if (fn.rfind("win", 0) == 0) g_voidCall = true;
+    // 预扫 / 回滚录制 / 短路求值（g_exec=false）阶段绝不能真去开窗、画图
+    if (fn.rfind("win", 0) == 0 && !g_exec) return Variant(0LL);
     if (fn == "format") return fmtArgs(args);
 
     // 类型转换也能被别名调到（str/int/float/chr 在语法里是关键字，这里补一份同名实现）
@@ -6077,6 +6079,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         if (!args.empty())
         {
             g_voidCall = true;
+            if (!g_exec) return Variant(0LL);   // 预扫阶段别真睡
             double s = toDouble(args[0]);
             if (s > 0) std::this_thread::sleep_for(std::chrono::duration<double>(s));
         }
@@ -6448,6 +6451,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     }
 #ifdef ESC_WIN_GUI
     // ---- 图形窗口（lib/window + lib/game）----
+    if (fn == "winSupported") return Variant(1LL);
     if (fn == "winOpen")
     {
         std::string title = args.size() > 0 ? toStr(args[0]) : "EasyScript";
@@ -6511,9 +6515,9 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
 #else
     if (fn == "winOpen")
     {
-        perr("window: 这个平台没有图形窗口（lib/window / lib/game 只在 Windows 上能用）\n");
         return Variant(0LL);
     }
+    if (fn == "winSupported") return Variant(0LL);
     if (fn.rfind("win", 0) == 0) return Variant(0LL);   // 其余窗口函数：安静地什么都不做
 #endif
     if (fn == "clamp")
@@ -20343,7 +20347,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.41.0";
+static const char *ESC_VERSION = "0.41.1";
 
 static void printUsage()
 {
