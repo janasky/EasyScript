@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.36.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.37.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.36.0-win64.zip">下载 esc-0.36.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.37.0-win64.zip">下载 esc-0.37.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -313,11 +313,12 @@ fib(20) = 6765</code></pre>
       <div class="card"><span class="tag">库</span><h4>hash · store · uuid · table · date</h4><p><span>MD5 / CRC32 / FNV 校验和、UUID v4 与时间有序 ID、一个 JSON 文件当键值库、表格列取排序分组与 CSV 往返、儒略日算的日期加减，全部纯 <code>.esc</code>。</span></p></div>
 <div class="card"><span class="tag">类</span><h4>extends 与 var 字段</h4><p><span><code>class Sq extends Shape</code> 和 <code>class Sq : Shape</code> 等价，多继承 <code>extends A, B</code> 也行；字段能写 <code>var v = 1</code> / <code>const v = 1</code>，顺带修了「有 init 时实参冲掉继承字段」的老 bug。</span></p></div>
 <div class="card"><span class="tag">语法</span><h4>0.33.0：一次补 15 项</h4><p><span><code>0o17</code> 八进制、<code>??=</code>、<code>a ?: b</code>、区间当值 <code>0..10:2</code>、<code>switch</code> / <code>throw</code> 当表达式、<code>case when</code>、<code>if let</code>、<code>{...a}</code> 展开、推导式 <code>{x*2 for x in 0..4}</code>、嵌套类、联合类型 <code>int|str</code>、<code>T: any</code>。</span></p></div>
-<div class="card"><span class="tag">工具</span><h4>格式化器按层级重排缩进</h4><p><span><code>esc --fmt</code> 现在算 <code>{}</code> 嵌套深度，每层 4 空格，顶格写的文件一条命令对齐；字符串、注释里的花括号不算深度，冒号缩进块的文件自动退回「只整理空格」。<code>fmt_check.ps1</code> 拿 222 个文件验证幂等并跑通 181 个用例。</span></p></div>
+<div class="card"><span class="tag">工具</span><h4>格式化器按层级重排缩进</h4><p><span><code>esc --fmt</code> 同时算 <code>{}</code> 嵌套深度和冒号缩进块层级，每层 4 空格，顶格写的文件一条命令对齐；字符串、注释里的花括号不算深度。<code>fmt_check.ps1</code> 拿 225 个文件验证幂等并跑通 181 个用例。</span></p></div>
 <div class="card"><span class="tag">库</span><h4>ini · http</h4><p><span>INI 配置读写（section / 注释 / 引号 / 转义 / 往返一致）、HTTP 协议侧工具（URL 全拆全装、query 与表单编解码、请求响应报文构造解析、Set-Cookie 解析、一条 curl 命令生成），共 36 个库。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.36.0：花括号里也能缩进分块</h4><p><span><code>func f() { foreach x in {1,2}: print(x) }</code> 这类「花括号块里套冒号缩进块」以前无论缩进多深都报 <code>':' 后面应该是一个缩进块</code>，现在能跑；报错也会直接给数字（<code>下一行缩进 4，和冒号那行（4）一样深</code>）。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
+    <div class="card"><span class="tag">工具</span><h4>0.37.0：格式化器会重排缩进块</h4><p><span><code>esc --fmt</code> 现在把 <code>{}</code> 层和冒号缩进层一起算（每层 4 空格），<code>if x:</code> / <code>foreach x in xs:</code> 这类文件也能一条命令对齐；另加 <code>--fmt --verify</code> 只判断要不要格式化（不是就退出码 1），给 CI 用。</span></p></div>
     </div>
   </section>
 
@@ -472,11 +473,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
   <section id="download">
     <h2>Download</h2>
     <div class="dl">
-      <h3>esc-0.36.0-win64.zip</h3>
+      <h3>esc-0.37.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.36.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.36.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.37.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.37.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

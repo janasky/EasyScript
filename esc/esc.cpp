@@ -18853,33 +18853,39 @@ static void fmtScanBraces(const std::string &line, bool &inBlock, int &opens, in
     }
 }
 
-// 文件里有「冒号 + 下一行更深」的缩进块写法吗？缩进块靠缩进表达结构，自动重排会改语义，遇到就跳过重排
-static bool fmtHasIndentBlocks(const std::vector<std::string> &lines)
+// 文本层面的「块头行」判定：行首第一个词是块头词、且整行以 ':' 收尾（冒号后面还有内容的是单行块，不算）。
+// case / default / switch / match 也算：它们不靠缩进分层，但格式化时给它们的体缩进一层是纯视觉的、不改语义。
+static bool fmtIsBlockHeadLine(const std::string &code)
 {
-    bool inBlock = false;
-    int prevInd = -1;
-    bool prevColon = false;
-    for (const auto &l : lines)
+    if (code.empty()) return false;
+    std::string w;
+    for (size_t i = 0; i < code.size(); i++)
     {
-        int ind = 0;
-        size_t i = 0;
-        while (i < l.size() && (l[i] == ' ' || l[i] == '\t')) { ind += (l[i] == '\t' ? 4 : 1); i++; }
-        std::string t = fmtCodeShape(l, inBlock);
-        while (!t.empty() && (t[0] == ' ' || t[0] == '\t')) t.erase(0, 1);
-        if (t.empty()) continue;              // 空行 / 纯注释行不打断判断
-        if (prevColon && ind > prevInd) return true;
-        prevColon = (t.back() == ':');
-        prevInd = ind;
+        char c = code[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') w += c;
+        else break;
     }
-    return false;
+    static const char *KW[] = {"if", "elif", "else", "while", "for", "foreach", "do",
+                               "try", "catch", "finally", "func", "class", "struct", "enum",
+                               "switch", "case", "default", "match", nullptr};
+    bool isKw = false;
+    for (int k = 0; KW[k]; k++)
+        if (w == KW[k]) { isKw = true; break; }
+    if (!isKw) return false;
+    if (code.back() == ':') return true;
+    // do / else / try / finally 后面可以不带冒号，直接下一行缩进当体（`do {` 这种花括号体不算）
+    return code.size() == w.size();
 }
 
-static std::string fmtLines(const std::vector<std::string> &lines, bool reindent)
+static std::string fmtLines(const std::vector<std::string> &lines)
 {
     std::string out;
     int blank = 0;
-    int depth = 0;          // 花括号层级
-    bool inBlock = false;   // 块注释跨行状态（原本就在注释里的行不重排缩进）
+    int depth = 0;                     // 花括号层级
+    std::vector<int> indStack{0};      // 缩进块的层级：存每层的原始行首宽度
+    int prevInd = 0;                   // 上一行（非空、非纯注释）的行首宽度
+    bool prevHead = false;             // 上一行是「块头 + 冒号」吗
+    bool inBlock = false;              // 块注释跨行状态（原本就在注释里的行不重排缩进）
     for (const auto &l0 : lines)
     {
         std::string l = l0;
@@ -18894,6 +18900,7 @@ static std::string fmtLines(const std::vector<std::string> &lines, bool reindent
         body = l.substr(i);
         if (body.empty()) { blank++; if (blank >= 2) continue; out += "\n"; continue; }
         blank = 0;
+        int origInd = (int)led.size();
         int opens = 0, closes = 0;
         bool wasInBlock = inBlock;
         fmtScanBraces(body, inBlock, opens, closes);
@@ -18904,9 +18911,12 @@ static std::string fmtLines(const std::vector<std::string> &lines, bool reindent
         size_t k = 0;
         while (k < code.size() && (code[k] == ' ' || code[k] == '\t')) k++;
         bool startsClose = (k < code.size() && code[k] == '}');
-        if (reindent && !wasInBlock)
+        if (!wasInBlock)
         {
-            int show = depth - (startsClose ? 1 : 0);
+            // 缩进块栈：先退回到本行所在的层，再看「上一行块头 + 本行更深」要不要新开一层
+            while (indStack.size() > 1 && origInd < indStack.back()) indStack.pop_back();
+            if (prevHead && origInd > prevInd) indStack.push_back(origInd);
+            int show = depth - (startsClose ? 1 : 0) + (int)indStack.size() - 1;
             if (show < 0) show = 0;
             led.assign((size_t)show * 4, ' ');
         }
@@ -18916,10 +18926,15 @@ static std::string fmtLines(const std::vector<std::string> &lines, bool reindent
         if (code.empty() && !cmt.empty())
         {
             out += led + cmt + "\n";             // 整行只有注释：别在前面塞两个空格
-            continue;
+            continue;                            // 注释行不参与结构判断
         }
         if (cmt.empty()) out += led + code + "\n";
         else out += led + code + "  " + cmt + "\n";
+        if (!wasInBlock)
+        {
+            prevInd = origInd;
+            prevHead = fmtIsBlockHeadLine(code);
+        }
     }
     while (out.size() >= 2 && out[out.size() - 1] == '\n' && out[out.size() - 2] == '\n')
         out.pop_back();                              // 末尾最多留一个换行
@@ -18997,7 +19012,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.36.0";
+static const char *ESC_VERSION = "0.37.0";
 
 static void printUsage()
 {
@@ -19012,6 +19027,7 @@ static void printUsage()
     printf("  esc --diagnose <脚本.esc>          只查语法，把问题以 JSON 打出来（VS Code 扩展用）\n");
     printf("  esc --lint <脚本.esc>              按行查风格问题（TAB、行尾空白、bool、else if ...）\n");
     printf("  esc --fmt <脚本.esc> [--write]     格式化输出到屏幕；加 --write 原地重写\n");
+    printf("  esc --fmt <脚本.esc> --verify      只判断是否已格式化（没格式化退出码 1，CI 里用）\n");
     printf("  esc --stop-on-error <脚本.esc>     第一条错就停（默认是把错收齐再汇总）\n");
     printf("  esc --continue-on-error <脚本.esc> 兼容旧写法，等同默认行为\n");
     printf("  esc --trace <脚本.esc>             每条语句执行前打印它的行列位置\n");
@@ -19137,6 +19153,7 @@ static int escMain(int argc, char **argv)
     bool doFmt = false;
     bool doLintMode = false;
     bool writeBack = false;
+    bool fmtVerify = false;   // --fmt --verify：只判断有没有需要格式化的地方
     bool doTime = false;
     bool doProfile = false;
     for (int i = 1; i < argc; i++)
@@ -19171,6 +19188,7 @@ static int escMain(int argc, char **argv)
             continue;
         }
         if (a == "--fmt") { doFmt = true; continue; }
+        if (a == "--verify") { fmtVerify = true; continue; }   // 配 --fmt：只报告是否需要格式化，不动文件
         if (a == "--lint") { doLintMode = true; continue; }
         if (a == "--write") { writeBack = true; continue; }
         if (a == "--trace") { g_trace = true; continue; }
@@ -19398,9 +19416,22 @@ static int escMain(int argc, char **argv)
     if (doFmt)
     {
         std::vector<std::string> src = readLinesOf(scriptArg);
-        bool reindent = !fmtHasIndentBlocks(src);
-        if (!reindent) fprintf(stderr, "fmt: 文件里有缩进块写法（冒号 + 更深的下一行），只整理空格、不重排缩进\n");
-        std::string out = fmtLines(src, reindent);
+        std::string out = fmtLines(src);
+        if (fmtVerify)
+        {
+            std::string raw;
+            if (!loadSourceFile(scriptArg, raw)) { printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), scriptArg.c_str()); return 1; }
+            std::string norm = raw;
+            if (norm.size() >= 3 && (unsigned char)norm[0] == 0xEF && (unsigned char)norm[1] == 0xBB && (unsigned char)norm[2] == 0xBF)
+                norm = norm.substr(3);                     // BOM 不算差异以外的内容，照样算「要格式化」
+            if (norm == out)
+            {
+                printf("fmt: %s 已经是格式化后的样子\n", scriptArg.c_str());
+                return 0;
+            }
+            printf("fmt: %s 需要格式化（esc --fmt %s --write）\n", scriptArg.c_str(), scriptArg.c_str());
+            return 1;
+        }
         if (writeBack)
         {
             if (!saveTextFile(scriptArg, out, false)) { printf(trMsg("error: cannot write %s\n", "error: 写不了 %s\n"), scriptArg.c_str()); return 1; }
