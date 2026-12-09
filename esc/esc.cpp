@@ -18941,6 +18941,24 @@ static std::string fmtLines(const std::vector<std::string> &lines)
     return out;
 }
 
+// lint 用的块头判定：只算真正靠缩进分层的块（case / default / switch / match 不吃缩进，不提示）
+static bool lintBlockHead(const std::string &code)
+{
+    if (code.empty() || code.back() != ':') return false;
+    std::string w;
+    for (size_t i = 0; i < code.size(); i++)
+    {
+        char c = code[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') w += c;
+        else break;
+    }
+    static const char *KW[] = {"if", "elif", "else", "while", "for", "foreach", "do",
+                               "try", "catch", "finally", "func", "class", "struct", "enum", nullptr};
+    for (int k = 0; KW[k]; k++)
+        if (w == KW[k]) return true;
+    return false;
+}
+
 static int doLint(const std::string &path)
 {
     std::vector<std::string> lines = readLinesOf(path);
@@ -18970,6 +18988,9 @@ static int doLint(const std::string &path)
         say((int)lines.size(), "F", "文件末尾没有换行");
 
     int blankRun = 0;
+    int prevInd = -1;            // 上一行（非空、非纯注释）的行首宽度
+    bool prevHead = false;       // 上一行是「吃缩进的块头 + 冒号」吗
+    int prevHeadLine = 0;
     for (size_t i = 0; i < lines.size(); i++)
     {
         int no = (int)i + 1;
@@ -19005,6 +19026,25 @@ static int doLint(const std::string &path)
             }
         }
         if (code.find("else if") != std::string::npos) say(no, "W", "else if 能跑，风格上更常用 elif");
+
+        // ---- 缩进块体检（和 --fmt 配套）----
+        int ind = 0;
+        for (size_t q2 = 0; q2 < l.size() && (l[q2] == ' ' || l[q2] == '\t'); q2++)
+            ind += (l[q2] == '\t' ? 4 : 1);
+        if (prevHead && ind <= prevInd)
+            say(prevHeadLine, "E", "':' 后面应该是一个缩进块（下一行缩进没加深，运行会报错）");
+        if (ind % 4 != 0)
+            say(no, "W", "缩进宽度 " + std::to_string(ind) + " 不是 4 的倍数（--fmt 会按每层 4 空格重排）");
+        {
+            std::string c2 = code;
+            while (!c2.empty() && (c2.back() == ' ' || c2.back() == '\t')) c2.pop_back();
+            size_t b2 = 0;
+            while (b2 < c2.size() && (c2[b2] == ' ' || c2[b2] == '\t')) b2++;
+            c2 = c2.substr(b2);
+            prevHead = lintBlockHead(c2);
+            prevHeadLine = no;
+            prevInd = ind;
+        }
     }
 
     if (issues == 0) printf("lint OK: %s（%d 行）\n", path.c_str(), (int)lines.size());
@@ -19012,7 +19052,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.37.0";
+static const char *ESC_VERSION = "0.38.0";
 
 static void printUsage()
 {
@@ -19025,7 +19065,7 @@ static void printUsage()
     printf("  esc --build <脚本.esc> [输出.exe]   把脚本和它 import 的库打包成独立 exe（需要 g++）\n");
     printf("  esc --check <脚本.esc>             只查语法（括号/关键字/结构），不执行、不查未定义变量\n");
     printf("  esc --diagnose <脚本.esc>          只查语法，把问题以 JSON 打出来（VS Code 扩展用）\n");
-    printf("  esc --lint <脚本.esc>              按行查风格问题（TAB、行尾空白、bool、else if ...）\n");
+    printf("  esc --lint <脚本.esc>              按行查风格问题（TAB、行尾空白、缩进块没加深、缩进不是 4 的倍数 ...）\n");
     printf("  esc --fmt <脚本.esc> [--write]     格式化输出到屏幕；加 --write 原地重写\n");
     printf("  esc --fmt <脚本.esc> --verify      只判断是否已格式化（没格式化退出码 1，CI 里用）\n");
     printf("  esc --stop-on-error <脚本.esc>     第一条错就停（默认是把错收齐再汇总）\n");

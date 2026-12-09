@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.37.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.38.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -44,7 +44,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 | `esc` | 交互模式：一行一条语句，作用域和函数都保留，`exit` / `quit` 退出 |
 | `esc --check <脚本.esc>` | 只做语法检查（括号、关键字、结构），不执行，也不查未定义变量；`import` 的模块会一起查 |
 | `esc --diagnose <脚本.esc>` | 同上，但把问题打成一行 JSON：`{"file":"...","diags":[{"line":2,"col":12,"msg":"print missing )"}]}`，给编辑器扩展做 Problems 用（有问题时退出码 1） |
-| `esc --lint <脚本.esc>` | 按行查风格问题：TAB 缩进、行尾空白、`else if`、超长行、BOM、CRLF |
+| `esc --lint <脚本.esc>` | 按行查风格问题：TAB 缩进、行尾空白、`else if`、超长行、BOM、CRLF，以及缩进块没加深 / 缩进不是 4 的倍数 |
 | `esc --fmt <脚本.esc>` | 格式化后打印；加 `--write` 原地重写（TAB→4 空格、去行尾空白、压空行、统一 LF、逗号与运算符两侧空格、`{}` 与冒号缩进块一起按层级重排，详见下文） |
 | `esc --pack <脚本.esc> [输出.exe]` | **打包成独立 exe，不需要编译器**：复制解释器自己 + 尾部追加字节码，毫秒级出包，拷到没装 lib、没装 g++ 的机器也能跑 |
 | `esc --bc <脚本.esc> [输出.escb]` | 编成字节码文件，`esc xxx.escb` 直接跑（跳过词法分析，源码不进二进制） |
@@ -2457,7 +2457,12 @@ esc\esc.exe --fmt   test\if.esc --verify  :: 只判断是不是已经格式化�
 ```
 
 `--lint` 的级别：`E` 必须改（会真的报错），
-`F` 可自动修（TAB、行尾空白、连续空行、BOM、CRLF、末尾无换行），`W` 只是提醒（超长行、`else if`）。
+`F` 可自动修（TAB、行尾空白、连续空行、BOM、CRLF、末尾无换行），`W` 只是提醒（超长行、`else if`、缩进宽度不是 4 的倍数）。
+
+`--lint` 还会查缩进块（0.38.0 起）：行尾冒号的块头（`if` `elif` `else` `while` `for` `foreach` `do`
+`try` `catch` `finally` `func` `class` `struct` `enum`）下一行缩进必须更深，否则报 `E`
+「':' 后面应该是一个缩进块」并把箭头指在块头那一行；缩进宽度不是 4 的倍数报 `W`。
+`case` / `default` / `switch` / `match` 不吃缩进，所以不参与这条检查，不会误报。
 
 `--fmt` 只做不改变语义的事：TAB 换成 4 空格、去行尾空白、连续空行压成一行、统一 LF、末尾补换行，
 另外顺手理顺一行之内的空格——逗号后一个空格、`==` `!=` `<=` `>=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `&&` `||` `??` `->` `=` 两侧各一个空格、`{` 前一个空格、`:` 后一个空格（`[]` 里切片的冒号、区间步长 `0..10:2` 的冒号除外）；`<=>`、`=>`、`=~`、`..=` 原样放过。
@@ -2469,7 +2474,8 @@ esc\esc.exe --fmt   test\if.esc --verify  :: 只判断是不是已经格式化�
 （0.37.0 起）。判断「块头」只认行首是 `if` `elif` `else` `while` `for` `foreach` `do` `try` `catch`
 `finally` `func` `class` `struct` `enum` `switch` `case` `default` `match` 的行，且行尾是冒号或者就那个词本身；
 所以多行字典里的 `"key":`、单行块 `if x: print(y)` 都不会被当成新的一层。
-同一份文件格式化两遍结果逐字节相同（幂等），`lib\*.esc` + `test\*.esc` 共 225 个文件格式化后跑全量测试仍是 181/181（`fmt_check.ps1` 就是干这个的）。
+同一份文件格式化两遍结果逐字节相同（幂等），`lib\*.esc` + `test\*.esc` 共 225 个文件格式化后跑全量测试仍是 181/181
+（`fmt_check.ps1` / `fmt_check.sh` 就是干这个的，CI 里 Windows 和 Linux 各跑一次）。
 
 ## 断点调试
 

@@ -2,6 +2,23 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.38.0 — 2026-12-09
+
+**`--lint` 开始查缩进块；CI 里跑格式化自检**
+
+- `esc --lint` 新增两条：块头（行尾冒号、行首是 `if` `elif` `else` `while` `for` `foreach` `do` `try`
+  `catch` `finally` `func` `class` `struct` `enum`）下一行缩进必须更深，否则报 `E`
+  「':' 后面应该是一个缩进块」，箭头指在块头那一行——运行会直接报错的那类问题，lint 先抓出来
+- 缩进宽度不是 4 的倍数报 `W`（`--fmt` 会按每层 4 空格重排）
+- `case` / `default` / `switch` / `match` 不吃缩进，刻意排除，不会误报；`do` 这种不带冒号靠换行缩进的写法
+  也只在缩进没加深时由上面的规则管，不额外加噪音
+- 验证：对 `test\` + `lib\` 225 个文件全量 lint，`E` 只出现在专门的负例 `test\colonblock_error.esc`（2 处，零误报），
+  其余全是既有的 `W`（缩进非 4 倍数）/ `F`（行尾空白等）
+- 新增 `fmt_check.sh`（Linux / macOS 版，对应 `fmt_check.ps1`）：复制 `test\` + `lib\` → 全量 `--fmt --write` →
+  再格式化一遍比对字节（幂等）→ 在副本上跑 `run_all.sh`
+- CI 加一步「格式化器自检」：Windows 跑 `fmt_check.ps1`，Linux 跑 `fmt_check.sh`
+- 文档：README 命令表与「格式化与检查」节补 `--lint` 的两条新规则和 `fmt_check.sh` 说明
+
 ## 0.37.0 — 2026-12-09
 
 **`--fmt` 终于能重排缩进块文件；新增 `--fmt --verify` 给 CI 判断**

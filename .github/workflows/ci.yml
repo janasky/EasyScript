@@ -53,6 +53,12 @@ jobs:
           ./esc/test_ir.ps1
           if ($LASTEXITCODE -ne 0) { throw "IR 往返不一致" }
 
+      - name: 格式化器自检（幂等 + 格式化副本跑用例）
+        shell: pwsh
+        run: |
+          ./fmt_check.ps1
+          if ($LASTEXITCODE -ne 0) { throw "格式化器非幂等，或格式化后有用例没过" }
+
       - name: 跑一个示例脚本（冒烟）
         shell: pwsh
         run: |
@@ -74,6 +80,9 @@ jobs:
 
       - name: IR 往返自检（源码 / 字节码 / 打包 exe）
         run: bash esc/test_ir.sh
+
+      - name: 格式化器自检（幂等 + 格式化副本跑用例）
+        run: bash fmt_check.sh
 
       - name: 跑一个示例脚本（冒烟）
         run: ./esc/esc code/sort.esc
