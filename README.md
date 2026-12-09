@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.39.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.40.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -378,6 +378,66 @@ print(3 |> addto(10))        # 13     等价 addto(3, 10)
 let sq = func(x) { return x * x }
 print(5 |> sq)               # 25     右边可以是函数值变量
 ```
+
+### 0.40.0 新增语法
+
+一批「解构、展开、切片、循环、异常当值」的写法：
+
+```esc
+# 1 多行字符串：""" 里换行和缩进原样保留（插值照样生效）
+var ml = """第一行
+  第二行"""
+print(ml.len())          # 9
+
+# 2 切片步长 a[起:止:步]，负数倒着走
+array a = {1, 2, 3, 4, 5, 6}
+print(a[0:6:2])          # [1, 3, 5]
+print(a[::-1])           # [6, 5, 4, 3, 2, 1]
+print("abcdef"[::2])     # ace
+
+# 3 调用展开 f(...xs)：数组按元素铺开成实参
+func add3(int x, int y, int z) -> int { return x + y + z }
+print(add3(...{1, 2, 3}))    # 6
+print(max(...{5, 2, 9}))     # 9
+
+# 4 字典展开 {...d}：全键值并进来，后写的覆盖前面的
+var base = {"x": 1, "y": 2}
+print({"y": 9, ...base, "z": 3})    # {y: 2, x: 1, z: 3}
+
+# 5 解构：数组按位置、字典按 key，可以嵌套；缺键给 null
+let [p, [q, r]] = {1, {2, 3}}       # p=1 q=2 r=3
+let {"k": kv} = {"k": 7}            # kv=7
+let {host, port} = {"host": "x"}    # port=null，不报错
+
+# 6 安全下标 a?[i]：a 是 null 就直接给 null，不再报 index out of range
+var nul = null
+print(nul?["k"])         # null
+print(nul?[0])           # null
+x?.v = 5                 # 安全写：x 是 null 时整条赋值静默跳过
+
+# 7 参数解构：形参写成模式，按顺序摊成多个形参
+func area([w, h]) -> int { return w * h }
+print(area(3, 4))        # 12
+class Calc { func mul([u, v]) -> int { return u * v } }
+print(Calc().mul(5, 6))  # 30
+
+# 8 repeat n / loop：不需要维护计数器和条件
+int s = 0
+repeat 3 { s += 1 }      # 3
+loop { s += 1; if s >= 5 { break } }
+
+# 9 try 当表达式：块里写一个表达式，命中哪边取哪边的值
+print(try { 1 + 1 } catch e { 0 })        # 2
+print(try { panic("x") } catch e { 99 })  # 99
+
+# 10 小尾巴
+array xs = {1}
+xs.append(2)             # push 的别名：等价 xs.push(2)
+print(clamp(9, 0, 5))    # 5
+print(clamp(-3, 0, 5))   # 0
+```
+
+`repeat` / `loop` 不是保留字，函数名、方法名照样能用（`"ab".repeat(3)` 不受影响）。
 
 ### 0.33.0 新增语法
 
@@ -2487,7 +2547,7 @@ esc\esc.exe --fmt   test\if.esc --verify  :: 只判断是不是已经格式化�
 （0.37.0 起）。判断「块头」只认行首是 `if` `elif` `else` `while` `for` `foreach` `do` `try` `catch`
 `finally` `func` `class` `struct` `enum` `switch` `case` `default` `match` 的行，且行尾是冒号或者就那个词本身；
 所以多行字典里的 `"key":`、单行块 `if x: print(y)` 都不会被当成新的一层。
-同一份文件格式化两遍结果逐字节相同（幂等），`lib\*.esc` + `test\*.esc` 共 226 个文件格式化后跑全量测试仍是 182/182
+同一份文件格式化两遍结果逐字节相同（幂等），`lib\*.esc` + `test\*.esc` 共 227 个文件格式化后跑全量测试仍是 183/183
 （`fmt_check.ps1` / `fmt_check.sh` 就是干这个的，CI 里 Windows 和 Linux 各跑一次）。
 
 ## 断点调试
@@ -2522,7 +2582,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 
 判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
 其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。
-当前 `total 182 (negative 45) / pass 182 / fail 0`，135 个用例有基线（`libmodules`、`sysbuiltin`
+当前 `total 183 (negative 44) / pass 183 / fail 0`，136 个用例有基线（`libmodules`、`sysbuiltin`
 的输出含时间戳/临时路径，故意不建基线）。`test\modern2.esc` 演示 `?.`、`else if`、`try/finally`、
 前缀 `++`、可变参数、静态方法、`is`/`typeof` 和闭包；`test\newfeat3.esc`、`test\newfeat4.esc`、
 `test\oop3.esc`、`test\regexlib.esc` 覆盖容器方法、语法糖、访问器 / 运算符重载 / 抽象类和正则库；

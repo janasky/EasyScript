@@ -1,0 +1,49 @@
+// 0.40.0 语法糖综合用例
+var ml = """第一行
+  第二行"""
+print(ml.len())
+
+var a = {1, 2, 3, 4, 5, 6}
+print(a[0:6:2])
+print(a[::-1])
+print("abcdef"[::2])
+
+func add3(int x, int y, int z) -> int { return x + y + z }
+print(add3(...{1, 2, 3}))
+
+var base = {"x": 1, "y": 2}
+print({"y": 9, ...base, "z": 3})
+
+let [p, [q, r]] = {1, {2, 3}}
+print(p)
+print(q)
+print(r)
+let {"k": kv} = {"k": 7}
+print(kv)
+
+var nul = null
+print(nul?["k"])
+var bound = {"a": 3}
+print(bound?["a"])
+
+func pd([m, n]) -> int { return m * n }
+print(pd(3, 4))
+class Calc { func mul([u, v]) -> int { return u * v } }
+print(Calc().mul(5, 6))
+
+int s = 0
+repeat 3 { s += 1 }
+print(s)
+int t = 0
+loop { t += 1
+  if t >= 2 { break } }
+print(t)
+
+print(try { 1 + 1 } catch e { 0 })
+print(try { panic("boom") } catch e { 99 })
+
+var arr = {1}
+arr.append(2)
+print(arr)
+print(clamp(9, 0, 5))
+print(clamp(-3, 0, 5))

@@ -533,7 +533,7 @@ console.log('[10] 错误语言（--errorlang）');
     ok(true, '跳过（本机没有 esc.exe）');
   } else {
     const tmpFile = pathMod.join(ROOT, 'test', '.tmp-errlang.esc');
-    fs2.writeFileSync(tmpFile, 'func f( {\n', 'utf8');
+    fs2.writeFileSync(tmpFile, 'func f( 1\n', 'utf8');
     const run = args => {
       try {
         return String(cp2.execFileSync(exePath, args.concat([tmpFile]), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
@@ -571,7 +571,7 @@ function finish() {
     ok(false, 'onDidChangeTextDocument 没被注册');
     finish();
   } else {
-    const bad = ['func f( {', ''];
+    const bad = ['func f( 1', ''];
     const docBad = {
       languageId: 'esc', isUntitled: false,
       uri: { fsPath: pathMod.join(ROOT, 'test', '.tmp-live.esc') },

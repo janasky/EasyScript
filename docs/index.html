@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.39.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.40.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.39.0-win64.zip">下载 esc-0.39.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.40.0-win64.zip">下载 esc-0.40.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -318,6 +318,9 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>0.36.0：花括号里也能缩进分块</h4><p><span><code>func f() { foreach x in {1,2}: print(x) }</code> 这类「花括号块里套冒号缩进块」以前无论缩进多深都报 <code>':' 后面应该是一个缩进块</code>，现在能跑；报错也会直接给数字（<code>下一行缩进 4，和冒号那行（4）一样深</code>）。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
+
+        <div class="card"><span class="tag">语法</span><h4>0.40.0：语法糖一批</h4><p><span><code>&quot;&quot;&quot;多行字符串&quot;&quot;&quot;</code> 换行缩进原样保留；切片步长 <code>a[::-1]</code>；调用展开 <code>f(...xs)</code>；字典展开 <code>{...d}</code>；嵌套解构 <code>let [a, [b, c]]</code>；安全下标 <code>a?[i]</code> 与安全写 <code>x?.v = 5</code>；参数解构 <code>func f([a, b])</code>；<code>repeat n {}</code> 与 <code>loop {}</code>；<code>try</code> 当表达式；<code>xs.append</code> 与 <code>clamp(x, lo, hi)</code>。</span></p></div>
+
         <div class="card"><span class="tag">语法</span><h4>0.39.0：声明与运算符补白</h4><p><span><code>defer print(&quot;bye&quot;)</code> 单语句也延到出口；<code>P p</code> 不写初值直接造实例；<code>Box? b = null</code> 可空类；<code>int... xs</code> 变参；<code>-&gt; {int, str}</code> 多返回值；补 <code>&lt;&lt;= &gt;&gt;= &amp;= |= ^=</code>；<code>contains</code> 返回 true/false、加 <code>indexof</code> 与内置 <code>sum()</code>。</span></p></div>
 <div class="card"><span class="tag">工具</span><h4>0.38.0：--lint 会查缩进块</h4><p><span><code>esc --lint</code> 新增两条：块头（<code>if x:</code> / <code>foreach x in xs:</code> / <code>class C:</code> 这类）下一行缩进没加深直接报 <code>E</code>，箭头指在块头那行；缩进宽度不是 4 的倍数报 <code>W</code>。<code>case</code> / <code>default</code> 不吃缩进，不误报。CI 里加 <code>fmt_check.sh</code>：全量格式化后校验幂等，再在格式化副本上跑全量用例。</span></p></div>
     <div class="card"><span class="tag">工具</span><h4>0.37.0：格式化器会重排缩进块</h4><p><span><code>esc --fmt</code> 现在把 <code>{}</code> 层和冒号缩进层一起算（每层 4 空格），<code>if x:</code> / <code>foreach x in xs:</code> 这类文件也能一条命令对齐；另加 <code>--fmt --verify</code> 只判断要不要格式化（不是就退出码 1），给 CI 用。</span></p></div>
@@ -465,7 +468,7 @@ import "pkg:EasyScript-lib" as lib      # 命名空间 lib.xxx(...)
 import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
 
     <div class="stats" style="margin-top:18px">
-      <div class="stat"><span class="num">182</span><span class="lbl">回归用例（含 45 个负例）</span></div>
+      <div class="stat"><span class="num">183</span><span class="lbl">回归用例（含 44 个负例）</span></div>
       <div class="stat"><span class="num">36</span><span class="lbl">内置库</span></div>
       <div class="stat"><span class="num">0.9.7</span><span class="lbl">VS Code 扩展（高亮 + 补全 + 格式化）</span></div>
       <div class="stat"><span class="num">1</span><span class="lbl">exe，无运行时依赖</span></div>
@@ -475,11 +478,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
   <section id="download">
     <h2>Download</h2>
     <div class="dl">
-      <h3>esc-0.39.0-win64.zip</h3>
+      <h3>esc-0.40.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.39.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.39.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.40.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.40.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

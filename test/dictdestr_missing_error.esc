@@ -1,2 +1,0 @@
-dict cfg = {"host": "x"}
-let {port} = cfg

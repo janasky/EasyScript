@@ -35,6 +35,23 @@
     "strings": {
       "patterns": [
         {
+          "comment": "多行字符串 \"\"\"...\"\"\"：里面的换行和缩进原样保留",
+          "name": "string.quoted.triple.esc",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            { "name": "constant.character.escape.esc", "match": "\\\\." },
+            {
+              "name": "meta.interpolation.esc",
+              "begin": "\\$\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc" } },
+              "patterns": [ { "include": "source.esc" } ]
+            }
+          ]
+        },
+        {
           "name": "string.quoted.double.esc",
           "begin": "([fFrR])?\"",
           "end": "\"",
@@ -143,6 +160,11 @@
           "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|when|try|catch|finally|throw|is|defer|yield|match|pass|using|replace|input|and|or|not)\\b"
         },
         {
+          "comment": "repeat / loop：不是保留字，前面有点号时（\"ab\".repeat(3)）不当关键字",
+          "name": "keyword.control.loop.esc",
+          "match": "(?<![\\.\\w])\\b(repeat|loop)\\b"
+        },
+        {
           "name": "keyword.control.member.esc",
           "match": "\\b(abstract|interface|get|set|static|private|protected|public|super|this)\\b"
         },
@@ -161,6 +183,11 @@
         {
           "name": "constant.language.esc",
           "match": "\\b(true|false|null)\\b"
+        },
+        {
+          "name": "keyword.operator.safe.esc",
+          "comment": "安全访问 ?. / ?[",
+          "match": "\\?\\.|\\?\\["
         },
         {
           "name": "keyword.operator.arrow.esc",
