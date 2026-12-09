@@ -1,0 +1,220 @@
+# EasyScript 窗口库：开一个原生 Windows 窗口，在画布上画矩形 / 直线 / 圆 / 文字
+# import "../lib/window.esc"
+#
+# if window.open("我的窗口", 640, 480) == 0 { print("开窗失败") }
+# while window.poll() {
+#     window.clear(window.rgb(18, 20, 26))
+#     window.rect(20, 20, 80, 40, window.rgb(0, 200, 120))
+#     window.text(30, 30, "你好", window.rgb(255, 255, 255), 18)
+#     window.flip()
+# }
+#
+# 注意：只有 Windows 上有真窗口；别的平台 open 返回 0，其余函数安静地什么都不做。
+
+# ---------- 颜色 ----------
+# rgb(255, 136, 0) -> 整数 0xRRGGBB，所有画图函数的颜色参数都用这个格式
+func rgb(int r, int g, int b) -> int {
+    if r < 0 { r = 0 }
+    if r > 255 { r = 255 }
+    if g < 0 { g = 0 }
+    if g > 255 { g = 255 }
+    if b < 0 { b = 0 }
+    if b > 255 { b = 255 }
+    return r * 65536 + g * 256 + b
+}
+
+func hexDigit(str c) -> int {
+    int o = ord(c)
+    if o >= 48 && o <= 57 { return o - 48 }
+    if o >= 97 && o <= 102 { return o - 87 }
+    if o >= 65 && o <= 70 { return o - 55 }
+    return 0
+}
+
+# hex("#ff8800") / hex("#f80") / hex("00ff88") -> 同样的整数格式
+func hex(str s) -> int {
+    str t = s.trim()
+    if t.len() > 0 && t[0:1] == "#" { t = t[1:] }
+    if t.len() == 3 {
+        return rgb(hexDigit(t[0:1]) * 17, hexDigit(t[1:2]) * 17, hexDigit(t[2:3]) * 17)
+    }
+    if t.len() == 6 {
+        return rgb(hexDigit(t[0:2]) * 16 + hexDigit(t[1:2]),
+                   hexDigit(t[2:4]) * 16 + hexDigit(t[3:4]),
+                   hexDigit(t[4:6]) * 16 + hexDigit(t[5:6]))
+    }
+    return 0
+}
+
+# ---------- 窗口 ----------
+func open(str title, int w, int h) -> int {
+    return winOpen(title, w, h)
+}
+
+func close() -> void {
+    winClose()
+}
+
+func closed() -> int {
+    return winClosed()
+}
+
+# 处理系统消息并返回窗口是否还开着：主循环条件写 while window.poll() { ... }
+func poll() -> int {
+    return winPoll()
+}
+
+func title(str t) -> void {
+    winTitle(t)
+}
+
+func width() -> int {
+    return winWidth()
+}
+
+func height() -> int {
+    return winHeight()
+}
+
+# 开窗至今的秒数（浮点）
+func time() -> float {
+    return winTime()
+}
+
+# 最近半秒测出来的帧率
+func fps() -> float {
+    return winFps()
+}
+
+# ---------- 画图（都画在后台缓冲，flip 才显示）----------
+func clear(int color) -> void {
+    winClear(color)
+}
+
+func rect(int x, int y, int w, int h, int color) -> void {
+    winRect(x, y, w, h, color)
+}
+
+func line(int x1, int y1, int x2, int y2, int color) -> void {
+    winLine(x1, y1, x2, y2, color, 1)
+}
+
+func thickLine(int x1, int y1, int x2, int y2, int color, int thick) -> void {
+    winLine(x1, y1, x2, y2, color, thick)
+}
+
+func circle(int cx, int cy, int r, int color) -> void {
+    winCircle(cx, cy, r, color)
+}
+
+# size 是像素字号
+func text(int x, int y, str s, int color, int size) -> void {
+    winText(x, y, s, color, size)
+}
+
+func flip() -> void {
+    winFlip()
+}
+
+# ---------- 输入 ----------
+# 传键码，返回 1 / 0；键码见下面的 K_ 常量或 keyCode("a")
+func key(int vk) -> int {
+    return winKey(vk)
+}
+
+func mouseX() -> int {
+    return winMouseX()
+}
+
+func mouseY() -> int {
+    return winMouseY()
+}
+
+# 左键当前是否按着
+func mouseDown() -> int {
+    return winMouseDown()
+}
+
+# 这一帧里有没有发生一次左键按下（读一次就清）
+func click() -> int {
+    return winClick()
+}
+
+func keyCode(str name) -> int {
+    str n = name.trim().lower()
+    if n == "esc" || n == "escape" { return 27 }
+    if n == "space" { return 32 }
+    if n == "enter" || n == "return" { return 13 }
+    if n == "tab" { return 9 }
+    if n == "back" || n == "backspace" { return 8 }
+    if n == "shift" { return 16 }
+    if n == "ctrl" || n == "control" { return 17 }
+    if n == "alt" { return 18 }
+    if n == "left" { return 37 }
+    if n == "up" { return 38 }
+    if n == "right" { return 39 }
+    if n == "down" { return 40 }
+    if n == "home" { return 36 }
+    if n == "end" { return 35 }
+    if n == "pageup" { return 33 }
+    if n == "pagedown" { return 34 }
+    if n.len() == 1 { return ord(n.upper()) }
+    if n.len() >= 2 && n[0:1] == "f" {
+        int k = int(n[1:])
+        if k >= 1 && k <= 12 { return 111 + k }
+    }
+    return 0
+}
+
+# ---------- 常用键码 ----------
+int K_ESC = 27
+int K_SPACE = 32
+int K_ENTER = 13
+int K_TAB = 9
+int K_SHIFT = 16
+int K_CTRL = 17
+int K_ALT = 18
+int K_LEFT = 37
+int K_UP = 38
+int K_RIGHT = 39
+int K_DOWN = 40
+int K_HOME = 36
+int K_END = 35
+int K_PGUP = 33
+int K_PGDN = 34
+int K_A = 65
+int K_B = 66
+int K_C = 67
+int K_D = 68
+int K_E = 69
+int K_F = 70
+int K_G = 71
+int K_H = 72
+int K_I = 73
+int K_J = 74
+int K_K = 75
+int K_L = 76
+int K_M = 77
+int K_N = 78
+int K_O = 79
+int K_P = 80
+int K_Q = 81
+int K_R = 82
+int K_S = 83
+int K_T = 84
+int K_U = 85
+int K_V = 86
+int K_W = 87
+int K_X = 88
+int K_Y = 89
+int K_Z = 90
+int K_0 = 48
+int K_1 = 49
+int K_2 = 50
+int K_3 = 51
+int K_4 = 52
+int K_5 = 53
+int K_6 = 54
+int K_7 = 55
+int K_8 = 56
+int K_9 = 57

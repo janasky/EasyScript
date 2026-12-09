@@ -1,0 +1,9 @@
+import "../lib/window.esc"
+
+print(window.rgb(255, 136, 0))
+print(window.rgb(-5, 300, 0))
+print(window.hex("#ff8800"))
+print(window.hex("#f80"))
+print(window.hex("00FF00"))
+print(window.keyCode("esc"), window.keyCode("a"), window.keyCode("F5"), window.keyCode("left"), window.keyCode("nope"))
+print(window.K_ESC, window.K_SPACE, window.K_Z, window.K_0)

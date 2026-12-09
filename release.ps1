@@ -83,7 +83,7 @@ if ($Build) {
         $gargs = @('esc.cpp')
         if (Test-Path 'esc.res.o') { $gargs += 'esc.res.o' }
         # 先编到 esc_new.exe，成了才替换 esc.exe，编译失败不会把旧 exe 弄坏
-        $gargs += @('-o', 'esc_new.exe', '-std=c++17', '-O2', '-static', '-static-libgcc', '-static-libstdc++', '-Wl,--stack,33554432')
+        $gargs += @('-o', 'esc_new.exe', '-std=c++17', '-O2', '-static', '-static-libgcc', '-static-libstdc++', '-Wl,--stack,33554432', '-lgdi32', '-luser32')
         & g++ @gargs
         if ($LASTEXITCODE -ne 0) { throw 'g++ 编译失败（esc.exe 保持原样）' }
         Get-Process esc -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -127,7 +127,8 @@ if (-not $DryRun) {
     Copy-Item '.\README.md' $stage
     if (Test-Path '.\CHANGELOG.md') { Copy-Item '.\CHANGELOG.md' $stage }
     if (Test-Path '.\lib') { Copy-Item '.\lib' $stage -Recurse }
-    if (Test-Path '.\code') { Copy-Item '.\code' (Join-Path $stage 'examples') -Recurse }
+    if (Test-Path '.\examples') { Copy-Item '.\examples' (Join-Path $stage 'examples') -Recurse }
+    # code\ 是本地实验脚本目录（不进 git），不打进包里
     # esc --build 要拿它现编 exe，没这个文件打包功能对下载用户就是废的
     if (Test-Path '.\esc\esc.cpp') { Copy-Item '.\esc\esc.cpp' $stage }
     if (Test-Path '.\esc\esc.res.o') { Copy-Item '.\esc\esc.res.o' $stage }

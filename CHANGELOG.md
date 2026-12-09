@@ -2,6 +2,22 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.41.0 — 2026-12-09
+
+**新库 `window`（开原生窗口）与 `game`（游戏服务）**
+
+- 解释器接入 Win32 GDI：引入 `windows.h` 时把 `TokenType` 改名躲开自己的词法枚举、`NOMINMAX` 掐掉 `min/max` 宏，原有的手写 kernel32 声明在 GUI 版下让位给系统头文件
+- 新增 20 个 `win*` 内置：`winOpen` `winClose` `winClosed` `winPoll` `winTitle` `winClear` `winRect` `winLine` `winCircle` `winText` `winFlip` `winKey` `winMouseX` `winMouseY` `winMouseDown` `winClick` `winWidth` `winHeight` `winTime` `winFps`
+- 双缓冲：所有绘制落在内存位图，`winFlip()` 一次 `BitBlt` 上屏，窗口不闪；`WM_ERASEBKGND` 直接吞掉
+- 输入：键盘按 `WM_KEYDOWN/UP` 维护 256 项按下表；鼠标位置、左键、单击脉冲（`winClick` 读一次就清）；关窗口或点 X 置 closed，`winPoll()` 返回 0
+- `lib/window.esc`：`rgb` / `hex`、`open/close/closed/poll`、`clear/rect/line/thickLine/circle/text/flip`、`key/keyCode` + `K_ESC`… 键码常量、鼠标四件套、`width/height/time/fps/title`；画图函数都是 `-> void`，循环里裸调不刷屏
+- `lib/game.esc`：`Sprite`（位置/速度/碰撞/`moveClamped`/`draw`/`drawFrame`）、`Grid`（格子↔像素、`drawLines`）、`Score`、`Timer`、`run(update, 目标帧率)` 主循环、`keyDir()`、`overlap/hitPoint/distance2`、方向常量与 `randomInt`
+- 非 Windows 平台全部是空实现：`winOpen` 直接报「这个平台没有图形窗口」，其余返回 0，macOS / Linux 照常编译与跑回归
+- 顶层回显调整：`win*` 内置与 `sleep` 当作动作类，作为语句裸调不再打印返回值（否则游戏循环每帧往终端刷 0）
+- 示例：`examples/snake.esc`（贪吃蛇，方向键/WASD、空格暂停、R 重开、ESC 退出、按 0.13s 一格走、吃食物加长计分）、`examples/window_demo.esc`（鼠标画板，1/2/3 换色、C 清屏、顶部状态条显示 fps）
+- 构建：`release.ps1`、CI 的 Windows job、`esc --build` 的 g++ 命令行统一补 `-lgdi32 -luser32`；打包开始带上 `examples/`
+- 用例：新增 `test/windowlib.esc`（颜色/hex/keyCode/键码常量）、`test/gamecore.esc`（方向/碰撞/Sprite/Grid/Score）；回归 185 全过（44 负例），fmt 231 文件幂等、IR 8/8
+
 ## 0.40.0 — 2026-12-09
 
 **语法糖一批：多行字符串、切片步长、展开、嵌套解构、安全下标、`repeat` / `loop`、`try` 表达式**

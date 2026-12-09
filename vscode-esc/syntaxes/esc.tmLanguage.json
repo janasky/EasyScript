@@ -211,7 +211,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.esc",
-          "match": "\\b(print|input|len|typeOf|str|int|float|chr|ord|format|range|enumerate|zip|sorted|sleep|exit|assert|panic|abs|sqrt|pow|floor|ceil|round|min|max|rand|randInt|lastError|stackTrace|reMatch|reFullMatch|reFind|reFindAll|reReplace|reReplaceFirst|reSplit|reGroups|time|clock|open|readFile|writeFile|appendFile|getenv|readDir|exists|fileSize|removeFile|renameFile|mkdir|isDir|isFile|now|nowMs|timeParts|makeTime|cwd)\\b(?=\\s*\\()"
+          "match": "\\b(print|input|len|typeOf|str|int|float|chr|ord|format|range|enumerate|zip|sorted|sleep|exit|assert|panic|abs|sqrt|pow|floor|ceil|round|min|max|rand|randInt|lastError|stackTrace|reMatch|reFullMatch|reFind|reFindAll|reReplace|reReplaceFirst|reSplit|reGroups|time|clock|open|readFile|writeFile|appendFile|getenv|readDir|exists|fileSize|removeFile|renameFile|mkdir|isDir|isFile|now|nowMs|timeParts|makeTime|cwd|winOpen|winClose|winClosed|winPoll|winTitle|winClear|winRect|winLine|winCircle|winText|winFlip|winKey|winMouseX|winMouseY|winMouseDown|winClick|winWidth|winHeight|winTime|winFps)\\b(?=\\s*\\()"
         }
       ]
     },

@@ -31,6 +31,35 @@
 #include <climits>
 #ifdef _WIN32
 #include <direct.h>
+// 图形窗口（lib/window + lib/game）用 Win32 GDI。
+// 不能直接包含 <windows.h>：winnt.h 里的 TokenType 和我们的 enum TokenType 撞名，
+// windef.h 的 min/max 宏还会把 std::max(...) 一起吃掉。所以改名 + NOMINMAX，用完立刻 undef。
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define TokenType EscWinApiTokenType
+#include <windows.h>
+#undef TokenType
+#ifdef interface
+#undef interface
+#endif
+#ifdef small
+#undef small
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+#define ESC_WIN_GUI 1   // windows.h 已经在手，下面的 kernel32 手写声明不用再来一遍
 #else
 #include <unistd.h>
 #include <ucontext.h>
@@ -55,14 +84,13 @@
 // 只用 kernel32 的两个导出函数，不引入 <windows.h>
 // （注意：winnt.h 里的枚举成员 TokenType 会和我们自己的 enum TokenType 撞名，
 //   一旦 #include <windows.h> 就会出现 "'TokenType' does not name a type"）
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(ESC_WIN_GUI)
 extern "C" __declspec(dllimport) unsigned long __stdcall GetConsoleProcessList(unsigned long *list, unsigned long count);
 extern "C" __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned int cp);
 extern "C" __declspec(dllimport) int __stdcall SetConsoleCP(unsigned int cp);
 extern "C" __declspec(dllimport) unsigned int __stdcall GetConsoleOutputCP(void);
 extern "C" __declspec(dllimport) unsigned int __stdcall GetConsoleCP(void);
-extern "C" __declspec(dllimport) void *__stdcall GetStdHandle(int nStdHandle);
-extern "C" __declspec(dllimport) unsigned long __stdcall GetFileType(void *hFile);
+extern "C" __declspec(dllimport) void *__stdcall GetStdHandle(int nStdHandle);extern "C" __declspec(dllimport) unsigned long __stdcall GetFileType(void *hFile);
 // 大栈线程也用声明的方式拿，避免引入 windows.h（TokenType 会撞名）
 extern "C" __declspec(dllimport) void *__stdcall CreateThread(void *sa, unsigned __int64 stackSize,
                                                            unsigned long(__stdcall *start)(void *), void *param,
@@ -5225,6 +5253,10 @@ bool isBuiltinName(const std::string &n)
            n == "makeTime" || n == "cwd" || n == "isDir" || n == "isFile" || n == "ord" ||
            n == "abs" || n == "min" || n == "max" || n == "pow" || n == "floor" ||
            n == "ceil" || n == "round" || n == "sqrt" || n == "clamp" || n == "assert" || n == "panic" ||
+           n == "winOpen" || n == "winClose" || n == "winClosed" || n == "winPoll" || n == "winClear" ||
+           n == "winRect" || n == "winLine" || n == "winCircle" || n == "winText" || n == "winFlip" ||
+           n == "winKey" || n == "winMouseX" || n == "winMouseY" || n == "winMouseDown" || n == "winClick" ||
+           n == "winWidth" || n == "winHeight" || n == "winTime" || n == "winFps" || n == "winTitle" ||
            n == "range" || n == "enumerate" || n == "zip" || n == "sorted" || n == "sum" ||
            n == "rand" || n == "randInt" || n == "lastError" || n == "stackTrace" ||
            n == "reMatch" || n == "reFullMatch" || n == "reFind" || n == "reFindAll" ||
@@ -5654,8 +5686,278 @@ Variant fmtArgs(std::vector<Variant> &args)
     return Variant(out);
 }
 
+// ================= 图形窗口（Win32 GDI）=================
+// lib/window.esc / lib/game.esc 的底座：开一个固定尺寸窗口，直接在内存位图上画，
+// 每帧 BitBlt 到窗口。脚本侧 API 都在 callBuiltin 里以 win* 暴露。
+#ifdef ESC_WIN_GUI
+namespace escgui
+{
+HWND hwnd = nullptr;
+HDC memDC = nullptr;
+HBITMAP memBmp = nullptr, oldBmp = nullptr;
+int gw = 800, gh = 600;
+bool closedFlag = false;
+bool opened = false;
+unsigned char keys[256] = {0};
+int mouseX = 0, mouseY = 0;
+bool mouseDown = false;
+bool clickPending = false;
+double t0 = 0.0;
+int frameCount = 0;
+long long fpsStamp = 0;
+double fpsVal = 0.0;
+std::map<int, HFONT> fontCache;
+
+LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg)
+    {
+    case WM_CLOSE:
+        closedFlag = true;
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        closedFlag = true;
+        return 0;
+    case WM_KEYDOWN:
+        if (wp < 256) keys[wp] = 1;
+        return 0;
+    case WM_KEYUP:
+        if (wp < 256) keys[wp] = 0;
+        return 0;
+    case WM_MOUSEMOVE:
+        mouseX = (int)(short)LOWORD(lp);
+        mouseY = (int)(short)HIWORD(lp);
+        return 0;
+    case WM_LBUTTONDOWN:
+        mouseDown = true;
+        clickPending = true;
+        return 0;
+    case WM_LBUTTONUP:
+        mouseDown = false;
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;   // 自己画整屏，系统别插手（不然闪）
+    }
+    return DefWindowProc(h, msg, wp, lp);
+}
+
+static std::wstring wide(const std::string &s)
+{
+    if (s.empty()) return std::wstring();
+    int n = (int)s.size() + 1;
+    std::vector<wchar_t> buf((size_t)n * 2 + 8);
+    int got = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), buf.data(), (int)buf.size());
+    if (got <= 0) return std::wstring();
+    return std::wstring(buf.data(), (size_t)got);
+}
+
+static HFONT fontOf(int size)
+{
+    if (size < 4) size = 4;
+    if (size > 200) size = 200;
+    auto it = fontCache.find(size);
+    if (it != fontCache.end()) return it->second;
+    HFONT f = CreateFontW(-size, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                          DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei");
+    fontCache[size] = f;
+    return f;
+}
+
+static COLORREF col(int rgb)
+{
+    int r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
+    return RGB(r, g, b);
+}
+
+bool open(const std::string &title, int w, int h)
+{
+    if (opened) return true;
+    if (w < 64) w = 64;
+    if (h < 64) h = 64;
+    if (w > 4096) w = 4096;
+    if (h > 4096) h = 4096;
+    gw = w;
+    gh = h;
+    closedFlag = false;
+    HINSTANCE inst = GetModuleHandleA(nullptr);
+
+    static bool clsDone = false;
+    if (!clsDone)
+    {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
+        wc.lpfnWndProc = wndProc;
+        wc.hInstance = inst;
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+        wc.lpszClassName = L"EscWindowClass";
+        if (!RegisterClassExW(&wc)) return false;
+        clsDone = true;
+    }
+
+    RECT rc;
+    rc.left = 0;
+    rc.top = 0;
+    rc.right = w;
+    rc.bottom = h;
+    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX), FALSE);
+
+    std::wstring wt = wide(title.empty() ? "EasyScript" : title);
+    hwnd = CreateWindowExW(0, L"EscWindowClass", wt.c_str(),
+                           WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX) & ~WS_MAXIMIZEBOX,
+                           CW_USEDEFAULT, CW_USEDEFAULT,
+                           rc.right - rc.left, rc.bottom - rc.top,
+                           nullptr, nullptr, inst, nullptr);
+    if (!hwnd) return false;
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+
+    HDC wdc = GetDC(hwnd);
+    memDC = CreateCompatibleDC(wdc);
+    memBmp = CreateCompatibleBitmap(wdc, w, h);
+    oldBmp = (HBITMAP)SelectObject(memDC, memBmp);
+    ReleaseDC(hwnd, wdc);
+    SetBkMode(memDC, TRANSPARENT);
+    opened = true;
+    t0 = (double)GetTickCount64() / 1000.0;
+    fpsStamp = GetTickCount64();
+    frameCount = 0;
+    fpsVal = 0.0;
+    return true;
+}
+
+void close()
+{
+    if (!opened) return;
+    for (auto &kv : fontCache) DeleteObject(kv.second);
+    fontCache.clear();
+    if (memDC && oldBmp) SelectObject(memDC, oldBmp);
+    if (memBmp) DeleteObject(memBmp);
+    if (memDC) DeleteDC(memDC);
+    memBmp = nullptr;
+    memDC = nullptr;
+    oldBmp = nullptr;
+    if (hwnd) DestroyWindow(hwnd);
+    hwnd = nullptr;
+    opened = false;
+    closedFlag = true;
+}
+
+// 抽消息：每帧调一次，窗口事件才会往下走
+bool poll()
+{
+    if (!opened) return false;
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+    {
+        if (m.message == WM_QUIT) { closedFlag = true; break; }
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    return !closedFlag;
+}
+
+void clear(int rgb)
+{
+    if (!memDC) return;
+    HBRUSH br = CreateSolidBrush(col(rgb));
+    RECT r;
+    r.left = 0;
+    r.top = 0;
+    r.right = gw;
+    r.bottom = gh;
+    FillRect(memDC, &r, br);
+    DeleteObject(br);
+}
+
+void rect(int x, int y, int w, int h, int rgb)
+{
+    if (!memDC) return;
+    HBRUSH br = CreateSolidBrush(col(rgb));
+    RECT r;
+    r.left = x;
+    r.top = y;
+    r.right = x + w;
+    r.bottom = y + h;
+    FillRect(memDC, &r, br);
+    DeleteObject(br);
+}
+
+void line(int x1, int y1, int x2, int y2, int rgb, int thick)
+{
+    if (!memDC) return;
+    if (thick < 1) thick = 1;
+    HPEN pen = CreatePen(PS_SOLID, thick, col(rgb));
+    HPEN old = (HPEN)SelectObject(memDC, pen);
+    MoveToEx(memDC, x1, y1, nullptr);
+    LineTo(memDC, x2, y2);
+    SelectObject(memDC, old);
+    DeleteObject(pen);
+}
+
+void circle(int cx, int cy, int r, int rgb)
+{
+    if (!memDC) return;
+    if (r < 1) r = 1;
+    HBRUSH br = CreateSolidBrush(col(rgb));
+    HBRUSH old = (HBRUSH)SelectObject(memDC, br);
+    HPEN pen = CreatePen(PS_NULL, 0, col(rgb));
+    HPEN oldp = (HPEN)SelectObject(memDC, pen);
+    Ellipse(memDC, cx - r, cy - r, cx + r, cy + r);
+    SelectObject(memDC, oldp);
+    SelectObject(memDC, old);
+    DeleteObject(pen);
+    DeleteObject(br);
+}
+
+void text(int x, int y, const std::string &s, int rgb, int size)
+{
+    if (!memDC) return;
+    HFONT f = fontOf(size);
+    HFONT old = (HFONT)SelectObject(memDC, f);
+    SetTextColor(memDC, col(rgb));
+    std::wstring ws = wide(s);
+    TextOutW(memDC, x, y, ws.c_str(), (int)ws.size());
+    SelectObject(memDC, old);
+}
+
+void flip()
+{
+    if (!opened || !memDC) return;
+    HDC wdc = GetDC(hwnd);
+    BitBlt(wdc, 0, 0, gw, gh, memDC, 0, 0, SRCCOPY);
+    ReleaseDC(hwnd, wdc);
+    frameCount++;
+    long long now = GetTickCount64();
+    if (now - fpsStamp >= 500)
+    {
+        fpsVal = (double)frameCount * 1000.0 / (double)(now - fpsStamp);
+        fpsStamp = now;
+        frameCount = 0;
+    }
+}
+
+int key(int vk)
+{
+    if (vk < 0 || vk > 255) return 0;
+    return keys[vk] ? 1 : 0;
+}
+
+double timeSec()
+{
+    return (double)GetTickCount64() / 1000.0 - t0;
+}
+}   // namespace escgui
+#endif
+
 Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
 {
+    // win* 是动作类内置：顶层裸调用时不要把返回值回显出来（否则游戏循环每帧刷 0）
+    if (fn.rfind("win", 0) == 0) g_voidCall = true;
     if (fn == "format") return fmtArgs(args);
 
     // 类型转换也能被别名调到（str/int/float/chr 在语法里是关键字，这里补一份同名实现）
@@ -5774,6 +6076,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     {
         if (!args.empty())
         {
+            g_voidCall = true;
             double s = toDouble(args[0]);
             if (s > 0) std::this_thread::sleep_for(std::chrono::duration<double>(s));
         }
@@ -6143,6 +6446,76 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             for (auto &x : arrOf(args[0])) acc = opAdd(acc, x);
         return acc;
     }
+#ifdef ESC_WIN_GUI
+    // ---- 图形窗口（lib/window + lib/game）----
+    if (fn == "winOpen")
+    {
+        std::string title = args.size() > 0 ? toStr(args[0]) : "EasyScript";
+        int w = args.size() > 1 ? (int)toInt(args[1]) : 800;
+        int h = args.size() > 2 ? (int)toInt(args[2]) : 600;
+        return Variant((long long)(escgui::open(title, w, h) ? 1 : 0));
+    }
+    if (fn == "winClose") { escgui::close(); return Variant(0LL); }
+    if (fn == "winClosed") { return Variant(escgui::closedFlag ? 1LL : 0LL); }
+    if (fn == "winPoll") { return Variant((long long)(escgui::poll() ? 1 : 0)); }
+    if (fn == "winClear") { escgui::clear(args.empty() ? 0 : (int)toInt(args[0])); return Variant(0LL); }
+    if (fn == "winRect")
+    {
+        if (args.size() < 5) { perr("winRect 要 5 个参数：x y w h 颜色\n"); return Variant(0LL); }
+        escgui::rect((int)toInt(args[0]), (int)toInt(args[1]), (int)toInt(args[2]),
+                     (int)toInt(args[3]), (int)toInt(args[4]));
+        return Variant(0LL);
+    }
+    if (fn == "winLine")
+    {
+        if (args.size() < 5) { perr("winLine 要 5 个参数：x1 y1 x2 y2 颜色 [线宽]\n"); return Variant(0LL); }
+        escgui::line((int)toInt(args[0]), (int)toInt(args[1]), (int)toInt(args[2]), (int)toInt(args[3]),
+                     (int)toInt(args[4]), args.size() > 5 ? (int)toInt(args[5]) : 1);
+        return Variant(0LL);
+    }
+    if (fn == "winCircle")
+    {
+        if (args.size() < 4) { perr("winCircle 要 4 个参数：圆心x 圆心y 半径 颜色\n"); return Variant(0LL); }
+        escgui::circle((int)toInt(args[0]), (int)toInt(args[1]), (int)toInt(args[2]), (int)toInt(args[3]));
+        return Variant(0LL);
+    }
+    if (fn == "winText")
+    {
+        if (args.size() < 4) { perr("winText 要 4 个参数：x y 文本 颜色 [字号]\n"); return Variant(0LL); }
+        escgui::text((int)toInt(args[0]), (int)toInt(args[1]), toStr(args[2]), (int)toInt(args[3]),
+                     args.size() > 4 ? (int)toInt(args[4]) : 18);
+        return Variant(0LL);
+    }
+    if (fn == "winFlip") { escgui::flip(); return Variant(0LL); }
+    if (fn == "winKey") { return Variant((long long)escgui::key(args.empty() ? 0 : (int)toInt(args[0]))); }
+    if (fn == "winMouseX") { return Variant((long long)escgui::mouseX); }
+    if (fn == "winMouseY") { return Variant((long long)escgui::mouseY); }
+    if (fn == "winMouseDown") { return Variant(escgui::mouseDown ? 1LL : 0LL); }
+    if (fn == "winClick")
+    {
+        // 本帧内的左键按下：读到就清，避免一次点击被多帧当成按住
+        long long r = escgui::clickPending ? 1 : 0;
+        escgui::clickPending = false;
+        return Variant(r);
+    }
+    if (fn == "winWidth") { return Variant((long long)escgui::gw); }
+    if (fn == "winHeight") { return Variant((long long)escgui::gh); }
+    if (fn == "winTime") { return Variant(escgui::timeSec()); }
+    if (fn == "winFps") { return Variant(escgui::fpsVal); }
+    if (fn == "winTitle")
+    {
+        if (!args.empty() && escgui::hwnd)
+            SetWindowTextW(escgui::hwnd, escgui::wide(toStr(args[0])).c_str());
+        return Variant(0LL);
+    }
+#else
+    if (fn == "winOpen")
+    {
+        perr("window: 这个平台没有图形窗口（lib/window / lib/game 只在 Windows 上能用）\n");
+        return Variant(0LL);
+    }
+    if (fn.rfind("win", 0) == 0) return Variant(0LL);   // 其余窗口函数：安静地什么都不做
+#endif
     if (fn == "clamp")
     {
         // clamp(x, lo, hi)：把 x 夹进 [lo, hi]；只给 x 就原样返回
@@ -19510,7 +19883,7 @@ static int buildExe(int argc, char **argv)
 
     // 注意 cmd 的怪癖：/c 后整条命令的首尾要再包一层引号，否则路径里的空格会把它拆开
     // 三个 -static* 不能省，少了打出来的 exe 换台机器就缺 libstdc++-6.dll
-    std::string cmd = "\"\"" + gxxCmd + "\" -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wl,--stack,33554432 -o \"" + outCmd + "\" \"" + genCmd + "\"" + resArg + "\"";
+    std::string cmd = "\"\"" + gxxCmd + "\" -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wl,--stack,33554432 -o \"" + outCmd + "\" \"" + genCmd + "\"" + resArg + " -lgdi32 -luser32\"";
     printf("编译中: %s\n", cmd.c_str());
     // system() 走的是 ANSI 代码页，中文路径要先转一次，否则 g++ 找不到文件
     int rc = std::system(ioPath(cmd).c_str());
@@ -19970,7 +20343,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.40.0";
+static const char *ESC_VERSION = "0.41.0";
 
 static void printUsage()
 {

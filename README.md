@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.40.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.41.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -31,7 +31,7 @@ Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static
 把 g++ 所在目录加到 PATH 就能直接双击运行。
 
 Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
-回归换成 `./run_all.sh`。两个平台跑同一套 178 个用例，CI 里 Windows 和 Ubuntu 都过。
+回归换成 `./run_all.sh`。两个平台跑同一套 185 个用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
@@ -109,8 +109,9 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 ```
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
-├─ lib/            36 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           178 个用例（123 正常 + 43 个 _error 负例）；baseline/ 是期望输出（121 个）；_mods/ 是 import 用的辅助模块
+├─ lib/            38 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
+├─ test/           185 个用例（141 正常 + 44 个 _error 负例）；baseline/ 是期望输出（139 个）；_mods/ 是 import 用的辅助模块
+├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
@@ -377,6 +378,82 @@ print(3 |> addto(10))        # 13     等价 addto(3, 10)
 
 let sq = func(x) { return x * x }
 print(5 |> sq)               # 25     右边可以是函数值变量
+```
+
+### 0.41.0 新增库：window（开窗口）与 game（游戏服务）
+
+解释器新增一族 `win*` 内置函数（Win32 GDI），`lib/window.esc` 与 `lib/game.esc` 是它们的封装。
+**只有 Windows 上有真窗口**：别的平台 `window.open()` 返回 0，其余窗口函数安静地什么都不做，所以脚本照样能编能跑。
+
+```esc
+import "../lib/window.esc"
+
+if window.open("我的窗口", 640, 480) == 0 {
+    print("开不了窗口")
+    exit(1)
+}
+
+while window.poll() {                      # 条件本身就是「窗口还开着」
+    window.clear(window.rgb(18, 20, 26))
+    window.rect(20, 20, 120, 60, window.hex("#22cc88"))
+    window.text(30, 100, "你好 EasyScript", window.rgb(255, 255, 255), 18)
+    window.circle(400, 200, 60, window.rgb(220, 80, 60))
+    window.line(0, 400, 640, 400, window.rgb(90, 110, 140))
+    window.flip()                          # 双缓冲：画完一帧才上屏，不闪
+    sleep(1.0 / 60.0)
+}
+```
+
+`window` 接口：
+
+| 函数 | 说明 |
+|---|---|
+| `rgb(r,g,b)` / `hex("#ff8800")` | 颜色，统一成 `0xRRGGBB` 整数；`hex` 接受 `#f80` 三位写法 |
+| `open(标题, 宽, 高)` | 开窗（固定尺寸），成功 1、失败 0（非 Windows 恒 0）|
+| `poll()` | 抽系统消息，返回窗口是否还开着 |
+| `close()` / `closed()` | 关窗 / 查询是否已被关掉（点窗口 X 也算）|
+| `clear(色)` `rect(x,y,w,h,色)` `line(x1,y1,x2,y2,色)` `thickLine(...,粗)` `circle(cx,cy,r,色)` `text(x,y,文本,色,字号)` | 画图，全画在后台缓冲里 |
+| `flip()` | 把后台缓冲刷到窗口（一帧一次）|
+| `key(键码)` `keyCode("esc")` / `K_ESC` `K_A` `K_0` 等 | 键盘，按住期间返回 1；`keyCode` 认 `esc` `space` `left` `a` `f5` 这类名字 |
+| `mouseX()` `mouseY()` `mouseDown()` `click()` | 鼠标；`click()` 读一次就清，不会重复触发 |
+| `width()` `height()` `time()` `fps()` | 窗口尺寸、开窗至今的秒数、最近半秒实测帧率 |
+
+`game` 建在 window 之上，给精灵、矩形碰撞、网格、计分、计时和帧循环：
+
+```esc
+import "../lib/window.esc"
+import "../lib/game.esc"
+
+window.open("精灵", 480, 480)
+Sprite s = Sprite(100, 100, 32, 32, window.rgb(0, 200, 120))
+s.setSpeed(3, 2)
+Score sc = Score()
+
+game.run(func() {                          # 一直跑到窗口被关掉
+    window.clear(window.rgb(12, 14, 20))
+    s.moveClamped(window.width(), window.height())   # 撞边就停住
+    s.draw()
+    sc.add(1)
+    sc.drawText(10, 10, window.rgb(230, 240, 250), 16)
+}, 60)
+```
+
+| 类 / 函数 | 说明 |
+|---|---|
+| `Sprite(x, y, w, h, 色)` | 字段 `x y w h color vx vy alive`；`move()` `moveClamped(w,h)` `setPos` `setSize` `setSpeed` `hit(另一个)` `hitAt(px,py)` `draw()` `drawFrame(粗)` `centerX` `centerY` |
+| `Grid(cols, rows, 格子px, 原点x, 原点y)` | 格子坐标 ↔ 像素：`px()` `py()` `colAt()` `rowAt()` `inside()` `width()` `height()` `drawLines(色)` |
+| `Score()` | `add(n)` `reset()` `drawText(...)`，字段 `score` / `best` |
+| `Timer()` | `start()` `stop()` `elapsed()` `running()`，单位秒 |
+| `game.run(update, 目标帧率)` | 主循环：poll → `update()` → flip → sleep；`update` 里调 `window.close()` 就能退出 |
+| `game.overlap(...)` `game.hitPoint(...)` `game.distance2(...)` | 纯矩形几何，不画东西 |
+| `game.keyDir()` | 方向键或 WASD，返回 0 上 / 1 右 / 2 下 / 3 左，没按返回 -1 |
+| `DIR_UP` `DIR_RIGHT` `DIR_DOWN` `DIR_LEFT`、`game.oppositeDir`、`game.randomInt(lo, hi)` | 方向常量与随机 |
+
+两个完整例子在 `examples/`：
+
+```powershell
+esc examples\snake.esc          # 贪吃蛇：方向键转向、空格暂停、R 重开
+esc examples\window_demo.esc    # 鼠标画板：按住左键涂，1/2/3 换色，C 清屏
 ```
 
 ### 0.40.0 新增语法

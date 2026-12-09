@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           windres esc/esc.rc -O coff -o esc/esc.res.o
-          g++ esc/esc.cpp esc/esc.res.o -o esc/esc.exe -std=c++17 -O2 -static -static-libgcc -static-libstdc++ '-Wl,--stack,33554432'
+          g++ esc/esc.cpp esc/esc.res.o -o esc/esc.exe -std=c++17 -O2 -static -static-libgcc -static-libstdc++ '-Wl,--stack,33554432' -lgdi32 -luser32
           if ($LASTEXITCODE -ne 0) { throw "编译失败" }
           ./esc/esc.exe -v
 

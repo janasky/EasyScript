@@ -1,0 +1,166 @@
+# 贪吃蛇 —— EasyScript window + game 示例
+# 跑法（Windows）：esc examples\snake.esc
+# 操作：方向键 / WASD 转向，空格暂停，R 重开，ESC 或关窗口退出
+
+import "../lib/window.esc"
+import "../lib/game.esc"
+
+int CELL = 20
+int COLS = 21
+int ROWS = 21
+int BOARD_W = COLS * CELL
+int BOARD_H = ROWS * CELL
+int TOP = 32
+
+if window.open("贪吃蛇 — EasyScript", BOARD_W, BOARD_H + TOP) == 0 {
+    print("开不了窗口：只有 Windows 上能开真窗口")
+    exit(1)
+}
+
+# 蛇身：sx[0] / sy[0] 是头
+array sx = {10, 9, 8}
+array sy = {10, 10, 10}
+int dir = 1
+int wantDir = 1
+int foodX = 15
+int foodY = 10
+int score = 0
+int best = 0
+int dead = 0
+int paused = 0
+float stepSec = 0.13
+float acc = 0.0
+float frame = 1.0 / 60.0
+
+# 在空格子里随机放一个食物，返回 {x, y}
+func pickFood(array bx, array by, int cols, int rows) -> array {
+    int tries = 0
+    while tries < 400 {
+        int fx = randInt(0, cols - 1)
+        int fy = randInt(0, rows - 1)
+        int k = 0
+        int bad = 0
+        while k < bx.len() {
+            if bx[k] == fx && by[k] == fy {
+                bad = 1
+                break
+            }
+            k++
+        }
+        if bad == 0 { return {fx, fy} }
+        tries++
+    }
+    return {0, 0}
+}
+
+array f0 = pickFood(sx, sy, COLS, ROWS)
+foodX = f0[0]
+foodY = f0[1]
+
+while window.poll() {
+    if window.key(27) == 1 { break }
+
+    if window.key(82) == 1 {
+        sx = {10, 9, 8}
+        sy = {10, 10, 10}
+        dir = 1
+        wantDir = 1
+        score = 0
+        dead = 0
+        paused = 0
+        acc = 0.0
+        array f = pickFood(sx, sy, COLS, ROWS)
+        foodX = f[0]
+        foodY = f[1]
+    }
+
+    if window.key(32) == 1 {
+        if dead == 0 { paused = 1 - paused }
+    }
+
+    # 转向（不能掉头）
+    if (window.key(38) == 1 || window.key(87) == 1) && dir != 2 { wantDir = 0 }
+    if (window.key(39) == 1 || window.key(68) == 1) && dir != 3 { wantDir = 1 }
+    if (window.key(40) == 1 || window.key(83) == 1) && dir != 0 { wantDir = 2 }
+    if (window.key(37) == 1 || window.key(65) == 1) && dir != 1 { wantDir = 3 }
+
+    # 按固定节奏走格子，跟帧率无关
+    acc = acc + frame
+    if acc >= stepSec {
+        acc = 0.0
+        if dead == 0 && paused == 0 {
+            dir = wantDir
+            int hx = sx[0] + game.dirDx(dir)
+            int hy = sy[0] + game.dirDy(dir)
+            if hx < 0 || hy < 0 || hx >= COLS || hy >= ROWS {
+                dead = 1
+            } else {
+                int k = 0
+                int hitSelf = 0
+                while k < sx.len() - 1 {
+                    if sx[k] == hx && sy[k] == hy {
+                        hitSelf = 1
+                        break
+                    }
+                    k++
+                }
+                if hitSelf == 1 { dead = 1 }
+            }
+            if dead == 0 {
+                sx.insert(0, hx)
+                sy.insert(0, hy)
+                if hx == foodX && hy == foodY {
+                    score++
+                    if score > best { best = score }
+                    array f2 = pickFood(sx, sy, COLS, ROWS)
+                    foodX = f2[0]
+                    foodY = f2[1]
+                } else {
+                    let tailX = sx.pop()
+                    let tailY = sy.pop()
+                }
+            }
+        }
+    }
+
+    # ---- 画 ----
+    window.clear(window.rgb(12, 14, 20))
+    window.rect(0, 0, BOARD_W, TOP, window.rgb(28, 32, 44))
+    window.text(10, 7, "分数 " + str(score) + "    最高 " + str(best), window.rgb(232, 238, 250), 16)
+
+    int gx = 0
+    while gx < COLS {
+        int gy = 0
+        while gy < ROWS {
+            if (gx + gy) % 2 == 0 {
+                window.rect(gx * CELL, TOP + gy * CELL, CELL, CELL, window.rgb(18, 21, 29))
+            }
+            gy++
+        }
+        gx++
+    }
+
+    window.circle(foodX * CELL + CELL / 2, TOP + foodY * CELL + CELL / 2, CELL / 2 - 2, window.rgb(226, 74, 74))
+
+    int i = 0
+    while i < sx.len() {
+        int c = window.rgb(52, 196, 120)
+        if i == 0 { c = window.rgb(150, 242, 186) }
+        window.rect(sx[i] * CELL + 1, TOP + sy[i] * CELL + 1, CELL - 2, CELL - 2, c)
+        i++
+    }
+
+    if dead == 1 {
+        window.text(BOARD_W / 2 - 64, TOP + BOARD_H / 2 - 34, "游戏结束", window.rgb(240, 110, 110), 28)
+        window.text(BOARD_W / 2 - 88, TOP + BOARD_H / 2 + 8, "R 重开   ESC 退出", window.rgb(200, 210, 230), 14)
+    }
+    if paused == 1 && dead == 0 {
+        window.text(BOARD_W / 2 - 28, TOP + BOARD_H / 2 - 16, "暂停", window.rgb(226, 234, 250), 26)
+    }
+
+    window.flip()
+    sleep(frame)
+}
+
+window.close()
+print("这一局得分：", score, " 最高：", best)

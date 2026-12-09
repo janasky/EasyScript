@@ -108,13 +108,16 @@ const BUILTINS = [
   'ord', 'panic', 'pow', 'print', 'rand', 'randInt', 'range', 'readDir', 'readText', 'reFind',
   'reFindAll', 'reFullMatch', 'reGroups', 'reMatch', 'removeFile', 'renameFile', 'replace',
   'reReplace', 'reReplaceFirst', 'reSplit', 'round', 'set', 'sleep', 'sorted', 'split', 'sqrt',
-  'stackTrace', 'str', 'substr', 'timeParts', 'trim', 'type', 'typeof', 'upper', 'writeFile', 'zip'
+  'stackTrace', 'str', 'substr', 'timeParts', 'trim', 'type', 'typeof', 'upper', 'writeFile', 'zip',
+  'winOpen', 'winClose', 'winClosed', 'winPoll', 'winTitle', 'winClear', 'winRect', 'winLine',
+  'winCircle', 'winText', 'winFlip', 'winKey', 'winMouseX', 'winMouseY', 'winMouseDown', 'winClick',
+  'winWidth', 'winHeight', 'winTime', 'winFps'
 ];
 
 const LIB_MODULES = [
-  'algo', 'array', 'bitset', 'codec', 'csv', 'data', 'deque', 'dict', 'fmt', 'heap', 'io', 'json',
-  'list', 'log', 'mat', 'math', 'num', 'path', 'queue', 'rand', 'regex', 'set', 'stack', 'stats',
-  'str', 'sys', 'test', 'text', 'time'
+  'algo', 'array', 'bitset', 'codec', 'csv', 'data', 'date', 'deque', 'dict', 'fmt', 'game', 'hash',
+  'heap', 'ini', 'io', 'json', 'list', 'log', 'mat', 'math', 'num', 'path', 'queue', 'rand', 'regex',
+  'set', 'stack', 'stats', 'store', 'str', 'sys', 'table', 'test', 'text', 'time', 'uuid', 'window'
 ];
 
 let diagCol;

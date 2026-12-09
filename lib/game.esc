@@ -1,0 +1,276 @@
+# EasyScript 游戏库：精灵、矩形碰撞、网格、计分、帧循环
+# import "../lib/window.esc"
+# import "../lib/game.esc"
+#
+# if window.open("贪吃蛇", 480, 480) == 0 { exit(1) }
+# game.run(func() {
+#     window.clear(0x101018)
+#     ... 画东西 ...
+# }, 60)
+#
+# 只做最基础的 2D 件：没有图片、没有旋转、没有音效。
+
+# ---------- 方向 ----------
+int DIR_UP = 0
+int DIR_RIGHT = 1
+int DIR_DOWN = 2
+int DIR_LEFT = 3
+
+func dirDx(int dir) -> int {
+    if dir == 1 { return 1 }
+    if dir == 3 { return -1 }
+    return 0
+}
+
+func dirDy(int dir) -> int {
+    if dir == 2 { return 1 }
+    if dir == 0 { return -1 }
+    return 0
+}
+
+func oppositeDir(int dir) -> int {
+    if dir == 0 { return 2 }
+    if dir == 2 { return 0 }
+    if dir == 1 { return 3 }
+    if dir == 3 { return 1 }
+    return dir
+}
+
+# ---------- 矩形碰撞 ----------
+func overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) -> int {
+    if ax + aw <= bx { return 0 }
+    if bx + bw <= ax { return 0 }
+    if ay + ah <= by { return 0 }
+    if by + bh <= ay { return 0 }
+    return 1
+}
+
+func hitPoint(int ax, int ay, int aw, int ah, int px, int py) -> int {
+    if px < ax { return 0 }
+    if px >= ax + aw { return 0 }
+    if py < ay { return 0 }
+    if py >= ay + ah { return 0 }
+    return 1
+}
+
+func distance2(int x1, int y1, int x2, int y2) -> int {
+    int dx = x2 - x1
+    int dy = y2 - y1
+    return dx * dx + dy * dy
+}
+
+# ---------- 精灵：一个带位置、速度、颜色的矩形 ----------
+class Sprite {
+    int x = 0
+    int y = 0
+    int w = 16
+    int h = 16
+    int color = 16777215
+    int vx = 0
+    int vy = 0
+    int alive = 1
+
+    func init(int px, int py, int pw, int ph, int pcolor) -> void {
+        this.x = px
+        this.y = py
+        this.w = pw
+        this.h = ph
+        this.color = pcolor
+    }
+
+    func setPos(int px, int py) -> void {
+        this.x = px
+        this.y = py
+    }
+
+    func setSize(int pw, int ph) -> void {
+        this.w = pw
+        this.h = ph
+    }
+
+    func setSpeed(int sx, int sy) -> void {
+        this.vx = sx
+        this.vy = sy
+    }
+
+    # 按当前速度走一步
+    func move() -> void {
+        this.x += this.vx
+        this.y += this.vy
+    }
+
+    # 有边框的步进：撞到 [0,w) / [0,h) 就停住（不超出画布）
+    func moveClamped(int screenW, int screenH) -> void {
+        this.x += this.vx
+        this.y += this.vy
+        if this.x < 0 { this.x = 0 }
+        if this.y < 0 { this.y = 0 }
+        if this.x + this.w > screenW { this.x = screenW - this.w }
+        if this.y + this.h > screenH { this.y = screenH - this.h }
+    }
+
+    func centerX() -> int {
+        return this.x + this.w / 2
+    }
+
+    func centerY() -> int {
+        return this.y + this.h / 2
+    }
+
+    # 矩形交叠判定，参数可以是另一个 Sprite
+    func hit(o) -> int {
+        return overlap(this.x, this.y, this.w, this.h, o.x, o.y, o.w, o.h)
+    }
+
+    func hitAt(int px, int py) -> int {
+        return hitPoint(this.x, this.y, this.w, this.h, px, py)
+    }
+
+    func draw() -> void {
+        if this.alive == 0 { return }
+        winRect(this.x, this.y, this.w, this.h, this.color)
+    }
+
+    # 画个空心框（描边 1px）
+    func drawFrame(int border) -> void {
+        if this.alive == 0 { return }
+        winRect(this.x, this.y, this.w, border, this.color)
+        winRect(this.x, this.y + this.h - border, this.w, border, this.color)
+        winRect(this.x, this.y, border, this.h, this.color)
+        winRect(this.x + this.w - border, this.y, border, this.h, this.color)
+    }
+}
+
+# ---------- 网格：格子坐标和像素坐标互转（贪吃蛇 / 扫雷 / 俄罗斯方块都用得上）----------
+class Grid {
+    int cols = 10
+    int rows = 10
+    int cell = 20
+    int ox = 0
+    int oy = 0
+
+    func init(int c, int r, int size, int x, int y) -> void {
+        this.cols = c
+        this.rows = r
+        this.cell = size
+        this.ox = x
+        this.oy = y
+    }
+
+    func px(int col) -> int {
+        return this.ox + col * this.cell
+    }
+
+    func py(int row) -> int {
+        return this.oy + row * this.cell
+    }
+
+    func colAt(int x) -> int {
+        return (x - this.ox) / this.cell
+    }
+
+    func rowAt(int y) -> int {
+        return (y - this.oy) / this.cell
+    }
+
+    func inside(int col, int row) -> int {
+        if col < 0 || row < 0 { return 0 }
+        if col >= this.cols || row >= this.rows { return 0 }
+        return 1
+    }
+
+    func width() -> int {
+        return this.cols * this.cell
+    }
+
+    func height() -> int {
+        return this.rows * this.cell
+    }
+
+    # 把整张网格的格线画出来
+    func drawLines(int color) -> void {
+        int i = 0
+        while i <= this.cols {
+            winLine(this.px(i), this.oy, this.px(i), this.oy + this.height(), color, 1)
+            i++
+        }
+        i = 0
+        while i <= this.rows {
+            winLine(this.ox, this.py(i), this.ox + this.width(), this.py(i), color, 1)
+            i++
+        }
+    }
+}
+
+# ---------- 计分 ----------
+class Score {
+    int score = 0
+    int best = 0
+
+    func add(int n) -> int {
+        this.score += n
+        if this.score > this.best { this.best = this.score }
+        return this.score
+    }
+
+    func reset() -> void {
+        this.score = 0
+    }
+
+    func drawText(int x, int y, int color, int size) -> void {
+        winText(x, y, "分数 " + str(this.score) + "   最高 " + str(this.best), color, size)
+    }
+}
+
+# ---------- 计时器（秒）----------
+class Timer {
+    float startAt = 0.0
+    float stopAt = -1.0
+
+    func start() -> void {
+        this.startAt = winTime()
+        this.stopAt = -1.0
+    }
+
+    func stop() -> void {
+        this.stopAt = winTime()
+    }
+
+    func elapsed() -> float {
+        if this.stopAt >= 0.0 { return this.stopAt - this.startAt }
+        return winTime() - this.startAt
+    }
+
+    func running() -> int {
+        if this.stopAt < 0.0 { return 1 }
+        return 0
+    }
+}
+
+# ---------- 帧循环 ----------
+# run 会一直跑到窗口被关掉（或点 X）。update 每帧调一次，里面负责画。
+# 想要退出条件就在 update 里调 window.close()。
+func run(update, int targetFps) -> void {
+    if targetFps < 1 { targetFps = 60 }
+    float frame = 1.0 / float(targetFps)
+    while winPoll() {
+        update()
+        winFlip()
+        sleep(frame)
+    }
+}
+
+# 用按键方向：返回 0..3，没按键返回 -1（上下左右 + wasd）
+func keyDir() -> int {
+    if winKey(38) == 1 || winKey(87) == 1 { return 0 }
+    if winKey(39) == 1 || winKey(68) == 1 { return 1 }
+    if winKey(40) == 1 || winKey(83) == 1 { return 2 }
+    if winKey(37) == 1 || winKey(65) == 1 { return 3 }
+    return -1
+}
+
+# 在 [lo, hi] 里取一个随机整数（含两端）
+func randomInt(int lo, int hi) -> int {
+    if hi <= lo { return lo }
+    return randInt(lo, hi)
+}

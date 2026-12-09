@@ -45,6 +45,8 @@ import "xxx.esc" as 别名            # 只给文件名：会自动搜 脚本目
 | date.esc | 日期运算（儒略日实现，不依赖 time.esc） | isLeap/daysInMonth/jdnOf/fromJdn/partsOf/nowTs/todayTs/parseDate/strOf/stampOf/yearOf/monthOf/dayOf/hourOf/dayOfWeek(1=周一)/startOfDay/startOfMonth/endOfMonth/startOfWeek/addDays/addMonths(压月末)/dayOfYear/diffDays/diffParts/ago |
 | ini.esc | INI 配置读写 | parse/parseFile/get/getInt/getBool/has/set/removeKey/sections/keysOf/encode/save（顶层键在 `""` 下；值含 `;` `#` `=` 或首尾空格时自动加引号，引号内支持 `\n` `\t` `\\`） |
 | http.esc | HTTP 协议侧（解释器无 socket，不发真实请求） | parseUrl/buildUrl/queryEncode/queryDecode/parseQuery/buildQuery/formEncode/formDecode/statusText/buildRequest/parseRequest/parseResponse/header/parseSetCookie/cookieHeader/toCurl |
+| window.esc | 原生窗口 + 2D 绘图（**只有 Windows 有真窗口**） | rgb/hex/open/close/closed/poll/clear/rect/line/thickLine/circle/text/flip/key/keyCode/mouseX/mouseY/mouseDown/click/width/height/time/fps，键码常量 K_ESC、K_A……；底层是内置 winXxx |
+| game.esc | 游戏服务：精灵、碰撞、网格、计分、帧循环（依赖 window） | Sprite/Grid/Score/Timer（class 版）+ run(update,fps)/overlap/hitPoint/distance2/keyDir/dirDx/dirDy/oppositeDir/randomInt，方向常量 DIR_UP/DIR_RIGHT/DIR_DOWN/DIR_LEFT |
 
 ## 用法示例
 
@@ -97,6 +99,29 @@ print(b.count(), b.get(3), b.toArray())
 
 空容器上 `pop()/peek()/front()/back()` 返回 `null`，不报错；越界的
 `get/set/insertAt/removeAt` 静默忽略或返回 `null`。
+
+## 窗口与游戏（仅 Windows）
+
+`window.esc` / `game.esc` 是这套库里唯一碰硬件的两个：底层内置 `win*` 走 Win32 + GDI，开一个真窗口。
+
+```esc
+import "window.esc" as window
+import "game.esc" as game
+
+if window.open("demo", 480, 480) == 0 { exit(1) }
+Sprite s = Sprite(50, 50, 32, 32, window.rgb(0, 200, 120))
+s.setSpeed(3, 2)
+game.run(func() {
+    window.clear(0x0C0E14)
+    s.moveClamped(window.width(), window.height())
+    s.draw()
+}, 60)
+```
+
+**非 Windows 平台**上 `open()` 返回 0，其余窗口函数是空实现，不会报错；CI 的 macOS / Linux job 因此照常能编译和跑回归。
+
+画图都是先画后台缓冲、`flip()` 才上屏；`poll()` 要每帧调一次，否则窗口不响应（拖动、关闭都会卡）。
+`clear/rect/line/text/flip` 这些是 `-> void`，在循环里裸调不会往终端刷返回值。
 
 ## 写库时要注意的几条
 

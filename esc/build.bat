@@ -28,7 +28,7 @@ if exist esc.rc if exist esc.ico (
 
 rem -static：静态链接 libstdc++/libgcc/winpthread，exe 不再依赖 mingw 的 dll。
 rem 不加的话，PATH 里没有 mingw64\bin 的环境运行会直接以 0xC0000135 静默退出（无任何输出）。
-g++ esc.cpp %RES% -o esc.exe -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wl,--stack,33554432
+g++ esc.cpp %RES% -o esc.exe -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -Wl,--stack,33554432 -lgdi32 -luser32
 if errorlevel 1 (
     echo 编译错误！请看上面错误日志
     pause

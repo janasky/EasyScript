@@ -1,0 +1,33 @@
+# 画板 —— EasyScript window 示例
+# 跑法（Windows）：esc examples\window_demo.esc
+# 按住左键拖动就是画笔；1/2/3 换颜色，C 清屏，ESC 退出
+
+import "../lib/window.esc"
+
+if window.open("画板 — EasyScript", 640, 480) == 0 {
+    print("开不了窗口：只有 Windows 上能开真窗口")
+    exit(1)
+}
+
+int color = window.rgb(0, 220, 170)
+int brush = 5
+
+while window.poll() {
+    if window.key(27) == 1 { break }
+    if window.key(49) == 1 { color = window.rgb(0, 220, 170) }
+    if window.key(50) == 1 { color = window.rgb(240, 160, 60) }
+    if window.key(51) == 1 { color = window.rgb(90, 160, 240) }
+    if window.key(67) == 1 { window.clear(window.rgb(16, 18, 24)) }
+
+    if window.mouseDown() == 1 {
+        window.circle(window.mouseX(), window.mouseY(), brush, color)
+    }
+
+    window.rect(0, 0, 640, 26, window.rgb(24, 27, 36))
+    window.text(8, 5, "1 绿   2 橙   3 蓝   C 清屏   ESC 退出      fps " + str(int(window.fps())),
+                window.rgb(200, 210, 230), 14)
+    window.flip()
+    sleep(1.0 / 60.0)
+}
+
+window.close()

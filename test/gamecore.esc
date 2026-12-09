@@ -1,0 +1,22 @@
+import "../lib/game.esc"
+
+print(game.dirDx(0), game.dirDx(1), game.dirDx(2), game.dirDx(3))
+print(game.dirDy(0), game.dirDy(1), game.dirDy(2), game.dirDy(3))
+print(game.oppositeDir(0), game.oppositeDir(1), game.oppositeDir(2), game.oppositeDir(3))
+print(game.overlap(0, 0, 10, 10, 5, 5, 10, 10), game.overlap(0, 0, 10, 10, 20, 20, 5, 5))
+print(game.hitPoint(0, 0, 10, 10, 9, 9), game.hitPoint(0, 0, 10, 10, 10, 10))
+
+Sprite a = Sprite(0, 0, 10, 10, 0)
+Sprite b = Sprite(5, 5, 10, 10, 0)
+print(a.hit(b), a.centerX(), a.centerY(), a.hitAt(3, 3), a.hitAt(30, 30))
+a.setPos(20, 20)
+print(a.hit(b), a.centerX())
+
+Grid g = Grid(10, 8, 20, 5, 5)
+print(g.px(3), g.py(2), g.colAt(105), g.rowAt(85), g.width(), g.height())
+print(g.inside(9, 7), g.inside(10, 0), g.inside(-1, 0))
+
+Score s = Score()
+print(s.add(10), s.add(5), s.score, s.best)
+s.reset()
+print(s.score, s.best)
