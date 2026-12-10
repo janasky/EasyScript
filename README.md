@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.41.1`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.41.2`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -31,7 +31,7 @@ Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static
 把 g++ 所在目录加到 PATH 就能直接双击运行。
 
 Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
-回归换成 `./run_all.sh`。两个平台跑同一套 185 个用例，CI 里 Windows 和 Ubuntu 都过。
+回归换成 `./run_all.sh`。两个平台跑同一套 186 个用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
@@ -43,6 +43,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 | `esc <脚本.esc> [参数...]` | 运行脚本；脚本里用 `args`（数组）和 `argc`（个数）取参数 |
 | `esc` | 交互模式：一行一条语句，作用域和函数都保留，`exit` / `quit` 退出 |
 | `esc --check <脚本.esc>` | 只做语法检查（括号、关键字、结构），不执行，也不查未定义变量；`import` 的模块会一起查 |
+| `esc --diagnose --run <脚本.esc>` | 在只查语法的基础上真跑一遍，把运行期错误（除零、越界、类型不符）也收进 JSON；试跑不写盘、不开窗、不读输入，语句预算 + 3 秒上限兜住死循环 |
 | `esc --diagnose <脚本.esc>` | 同上，但把问题打成一行 JSON：`{"file":"...","diags":[{"line":2,"col":12,"msg":"print missing )"}]}`，给编辑器扩展做 Problems 用（有问题时退出码 1） |
 | `esc --lint <脚本.esc>` | 按行查风格问题：TAB 缩进、行尾空白、`else if`、超长行、BOM、CRLF，以及缩进块没加深 / 缩进不是 4 的倍数 |
 | `esc --fmt <脚本.esc>` | 格式化后打印；加 `--write` 原地重写（TAB→4 空格、去行尾空白、压空行、统一 LF、逗号与运算符两侧空格、`{}` 与冒号缩进块一起按层级重排，详见下文） |
@@ -110,7 +111,7 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 EasyScript/
 ├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
 ├─ lib/            38 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           185 个用例（141 正常 + 44 个 _error 负例）；baseline/ 是期望输出（139 个）；_mods/ 是 import 用的辅助模块
+├─ test/           186 个用例（141 正常 + 45 个 _error 负例）；baseline/ 是期望输出（139 个）；_mods/ 是 import 用的辅助模块
 ├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
 ├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
@@ -1777,6 +1778,7 @@ print(c[0], c[2], c["len"])      # 100 102 3
 - 类型对不上就退回内置：`array` / `string` 的内建下标照旧，`{7, 8, 9}[0]` 还是 `7`。
 - 链式下标逐级分派：`gr[1][0]` 里每一级都会先问一遍 `operator[]`。
 - **链式写回**（`g[1][0] = 9`）要求中间那一级的读版本返回 `ptr`，否则报 `chained write needs the read form of operator[] to return ptr` —— 中间级交回的是值拷贝，写不回去。
+- **类内别重复左操作数**：`func +()` / `func [](int i)` 的左操作数就是 `this`，照抄顶层的 `operator [](Vec a, int i)` 会被直接报错（以前是静默给 `null`）；顶层写法只在函数外面用。
 - **多参下标**：读版本写几个形参，方括号里就给几个，`func [](str k, int def)` 用 `m["a", 0]` 调；写也一样，写版本多一个值形参 `func [](str k, int def, int v)`，用 `m["a", 0] = 5`（`+=` 这类复合赋值先走读版本）。没有重载会报 `multi-arg subscript needs operator[]`；多参只能出现在最后一级。
 - 没定义 `operator[](obj, str)` 时，`obj["字段"]` 仍按字段名取值。
 
@@ -2745,9 +2747,11 @@ esc\esc.exe bench\bench.esc
 
 0.3.0 起带语言服务（`extension.js`，不依赖任何 npm 包），0.4.0 补了成员补全，0.5.0 加了文件图标主题，0.6.0 补齐补全、格式化与调试入口：
 
-- **诊断**：打开、保存时对当前文件跑 `esc --check`，把 `line L:C: error: ...` 画成红色波浪线；命令面板有 `EasyScript: 检查当前文件`。
+- **诊断**：打开、保存时对当前文件跑 `esc --diagnose --run`（打字时用 500ms 防抖的纯静态检查）。带 `--run` 时会真跑一遍，**运行期错误**（除零、下标越界、类型不符、`exit()` 前就崩掉的地方）也一并标成红色波浪线；试跑不写盘、不删盘、不开窗、不读输入、不真睡，语句预算 + 3 秒上限兜住死循环，所以保存一个贪吃蛇也会 30ms 内结束、不弹窗。设置里 `esc.runDiagnostics` 可以关掉（关掉就只做语法检查）。命令面板有 `EasyScript: 检查当前文件`。
 - **补全**：关键字（含 `export` / `operator` / `init` / `get` / `set` / `string`）+ 内建函数 + `lib` 模块名 + 当前文件里的符号。带 `.` 时按 owner 分情况：
-  - `p.`（`P p = P()` 或 `P p` 都认）→ `P` 的字段、方法、getter/setter，**连同父类继承来的**；
+  - `p.`（`P p = P()`、`P p`、`var p = getPoint()` 都认）→ `P` 的字段、方法、getter/setter，**连同父类继承来的**；
+  - `arr.` / `s.` / `d.`（`array` / `string`|`str` / `dict<K,V>` 声明，以及 `var x = {1,2}`、`var x = {"k":1}`、`var x = "ab"`）→ 对应容器的方法表（`push/pop/slice/join`、`trim/split/replace`、`keys/values/merge`…）；
+  - 函数参数也带类型：`func draw(Sprite s) { s. }` 直接给 `Sprite` 的成员；
   - `this.` → 当前光标所在类的全部成员；`super.` → 只列父类成员；`P.` → 只列 `static` 成员；
   - `str.`（`import lib/str.esc`，不带 as）→ 模块顶层函数（裸 import 时文件名就是命名空间）；
   - `j.`（`import lib/json.esc as j`）→ 该模块的导出；模块里写了 `export` 就只列 `export` 的，不漏私有函数；
@@ -2765,7 +2769,7 @@ esc\esc.exe bench\bench.esc
 code --install-extension vscode-esc\esc-0.9.7.vsix
 ```
 
-改完扩展源码重新打包：`cd vscode-esc; .\pack.ps1`（版本号取自 `package.json`）。补全逻辑不依赖 VS Code 运行，`cd vscode-esc; node test-completion.js` 可以离线验一遍（106 项）。
+改完扩展源码重新打包：`cd vscode-esc; .\pack.ps1`（版本号取自 `package.json`）。补全逻辑不依赖 VS Code 运行，`cd vscode-esc; node test-completion.js` 可以离线验一遍（116 项）。
 
 ## 已知限制
 

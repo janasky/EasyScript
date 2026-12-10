@@ -120,6 +120,71 @@ const LIB_MODULES = [
   'set', 'stack', 'stats', 'store', 'str', 'sys', 'table', 'test', 'text', 'time', 'uuid', 'window'
 ];
 
+// 内建容器的方法签名：array / string / dict 变量敲 . 之后直接给这些
+// （以前这几个全是空的，因为 varTypes 只认自己声明的类）
+const BUILTIN_METHOD_SIGS = {
+  array: [
+    'push(v) -> int', 'pop()', 'insert(i, v)', 'remove(i)', 'sort(cmp?)', 'rsort()', 'reverse()',
+    'clear()', 'len() -> int', 'size() -> int', 'count(v?) -> int', 'contains(v) -> bool',
+    'index(v) -> int', 'indexOf(v) -> int', 'slice(st, en?) -> array', 'concat(x) -> array',
+    'join(sep) -> string', 'sum()', 'min()', 'max()', 'first()', 'last()', 'clone() -> array',
+    'unique() -> array', 'find(v|fn)', 'findIndex(v|fn) -> int', 'every(fn) -> bool',
+    'some(fn) -> bool', 'sorted(cmp?) -> array', 'rsorted(cmp?) -> array', 'reversed() -> array',
+    'map(fn) -> array', 'filter(fn) -> array', 'each(fn)', 'forEach(fn)',
+    'reduce(fn, init?)', 'avg()', 'maxBy(fn)', 'minBy(fn)', 'flat(d?) -> array',
+    'flatMap(fn) -> array', 'chunk(n) -> array', 'fill(v)', 'shuffle()', 'removeIf(fn) -> int',
+    'splice(i, n) -> array', 'findLast(fn)', 'findLastIndex(fn) -> int', 'groupBy(fn) -> dict',
+    'length'
+  ],
+  string: [
+    'len() -> int', 'size() -> int', 'upper() -> string', 'lower() -> string',
+    'toUpper() -> string', 'toLower() -> string', 'trim() -> string', 'ltrim() -> string',
+    'rtrim() -> string', 'trimLeft() -> string', 'trimRight() -> string',
+    'contains(x) -> bool', 'has(x) -> bool', 'find(x) -> int', 'index(x) -> int',
+    'indexOf(x) -> int', 'reverse() -> string', 'startsWith(x) -> bool', 'endsWith(x) -> bool',
+    'replace(a, b) -> string', 'replaceAll(a, b) -> string', 'repeat(n) -> string',
+    'substr(st, n?) -> string', 'slice(st, en?) -> string', 'substring(st, en?) -> string',
+    'at(i) -> string', 'charAt(i) -> string', 'char(i) -> string', 'split(sep) -> array',
+    'chars() -> array', 'lines() -> array', 'splitLines() -> array', 'count(x?) -> int',
+    'toInt() -> int', 'toFloat() -> float', 'padLeft(n, s) -> string', 'padStart(n, s) -> string',
+    'padRight(n, s) -> string', 'padEnd(n, s) -> string', 'capitalize() -> string',
+    'title() -> string', 'byteLen() -> int', 'charCodeAt(i) -> int',
+    'codePointAt(i) -> int', 'ord(i) -> int', 'length'
+  ],
+  dict: [
+    'len() -> int', 'size() -> int', 'count() -> int', 'keys() -> array', 'values() -> array',
+    'items() -> array', 'has(k) -> bool', 'contains(k) -> bool', 'get(k, def?)',
+    'set(k, v)', 'remove(k)', 'delete(k)', 'clear()', 'merge(d) -> int', 'map(fn) -> array',
+    'filter(fn) -> dict', 'forEach(fn)', 'each(fn)', 'invert() -> dict', 'pick(keys) -> dict',
+    'omit(keys) -> dict', 'clone() -> dict', 'name(v)', 'keyOf(v)', 'value(k)', 'length'
+  ]
+};
+
+// 类型名归一：str → string，array<T> → array …
+function normalizeTypeName(t) {
+  const base = String(t || '').replace(/<.*$/, '').trim();
+  if (base === 'str' || base === 'string') return 'string';
+  if (base === 'array' || base === 'dict') return base;
+  return base;
+}
+
+// 内建类型的方法项（不是内建类型就空数组）
+function builtinMembersOf(type) {
+  const sigs = BUILTIN_METHOD_SIGS[normalizeTypeName(type)];
+  if (!sigs) return [];
+  const out = [];
+  for (const s of sigs) {
+    const par = s.indexOf('(');
+    out.push({
+      name: par < 0 ? s : s.slice(0, par),
+      kind: par < 0 ? 'field' : 'method',
+      detail: par < 0 ? 'field' : 'func ' + s,
+      from: normalizeTypeName(type)
+    });
+  }
+  return out;
+}
+
 let diagCol;
 
 // ---------------- 文本小工具 ----------------
@@ -333,8 +398,10 @@ function lineTexts(doc) {
   return out;
 }
 
-// 类的全部成员（沿着 bases 递归，自己在前）
+// 类的全部成员（沿着 bases 递归，自己在前）；array / string / dict 走内建方法表
 function membersOf(name, classes, seen) {
+  const builtin = builtinMembersOf(name);
+  if (builtin.length) return builtin;
   seen = seen || new Set();
   if (seen.has(name)) return [];
   seen.add(name);
@@ -353,19 +420,62 @@ function enclosingClass(classes, line) {
   return null;
 }
 
-// 变量名 → 类名（只看声明，够补全用了）
+// 变量 / 参数名 → 类型名（只看声明，够补全用了）
+// 认三种：自己声明的 class/struct、内建容器（array/dict/string）、基础类型（int/float/bool）
 function varTypes(doc, classes) {
   const map = new Map();
+  // 先收一遍函数的返回类型：var p = getPoint() 靠这个推出来是 Point
+  const fnRet = new Map();
+  for (let i = 0; i < doc.lineCount; i++) {
+    const line = stripComment(doc.lineAt(i).text);
+    const m = line.match(/^\s*(?:export\s+)?(?:static\s+|private\s+|abstract\s+|override\s+)*func\s+([A-Za-z_]\w*)\s*\([^)]*\)\s*->\s*([A-Za-z_]\w*)/);
+    if (m) fnRet.set(m[1], m[2]);
+  }
+  const put = (v, t) => {
+    if (!v || map.has(v)) return;
+    const n = normalizeTypeName(t);
+    if (BUILTIN_METHOD_SIGS[n] || classes.has(n)) map.set(v, n);
+  };
   for (let i = 0; i < doc.lineCount; i++) {
     const line = stripComment(doc.lineAt(i).text);
     let m;
-    if ((m = line.match(/^\s*(?:const\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\(/))) {
-      if (classes.has(m[3])) map.set(m[2], m[3]);
-      else if (classes.has(m[1])) map.set(m[2], m[1]);
-    } else if ((m = line.match(/^\s*(?:const\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*$/))) {
-      if (classes.has(m[1])) map.set(m[2], m[1]);
-    } else if ((m = line.match(/^\s*(?:var|let)\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\(/))) {
-      if (classes.has(m[2])) map.set(m[1], m[2]);
+    // var / let 推断：var a = A() / var a = {...} / var s = "..."（先判，免得 var 被当成类型名）
+    if ((m = line.match(/^\s*(?:var|let)\s+([A-Za-z_]\w*)\s*=\s*(.*)$/))) {
+      const v = m[1], rhs = m[2];
+      let c = rhs.match(/^([A-Za-z_]\w*)\s*\(/);
+      if (c && classes.has(c[1])) { put(v, c[1]); continue; }
+      if (c && fnRet.has(c[1])) { put(v, fnRet.get(c[1])); continue; }
+      if (/^\{/.test(rhs)) {
+        // {"a": 1} 是字典，{1, 2} 是数组
+        put(v, /^\{[^}]*"[^"]*"\s*:/.test(rhs) || /^\{[^}]*\w+\s*:\s*[-\d]/.test(rhs) ? 'dict' : 'array');
+        continue;
+      }
+      if (/^["']/.test(rhs)) { put(v, 'string'); continue; }
+      if (/^-?\d+\.\d/.test(rhs)) { put(v, 'float'); continue; }
+      if (/^-?\d+$/.test(rhs)) { put(v, 'int'); continue; }
+      continue;
+    }
+    // 类型前置声明：A a = ... / array q = ... / dict<K, V> d = ... / Box<int> b = ...
+    if ((m = line.match(/^\s*(?:const\s+)?([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s+([A-Za-z_]\w*)\s*=(?!=)/))) {
+      const t = m[1], v = m[2];
+      const init = line.slice(line.indexOf('=') + 1);
+      // 右边的构造名更准：A a = B() 里 a 其实是 B
+      const ctor = init.match(/^\s*([A-Za-z_]\w*)\s*\(/);
+      if (ctor && classes.has(ctor[1])) put(v, ctor[1]);
+      else put(v, t);
+      continue;
+    }
+    // 只有类型没有初值：A a / array q
+    if ((m = line.match(/^\s*(?:const\s+)?([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s+([A-Za-z_]\w*)\s*$/))) {
+      put(m[2], m[1]);
+      continue;
+    }
+    // 函数参数：func f(A a, array b, int c) —— 参数名也带类型
+    if ((m = line.match(/^\s*(?:export\s+)?(?:static\s+|private\s+|abstract\s+|override\s+)*func\s+[A-Za-z_]\w*\s*\(([^)]*)\)/))) {
+      for (const seg of m[1].split(',')) {
+        const pm = seg.match(/^\s*([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s+([A-Za-z_]\w*)\s*(?:=|$)/);
+        if (pm) put(pm[2], pm[1]);
+      }
     }
   }
   return map;
@@ -640,6 +750,14 @@ function makeDiagnostic(doc, line1, col1, msg) {
   );
 }
 
+// 保存 / 打开（useDisk）时附带 --run：真跑一遍，运行期错误也进 Problems
+// 打字时（临时文件）不跑，省掉每次敲键都执行一遍脚本；esc.runDiagnostics 可整体关掉
+function runExecArgs(useDisk) {
+  const cfg = vscode.workspace.getConfiguration('esc');
+  const on = cfg.get('runDiagnostics');
+  return (useDisk === true && on !== false) ? ['--run'] : [];
+}
+
 // useDisk = true：直接查磁盘文件（打开 / 保存 / 手动检查）
 // useDisk = false：把编辑器里还没保存的内容写到临时文件再查（打字时的实时检查）
 function runCheck(doc, useDisk) {
@@ -660,7 +778,8 @@ function runCheck(doc, useDisk) {
     }
   }
   // 走真解释器：esc --diagnose 输出 {"file":...,"diags":[{line,col,msg}]}
-  cp.execFile(exe, ['--diagnose'].concat(errorLangArgs()).concat([target]), { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+  const exeArgs = ['--diagnose'].concat(errorLangArgs()).concat(runExecArgs(useDisk)).concat([target]);
+  cp.execFile(exe, exeArgs, { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
     if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { } }
     if (!diagCol) return;
     const out = (stdout || '') + (stderr || '');

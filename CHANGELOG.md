@@ -2,6 +2,16 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.41.2 — 2026-12-10
+
+**Problems 里能看见运行期错误了；点号后补全补齐；类内运算符写错不再静默给 null**
+
+- 新增 `esc --diagnose --run`：在只查语法的基础上真跑一遍脚本，把**运行期错误**（`divide by zero`、`a: no element for index 5`、类型不符等）也收进同一份 JSON。试跑带全套护栏——`print`/`input` 吞掉、不睡、不退出，写盘/删盘/改名/mkdir 假成功，`win*` 直接返回 0（不弹窗、不画图），语句预算 2000 万 + 3 秒上限兜住死循环。
+- VS Code 扩展：打开、保存时改用 `esc --diagnose --run`（打字时仍是 500ms 防抖的纯静态检查），运行期错误直接画成波浪线、ErrorLens 也跟着出；新增设置 `esc.runDiagnostics`（默认开），关掉就只做语法检查。试跑没有副作用：保存 `examples/snake.esc` 也是 30ms 内结束、不弹窗。
+- 点号后补全：`array` / `string`|`str` / `dict` 变量敲 `.` 现在给出完整方法表（array 50 项、string 46 项、dict 26 项，含 `push/pop/slice/join`、`trim/split/replaceAll`、`keys/values/merge` 等）；变量类型推断补上「类型前置 + 泛型 + 函数参数 + 函数返回类型 + 字面量」五种来源（`func draw(Sprite s) { s. }`、`var p = getPoint()`、`var a = {1,2}` 都能认）。
+- 修 bug：类内照抄顶层写法 `operator [](Vec v, int i)`（多写一个左操作数）以前会静默失效——`v[0]` 给 `null`、`m(3)` 报 `no operator() matches this call`。现在直接报 `operator [] inside a class must not repeat the left operand 'V'`，并跳过整个方法体，不再连报十几条；`func +(P o)` 这种「右侧操作数就是同类」的合法写法不受影响。
+- 验证：回归 186/186（新增负例 `operator_inclass_error.esc`）、fmt 幂等 232 文件、IR 8/8、扩展补全 116/116；扩展 0.9.11。
+
 ## 0.41.1 — 2026-12-09
 
 **修 `window` 在「只 import 不开窗」时就偷偷建窗口的 bug，Linux / macOS 同步绿**

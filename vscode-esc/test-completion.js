@@ -113,7 +113,12 @@ const docSrc = [
   'Animal a',
   'var b = Dog()',
   'int n = 0',
-  'str s = "x"'
+  'str s = "x"',
+  'array q = {1, 2}',
+  'dict<string, int> m = {"a": 1}',
+  'func g(Dog pet, array list) {',
+  '  var t = {"k": 1}',
+  '  var u = {1, 2}'
 ];
 const doc = {
   lineCount: docSrc.length,
@@ -123,7 +128,17 @@ const vt = varTypes(doc, classes);
 ok(vt.get('d') === 'Dog', 'd → Dog（构造赋值）');
 ok(vt.get('a') === 'Animal', 'a → Animal（只声明）');
 ok(vt.get('b') === 'Dog', 'b → Dog（var 推断）');
-ok(!vt.has('n') && !vt.has('s'), '内置类型不算类');
+ok(!vt.has('n'), 'int 不登记（没有成员可补全）');
+ok(vt.get('s') === 'string', 'str s → string（内建方法补全靠它）');
+ok(vt.get('q') === 'array', 'array q → array');
+ok(vt.get('m') === 'dict', 'dict<K, V> m → dict');
+ok(vt.get('pet') === 'Dog', '函数参数 pet → Dog');
+ok(vt.get('list') === 'array', '函数参数 list → array');
+ok(vt.get('t') === 'dict', 'var t = {"k": 1} → dict');
+ok(vt.get('u') === 'array', 'var u = {1, 2} → array');
+ok(membersOf('array', classes).some(x => x.name === 'push'), 'array 的成员里有 push');
+ok(membersOf('string', classes).some(x => x.name === 'trim'), 'string 的成员里有 trim');
+ok(membersOf('dict', classes).some(x => x.name === 'keys'), 'dict 的成员里有 keys');
 
 // ---------------- 4. 杂项 ----------------
 console.log('[4] 杂项');

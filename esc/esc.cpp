@@ -259,6 +259,13 @@ bool g_suppressErr = false;   // try 出错后重扫块尾：静默吃语法，�
 bool g_trace = false;         // --trace：每条语句执行前打印位置
 int g_errorCount = 0;         // 本次运行累计报错条数，决定进程退出码
 
+// --diagnose --run：真跑一遍脚本，好把运行期错误也收进 Problems（编辑器里不用先手跑一遍）
+// 但绝不许有副作用：print/input/sleep/exit 吞掉，写盘、删盘、开窗一律假成功
+bool g_trial = false;
+long long g_trialBudget = 0;                                    // 剩余语句预算，防死循环
+std::chrono::steady_clock::time_point g_trialDeadline;
+struct TrialStop {};                                            // 试跑刹车：静默停下，已收集的诊断照常输出
+
 // 错误消息语言：0 = EN-US（默认），1 = ZH-CN，由 --errorlang 设置
 int g_errorLang = 0;
 
@@ -567,6 +574,9 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"%s.%s: %s\n", "%s.%s：%s\n"},
     {".%s %s\n", ".%s %s\n"},
     {"expected: using 别名 replace 目标\n", "需要：using 别名 替换 目标\n"},
+    {"operator %s inside a class must not repeat the left operand '%s' "
+     "(write %s(...) and use `this`)\n",
+     "类内运算符 %s 不要重复写左操作数 '%s'（写成 %s(...)，里面用 this）\n"},
     {nullptr, nullptr}
 };
 
@@ -5960,6 +5970,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     if (fn.rfind("win", 0) == 0) g_voidCall = true;
     // 预扫 / 回滚录制 / 短路求值（g_exec=false）阶段绝不能真去开窗、画图
     if (fn.rfind("win", 0) == 0 && !g_exec) return Variant(0LL);
+    if (fn.rfind("win", 0) == 0 && g_trial) return Variant(0LL);   // 试跑：别弹窗、别画图
     if (fn == "format") return fmtArgs(args);
 
     // 类型转换也能被别名调到（str/int/float/chr 在语法里是关键字，这里补一份同名实现）
@@ -6020,6 +6031,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         if (args.empty()) return Variant(0LL);
         std::string p;
         if (!filePathArg(args, 0, "removeFile", p)) return Variant::makeBool(false);
+        if (g_trial) return Variant::makeBool(true);   // 试跑：别真删
         return Variant::makeBool(std::remove(ioPath(p).c_str()) == 0);
     }
     if (fn == "renameFile")
@@ -6028,6 +6040,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         std::string from, to;
         if (!filePathArg(args, 0, "renameFile", from)) return Variant::makeBool(false);
         if (!filePathArg(args, 1, "renameFile", to)) return Variant::makeBool(false);
+        if (g_trial) return Variant::makeBool(true);   // 试跑：别真改名
         return Variant::makeBool(std::rename(ioPath(from).c_str(), ioPath(to).c_str()) == 0);
     }
     if (fn == "mkdir")
@@ -6035,6 +6048,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         if (args.empty()) return Variant(0LL);
         std::string p;
         if (!filePathArg(args, 0, "mkdir", p)) return Variant::makeBool(false);
+        if (g_trial) return Variant::makeBool(true);   // 试跑：别真建目录
 #ifdef _WIN32
         return Variant::makeBool(escMkdir(ioPath(p).c_str()) == 0);
 #else
@@ -6080,6 +6094,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         {
             g_voidCall = true;
             if (!g_exec) return Variant(0LL);   // 预扫阶段别真睡
+            if (g_trial) return Variant(0LL);   // 试跑时也不真睡，否则三秒预算全耗在这
             double s = toDouble(args[0]);
             if (s > 0) std::this_thread::sleep_for(std::chrono::duration<double>(s));
         }
@@ -6139,6 +6154,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     {
         int code = args.empty() ? 0 : (int)toInt(args[0]);
         if (!g_exec) return Variant(0LL);   // 录制 / 重扫块尾：只吃语法，别真退
+        if (g_trial) return Variant(0LL);   // 试跑时 exit 不该真的把诊断结果一起带走
         std::cout.flush();
         if (g_tryDepth > 0 && g_throwErrors)
         {
@@ -6606,6 +6622,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
                      path.c_str(), path[badCh]);
             return Variant::makeBool(false);
         }
+        if (g_trial) return Variant::makeBool(true);   // 试跑：只验逻辑，不落盘
         bool ok = saveTextFile(path, text, fn == "appendFile");
         if (!ok && g_exec) perr("cannot write %s\n", path.c_str());
         return Variant::makeBool(ok);
@@ -9333,8 +9350,8 @@ Variant Parser::parseAtom()
         }
         advance();
 
-        if (!g_exec)
-            return Variant(std::string(""));   // 没命中的分支里不读输入
+        if (!g_exec || g_trial)
+            return Variant(std::string(""));   // 没命中的分支里不读输入；试跑时也不等键盘，免卡住
 
         if (!prompt.empty())
         {
@@ -10475,6 +10492,8 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
     }
     advance();
 
+    bool hasFirstParam = false;      // 类内运算符误写成顶层形式时要看第一个形参的类型
+    std::string firstParamType;
     while (current.type != TOK_RPAREN)
     {
         TokenType t = TOK_IDENT;
@@ -10613,6 +10632,7 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
         }
         md.params.push_back({t, pname});
         md.paramTypeName.push_back(mptd);
+        if (!hasFirstParam) { hasFirstParam = true; firstParamType = mptd; }
         md.byRef.push_back(mByRef);
         md.paramNullable.push_back(mNull ? 1 : 0);
         md.hasDefault.push_back(hasDef);
@@ -10623,6 +10643,33 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
     }
     if (current.type == TOK_RPAREN) advance();
     else perr("method params missing )\n");
+
+    // 类内运算符写成顶层形式（operator [](Vec a, int i)）：第一个形参就是 this，
+    // 以前这种写法静默失效（v[0] 给 null / m(3) 报 no match），现在直接指出错误
+    // 注意别误伤 func +(P o)：那是「右侧操作数就是同类」，只有一个参数，合法
+    bool isSubscriptOp = (md.name == "[]" || md.name == "()");
+    if (hasFirstParam && !md.name.empty() &&
+        !(isalpha((unsigned char)md.name[0]) || md.name[0] == '_') &&
+        firstParamType == sd.name && (isSubscriptOp || md.params.size() >= 2))
+    {
+        perr("operator %s inside a class must not repeat the left operand '%s' "
+             "(write %s(...) and use `this`)\n",
+             md.name.c_str(), sd.name.c_str(), md.name.c_str());
+        // 把整个方法体吃掉再返回，否则 { ... } 里的每个记号都会被当成类成员再报一串
+        while (current.type != TOK_EOF && current.type != TOK_LBRACE && current.type != TOK_RBRACE)
+            advance();
+        if (current.type == TOK_LBRACE)
+        {
+            int depth = 0;
+            while (current.type != TOK_EOF)
+            {
+                if (current.type == TOK_LBRACE) depth++;
+                else if (current.type == TOK_RBRACE) { depth--; advance(); if (depth <= 0) break; }
+                advance();
+            }
+        }
+        return;
+    }
 
     if (current.type == TOK_ARROW)
     {
@@ -16541,6 +16588,14 @@ static void dbgHook(int ln)
 
 void Parser::parseStmt()
 {
+    // --diagnose --run 的试跑刹车：语句预算 + 时间上限，死循环也最多跑三秒
+    if (g_trial)
+    {
+        if (g_trialBudget <= 0) throw TrialStop{};
+        --g_trialBudget;
+        if ((g_trialBudget & 2047) == 0 && std::chrono::steady_clock::now() > g_trialDeadline)
+            throw TrialStop{};
+    }
     // --debug：每条语句执行前看一眼断点 / 单步（录制、预扫阶段不触发）
     if (g_debugMode && g_exec) dbgHook(current.line);
     // --trace：每条语句执行前打一行位置（录制/预扫阶段不打）
@@ -16995,7 +17050,7 @@ void Parser::parseStmt()
         }
         if (current.type != TOK_RPAREN) perr("print missing )\n");
         else advance();
-        if (g_exec && g_errorCount == errBefore)
+        if (g_exec && !g_trial && g_errorCount == errBefore)
         {
             std::string line;
             for (size_t i = 0; i < vals.size(); i++)
@@ -17578,7 +17633,7 @@ void Parser::parseStmt()
     int errBeforeExpr = g_errorCount;
     Variant ret = parseExpr();
     if (g_exec && g_blockValPtr) { *g_blockValPtr = ret; g_blockHasVal = true; }   // match 臂块体：记最后一条表达式语句的值
-    if (g_exec && g_funcDepth == 0 && !g_voidCall && !g_methodCall &&
+    if (g_exec && !g_trial && g_funcDepth == 0 && !g_voidCall && !g_methodCall &&
         g_errorCount == errBeforeExpr && !g_blockValPtr)   // match 臂块体里的表达式不当顶层回显
         std::cout << toStr(ret) << "\n";
 }
@@ -20347,7 +20402,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.41.1";
+static const char *ESC_VERSION = "0.41.2";
 
 static void printUsage()
 {
@@ -20360,6 +20415,7 @@ static void printUsage()
     printf("  esc --build <脚本.esc> [输出.exe]   把脚本和它 import 的库打包成独立 exe（需要 g++）\n");
     printf("  esc --check <脚本.esc>             只查语法（括号/关键字/结构），不执行、不查未定义变量\n");
     printf("  esc --diagnose <脚本.esc>          只查语法，把问题以 JSON 打出来（VS Code 扩展用）\n");
+    printf("  esc --diagnose --run <脚本.esc>    再真跑一遍（不写盘/不开窗/不读输入，最多 3 秒），运行期错误一并进 JSON\n");
     printf("  esc --lint <脚本.esc>              按行查风格问题（TAB、行尾空白、缩进块没加深、缩进不是 4 的倍数 ...）\n");
     printf("  esc --fmt <脚本.esc> [--write]     格式化输出到屏幕；加 --write 原地重写\n");
     printf("  esc --fmt <脚本.esc> --verify      只判断是否已格式化（没格式化退出码 1，CI 里用）\n");
@@ -20485,6 +20541,7 @@ static int escMain(int argc, char **argv)
     bool doPack = false;
     bool doCheck = false;
     bool doDiag = false;    // --diagnose：JSON 诊断（VS Code 扩展用）
+    bool doTrialRun = false;   // --run：配 --diagnose 用，真跑一遍把运行期错误也收进诊断
     bool doFmt = false;
     bool doLintMode = false;
     bool writeBack = false;
@@ -20523,6 +20580,7 @@ static int escMain(int argc, char **argv)
             continue;
         }
         if (a == "--fmt") { doFmt = true; continue; }
+        if (a == "--run") { doTrialRun = true; continue; }   // 配 --diagnose：试跑一遍找运行期错误（无副作用）
         if (a == "--verify") { fmtVerify = true; continue; }   // 配 --fmt：只报告是否需要格式化，不动文件
         if (a == "--lint") { doLintMode = true; continue; }
         if (a == "--write") { writeBack = true; continue; }
@@ -20801,6 +20859,16 @@ static int escMain(int argc, char **argv)
     scope.push_back(makeVar("args", Variant(argvList)));
     scope.push_back(makeVar("argc", Variant((long long)argvList.size())));
     if (doCheck) { g_exec = false; g_checkMode = true; }   // --check：只解析、预扫，不执行任何语句
+    if (doDiag && doTrialRun)
+    {
+        // --diagnose --run：真跑一遍，但 print/input/sleep/exit 吞掉、写盘开窗假成功，
+        // 语句预算 + 3 秒上限兜住死循环，跑出来的运行期错误会照常进 g_diags
+        g_exec = true;
+        g_checkMode = false;
+        g_trial = true;
+        g_trialBudget = 20000000LL;
+        g_trialDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    }
 
 #else
     // 打包后的 exe：脚本来自编译期嵌入的字符串，参数从 argv[1] 起
@@ -20832,6 +20900,10 @@ static int escMain(int argc, char **argv)
         printf("%s\n", e.msg.c_str());
         if (!e.stack.empty()) printf("%s", e.stack.c_str());
         g_errorCount++;
+    }
+    catch (const TrialStop &)
+    {
+        // 试跑刹车（死循环 / 超三秒）：不报错，已经收集到的诊断照常吐出去
     }
     catch (const EscFatal &f)
     {

@@ -1,0 +1,8 @@
+# 负例：类内运算符照抄了顶层写法（多写一个左操作数），必须明确报错而不是静默要 null
+class V {
+    int a = 4
+    operator [](V v, int i) -> int { return v.a }
+}
+
+V v = V()
+print(v[0])
