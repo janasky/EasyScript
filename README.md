@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.41.2`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.41.3`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -66,7 +66,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 
 退出码：`0` 正常 · `1` 跑完了但有错误被收集（末尾会打 `[共 N 处错误]`）· `2` 参数/文件错误，或加了 `--stop-on-error` 时第一条错误 · 其余为脚本 `exit(n)` 的 n。
 
-错误消息语言：默认英文，`--errorlang ZH-CN` 切成中文。**`line 1:2: error: ` 这个前缀永远是英文**——人读的输出仍用它标位置（`--diagnose` 走 JSON，不受影响），所以中英文只影响前缀之后的正文和末尾汇总行（`syntax FAIL: … (N issue(s))` ⇄ `语法错误: …（N 处）`）。中文模板覆盖全部 243 条错误文案；调用栈里的 `in f() (called at line 12)` 也会变成 `在 f() 里（第 12 行调用）`。VS Code 里不用手敲参数，改设置 `esc.errorLang`（`EN-US` / `ZH-CN` / `auto`）即可，波浪线和 ErrorLens 行尾提示跟着变。
+错误消息语言：默认英文，`--errorlang ZH-CN` 切成中文。**`line 1:2: error: ` 这个前缀永远是英文**——人读的输出仍用它标位置（`--diagnose` 走 JSON，不受影响），所以中英文只影响前缀之后的正文和末尾汇总行（`syntax FAIL: … (N issue(s))` ⇄ `语法错误: …（N 处）`）。中文模板覆盖全部 253 条错误文案；调用栈里的 `in f() (called at line 12)` 也会变成 `在 f() 里（第 12 行调用）`。VS Code 里不用手敲参数，改设置 `esc.errorLang`（`EN-US` / `ZH-CN` / `auto`）即可，波浪线和 ErrorLens 行尾提示跟着变。
 
 出错策略：**默认攒错误**——某条语句报错就跳过它继续往下跑，最后汇总条数，退出码 1。
 这样一次就能看到全部问题，而不是改一个跑一遍。加 `--stop-on-error` 回到「首错即停」。

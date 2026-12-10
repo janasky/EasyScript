@@ -525,16 +525,34 @@ function kindOf(kind) {
 }
 
 // ---------------- esc 可执行文件 ----------------
+// 找 esc 解释器：设置里手填 > 工作区的 esc\esc.exe > PATH
+// PATH 常常失灵（VS Code 比 PATH 改动更早启动，扩展宿主沿用的是旧环境变量），
+// 所以 Windows 上再补一趟注册表里的用户级 Path，逐个目录探 esc.exe
+let escExeCache = null;
 function escExe() {
   const cfg = vscode.workspace.getConfiguration('esc');
   const manual = cfg.get('executable');
   if (manual && manual.trim()) return manual.trim();
+  if (escExeCache) return escExeCache;
   const name = process.platform === 'win32' ? 'esc.exe' : 'esc';
   for (const f of vscode.workspace.workspaceFolders || []) {
-    const p = path.join(f.uri.fsPath, 'esc', name);
-    if (fs.existsSync(p)) return p;
+    const ok = [path.join(f.uri.fsPath, 'esc', name), path.join(f.uri.fsPath, name)];
+    for (const p of ok) if (fs.existsSync(p)) return (escExeCache = p);
   }
-  return name;   // 交给 PATH
+  if (process.platform === 'win32') {
+    const dirs = [];
+    for (const d of (process.env.PATH || process.env.Path || '').split(';')) if (d.trim()) dirs.push(d.trim());
+    try {
+      const out = cp.execSync('reg query "HKCU\\Environment" /v Path', { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+      const m = out.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.*)/i);
+      if (m) for (const d of m[1].split(';')) if (d.trim()) dirs.push(d.trim());
+    } catch (e) { }
+    for (const d of dirs) {
+      const p = path.join(d, name);
+      try { if (fs.existsSync(p)) return (escExeCache = p); } catch (e) { }
+    }
+  }
+  return (escExeCache = name);   // 交给 PATH
 }
 
 // ---------------- 函数签名 ----------------
@@ -779,9 +797,19 @@ function runCheck(doc, useDisk) {
   }
   // 走真解释器：esc --diagnose 输出 {"file":...,"diags":[{line,col,msg}]}
   const exeArgs = ['--diagnose'].concat(errorLangArgs()).concat(runExecArgs(useDisk)).concat([target]);
-  cp.execFile(exe, exeArgs, { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+  cp.execFile(exe, exeArgs, { timeout: 10000, windowsHide: true, cwd: path.dirname(target) }, (err, stdout, stderr) => {
     if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { } }
     if (!diagCol) return;
+    if (err && err.code === 'ENOENT') {
+      // 解释器都找不到就别让 Problems 一片空白，明说怎么修
+      diagCol.set(doc.uri, [new vscode.Diagnostic(
+        new vscode.Range(0, 0, 0, Math.max(1, doc.lineAt(0).text.length)),
+        '找不到 esc 解释器（' + exe + '）。请在设置 esc.executable 里填绝对路径，例如 ' +
+        (process.platform === 'win32' ? 'E:\\code\\lang\\EasyScript\\esc\\esc.exe' : '/usr/local/bin/esc'),
+        vscode.DiagnosticSeverity.Warning
+      )]);
+      return;
+    }
     const out = (stdout || '') + (stderr || '');
     const list = [];
 

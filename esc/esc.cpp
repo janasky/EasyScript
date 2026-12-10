@@ -213,7 +213,9 @@ struct DiagItem
     std::string msg;
 };
 std::vector<DiagItem> g_diags;
-std::string g_diagFile;    // 主脚本路径（诊断里的 file 字段）
+std::set<std::string> g_diagKeys;              // 「行:列:消息」去重键，循环里同一个错不刷屏
+const size_t kDiagMax = 80;                    // 一份诊断最多 80 条（编辑器侧渲染也不至于卡）
+std::string g_diagFile;                        // 主脚本路径（诊断里的 file 字段）
 
 struct Token {
     TokenType type;
@@ -263,6 +265,7 @@ int g_errorCount = 0;         // 本次运行累计报错条数，决定进程�
 // 但绝不许有副作用：print/input/sleep/exit 吞掉，写盘、删盘、开窗一律假成功
 bool g_trial = false;
 long long g_trialBudget = 0;                                    // 剩余语句预算，防死循环
+long long g_trialInputs = 0;                                    // 试跑里 input() 被调了几次（超过 8 次就停，别让交互脚本空转）
 std::chrono::steady_clock::time_point g_trialDeadline;
 struct TrialStop {};                                            // 试跑刹车：静默停下，已收集的诊断照常输出
 
@@ -707,7 +710,10 @@ void perr(const char *fmt, ...)
         d.line = g_errLine;
         d.col = g_errCol;
         d.msg = m;
-        g_diags.push_back(d);
+        // 去重 + 限条：循环里的同一个错误只留一条，免得 Problems 被刷爆、JSON 涨到几 MB
+        std::string key = std::to_string(d.line) + ":" + std::to_string(d.col) + ":" + d.msg;
+        if (g_diags.size() < kDiagMax && g_diagKeys.insert(key).second)
+            g_diags.push_back(d);
         g_errorCount++;
         if (g_stopOnError && g_exec) throw EscFatal{2};
         return;
@@ -9351,7 +9357,12 @@ Variant Parser::parseAtom()
         advance();
 
         if (!g_exec || g_trial)
-            return Variant(std::string(""));   // 没命中的分支里不读输入；试跑时也不等键盘，免卡住
+        {
+            // 没命中的分支里不读输入；试跑时也不等键盘，免卡住。
+            // 但交互脚本（while true 里反复 input）会拿空串无限转圈把诊断刷爆，所以调 8 次后刹车。
+            if (g_trial && ++g_trialInputs > 8) throw TrialStop{};
+            return Variant(std::string(""));
+        }
 
         if (!prompt.empty())
         {
@@ -20402,7 +20413,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.41.2";
+static const char *ESC_VERSION = "0.41.3";
 
 static void printUsage()
 {
@@ -20868,6 +20879,7 @@ static int escMain(int argc, char **argv)
         g_trial = true;
         g_trialBudget = 20000000LL;
         g_trialDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        g_trialInputs = 0;
     }
 
 #else
