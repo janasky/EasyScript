@@ -5269,6 +5269,8 @@ bool isBuiltinName(const std::string &n)
            n == "makeTime" || n == "cwd" || n == "isDir" || n == "isFile" || n == "ord" ||
            n == "abs" || n == "min" || n == "max" || n == "pow" || n == "floor" ||
            n == "ceil" || n == "round" || n == "sqrt" || n == "clamp" || n == "assert" || n == "panic" ||
+           n == "sin" || n == "cos" || n == "tan" || n == "asin" || n == "acos" || n == "atan" ||
+           n == "atan2" || n == "hypot" ||
            n == "winSupported" || n == "winOpen" || n == "winClose" || n == "winClosed" || n == "winPoll" || n == "winClear" ||
            n == "winRect" || n == "winLine" || n == "winCircle" || n == "winText" || n == "winFlip" ||
            n == "winKey" || n == "winMouseX" || n == "winMouseY" || n == "winMouseDown" || n == "winClick" ||
@@ -6219,6 +6221,31 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             return Variant(0.0);
         }
         return Variant(std::sqrt(v));
+    }
+    if (fn == "sin" || fn == "cos" || fn == "tan" || fn == "asin" || fn == "acos" || fn == "atan")
+    {
+        if (args.empty()) return Variant(0.0);
+        double v = toDouble(args[0]);
+        if (fn == "sin") return Variant(std::sin(v));
+        if (fn == "cos") return Variant(std::cos(v));
+        if (fn == "tan") return Variant(std::tan(v));
+        if (fn == "asin" || fn == "acos")
+        {
+            if (v < -1.0 || v > 1.0)
+            {
+                if (g_exec) perr("%s needs a number in [-1, 1]\n", fn.c_str());
+                return Variant(0.0);
+            }
+            return Variant(fn == "asin" ? std::asin(v) : std::acos(v));
+        }
+        return Variant(std::atan(v));
+    }
+    if (fn == "atan2" || fn == "hypot")
+    {
+        if (args.size() < 2) return Variant(0.0);
+        double a = toDouble(args[0]), b = toDouble(args[1]);
+        if (fn == "atan2") return Variant(std::atan2(a, b));
+        return Variant(std::hypot(a, b));
     }
     if (fn == "floor" || fn == "ceil" || fn == "round")
     {
@@ -20413,7 +20440,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.41.3";
+static const char *ESC_VERSION = "0.41.4";
 
 static void printUsage()
 {

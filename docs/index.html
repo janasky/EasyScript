@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.41.3</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.41.4</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.41.3-win64.zip">下载 esc-0.41.3-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.41.4-win64.zip">下载 esc-0.41.4-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -319,7 +319,8 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
 
-        <div class="card"><span class="tag">诊断</span><h4>0.41.3：试跑不再刷屏</h4><p><span>同一 行:列:消息 只报一次、上限 80 条；<code>input()</code> 调 8 次即刹；扩展按注册表 Path 兜底找解释器。</span></p></div>
+        <div class="card"><span class="tag">内建</span><h4>0.41.4：三角函数</h4><p><span><code>sin cos tan asin acos atan atan2 hypot</code> 直接走 C 运行时，弧度制，<code>asin/acos</code> 越界报错。</span></p></div>
+    <div class="card"><span class="tag">诊断</span><h4>0.41.3：试跑不再刷屏</h4><p><span>同一 行:列:消息 只报一次、上限 80 条；<code>input()</code> 调 8 次即刹；扩展按注册表 Path 兜底找解释器。</span></p></div>
     <div class="card"><span class="tag">扩展</span><h4>0.41.2：运行期诊断 + 容器补全</h4><p><span>Problems 里同时看得见语法错和运行期错（<code>esc --diagnose --run</code> 真跑一遍，不写盘、不开窗、3 秒上限）；<code>array</code> / <code>string</code> / <code>dict</code> 变量敲 <code>.</code> 直接列 50/46/26 个方法。</span></p></div>
     <div class="card"><span class="tag">库</span><h4>0.41.1：window 与 game</h4><p><span>新增 20 个 <code>win*</code> 内置（Win32 GDI + 双缓冲）：开窗口、矩形/直线/圆/文字、键盘、鼠标、帧率。<code>lib/window.esc</code> 封成 <code>window.open/clear/rect/text/flip/key</code>；<code>lib/game.esc</code> 给 <code>Sprite</code>、<code>Grid</code>、<code>Score</code>、<code>Timer</code> 与 <code>game.run(update, 60)</code> 帧循环、矩形碰撞。示例 <code>examples/snake.esc</code>（贪吃蛇）、<code>examples/window_demo.esc</code>（鼠标画板）。非 Windows 平台自动降级为空实现，<code>window.supported()</code> 可先问平台。</span></p></div>
       <div class="card"><span class="tag">语法</span><h4>0.40.0：语法糖一批</h4><p><span><code>&quot;&quot;&quot;多行字符串&quot;&quot;&quot;</code> 换行缩进原样保留；切片步长 <code>a[::-1]</code>；调用展开 <code>f(...xs)</code>；字典展开 <code>{...d}</code>；嵌套解构 <code>let [a, [b, c]]</code>；安全下标 <code>a?[i]</code> 与安全写 <code>x?.v = 5</code>；参数解构 <code>func f([a, b])</code>；<code>repeat n {}</code> 与 <code>loop {}</code>；<code>try</code> 当表达式；<code>xs.append</code> 与 <code>clamp(x, lo, hi)</code>。</span></p></div>
@@ -481,11 +482,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
   <section id="download">
     <h2>Download</h2>
     <div class="dl">
-      <h3>esc-0.41.3-win64.zip</h3>
+      <h3>esc-0.41.4-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.41.3-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.41.3" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.41.4-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.41.4" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">
