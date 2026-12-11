@@ -2,6 +2,17 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.41.6 — 2026-12-11
+
+**新增数论内建：factorial / gcd / lcm / comb / perm / isPrime / nextPrime**
+
+- `factorial(n)`（别名 `fac`）走 BigInt，`fac(100)` 的 158 位一位不差；n 为负报错，上限 20000（再大就是几百万位数，直接拒绝而不是卡死）。
+- `gcd(a, b)` / `lcm(a, b)` 支持任意精度与负数，内部取绝对值；`lcm(0, x)` 返回 0。
+- `comb(n, k)`（别名 `binom`）组合数、`perm(n, k)` 排列数，边乘边除保持精确；`k > n` 返回 0。
+- `isPrime(n)` 用 64 位确定性 Miller-Rabin（基 2 / 325 / 9375 / 28178 / 450775 / 9780504 / 1795265022，对 < 2^64 的数无假阳性），`nextPrime(n)` 找下一个素数；超出 64 位报错而不是猜。
+- 9 个名字登记进 `isBuiltinName()`，中文错误表补 6 条（`--errorlang=ZH-CN` 下都显示中文）。
+- VS Code 扩展补全表同步（0.9.14）。
+- 验证：`factorial(10)=3628800`、`fac(100)` 158 位精确、`gcd(48,36)=12`、`gcd(0,7)=7`、`lcm(4,6)=12`、`lcm(0,5)=0`、`comb(10,3)=120`、`comb(52,5)=2598960`、`perm(5,2)=20`、`isPrime(97)=true`、`isPrime(8649)=false`、`nextPrime(1000)=1009`、`nextPrime(2)=2`、`type(factorial(5))=int`；回归 186/186。
 ## 0.41.5 — 2026-12-11
 
 **新增对数与指数内建：ln / log / log2 / log10 / exp / cbrt**

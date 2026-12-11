@@ -556,7 +556,12 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"log base needs a positive number other than 1\n", "log 的底要一个不等于 1 的正数\n"},
     {"log needs a positive number\n", "log 要一个正数\n"},
     {"sqrt needs a non-negative number\n", "sqrt 要一个非负数\n"},
-    {"stray '*/' (no matching /*)\n", "多余的 '*/'（前面没有配对的 /*）\n"},
+    {"factorial needs a non-negative integer\n", "factorial 要一个非负整数\n"},
+    {"factorial argument is too large (limit %d)\n", "factorial 的参数太大（上限 %d）\n"},
+    {"%s needs non-negative integers\n", "%s 要非负整数\n"},
+    {"%s argument is too large (limit %d)\n", "%s 的参数太大（上限 %d）\n"},
+    {"%s argument is too large (64-bit limit)\n", "%s 的参数太大（只支持 64 位以内）\n"},
+    {"nextPrime argument is too large (64-bit limit)\n", "nextPrime 的参数太大（只支持 64 位以内）\n"},    {"stray '*/' (no matching /*)\n", "多余的 '*/'（前面没有配对的 /*）\n"},
     {"string too long\n", "字符串太长\n"},
     {"struct cannot extend another type (only class / interface do)\n", "struct 不能继承（只有 class / interface 能继承）\n"},
     {"substr needs (string, start [, count])\n", "substr 需要 (string, start [, count])\n"},
@@ -5275,6 +5280,8 @@ bool isBuiltinName(const std::string &n)
            n == "sin" || n == "cos" || n == "tan" || n == "asin" || n == "acos" || n == "atan" ||
            n == "atan2" || n == "hypot" ||
            n == "ln" || n == "log" || n == "log2" || n == "log10" || n == "exp" || n == "cbrt" ||
+           n == "factorial" || n == "fac" || n == "gcd" || n == "lcm" || n == "comb" || n == "binom" ||
+           n == "perm" || n == "isPrime" || n == "nextPrime" ||
            n == "winSupported" || n == "winOpen" || n == "winClose" || n == "winClosed" || n == "winPoll" || n == "winClear" ||
            n == "winRect" || n == "winLine" || n == "winCircle" || n == "winText" || n == "winFlip" ||
            n == "winKey" || n == "winMouseX" || n == "winMouseY" || n == "winMouseDown" || n == "winClick" ||
@@ -5976,6 +5983,79 @@ double timeSec()
 }   // namespace escgui
 #endif
 
+// ---------- 数论内建：走 BigInt，结果是精确整数 ----------
+static BigInt biAbs(const BigInt &a)
+{
+    BigInt r = a;
+    if (r.sign < 0) r.sign = 1;
+    return r;
+}
+
+static BigInt biGcd(BigInt a, BigInt b)
+{
+    a = biAbs(a);
+    b = biAbs(b);
+    while (b.sign != 0)
+    {
+        BigInt rem;
+        BigInt::divMod(a, b, rem);
+        a = b;
+        b = biAbs(rem);
+    }
+    return a;
+}
+
+static unsigned long long mulMod64(unsigned long long a, unsigned long long b, unsigned long long m)
+{
+    return (unsigned long long)((__uint128_t)a * b % m);
+}
+
+static unsigned long long powMod64(unsigned long long a, unsigned long long e, unsigned long long m)
+{
+    unsigned long long r = 1 % m;
+    a %= m;
+    while (e)
+    {
+        if (e & 1) r = mulMod64(r, a, m);
+        a = mulMod64(a, a, m);
+        e >>= 1;
+    }
+    return r;
+}
+
+// 64 位以内确定性 Miller-Rabin（这组基对 < 2^64 的数没有反例）
+static bool isPrime64(unsigned long long n)
+{
+    if (n < 2) return false;
+    static const unsigned long long smallPrimes[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
+    for (int i = 0; i < 12; i++)
+    {
+        if (n == smallPrimes[i]) return true;
+        if (n % smallPrimes[i] == 0) return false;
+    }
+    unsigned long long d = n - 1;
+    int s = 0;
+    while ((d & 1) == 0) { d >>= 1; s++; }
+    static const unsigned long long bases[] = {2, 325, 9375, 28178, 450775, 9780504, 1795265022};
+    for (int i = 0; i < 7; i++)
+    {
+        unsigned long long a = bases[i] % n;
+        if (a == 0) continue;
+        unsigned long long x = powMod64(a, d, n);
+        if (x == 1 || x == n - 1) continue;
+        bool ok = false;
+        for (int j = 1; j < s; j++)
+        {
+            x = mulMod64(x, x, n);
+            if (x == n - 1) { ok = true; break; }
+            if (x == 1) break;
+        }
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static const long long kBigMathLimit = 20000;
 Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
 {
     // win* 是动作类内置：顶层裸调用时不要把返回值回显出来（否则游戏循环每帧刷 0）
@@ -6209,6 +6289,96 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             if (better) best = vals[i];
         }
         return best;
+    }
+    if (fn == "factorial" || fn == "fac")
+    {
+        BigInt n = toBig(args.empty() ? Variant(0LL) : args[0]);
+        if (n.sign < 0)
+        {
+            if (g_exec) perr("factorial needs a non-negative integer\n");
+            return Variant(0LL);
+        }
+        long long v = 0;
+        if (!n.toLL(v) || v > kBigMathLimit)
+        {
+            if (g_exec) perr("factorial argument is too large (limit %d)\n", (int)kBigMathLimit);
+            return Variant(0LL);
+        }
+        BigInt r = BigInt::fromLL(1);
+        for (long long i = 2; i <= v; i++) r = BigInt::mul(r, BigInt::fromLL(i));
+        return Variant::fromBig(r);
+    }
+    if (fn == "gcd" || fn == "lcm")
+    {
+        if (args.size() < 2) return Variant(0LL);
+        BigInt a = toBig(args[0]);
+        BigInt b = toBig(args[1]);
+        BigInt g = biGcd(a, b);
+        if (fn == "gcd") return Variant::fromBig(g);
+        if (g.sign == 0) return Variant(0LL);
+        BigInt rem;
+        BigInt q = BigInt::divMod(BigInt::mul(biAbs(a), biAbs(b)), g, rem);
+        return Variant::fromBig(q);
+    }
+    if (fn == "comb" || fn == "binom" || fn == "perm")
+    {
+        if (args.size() < 2) return Variant(0LL);
+        BigInt nn = toBig(args[0]);
+        BigInt kk = toBig(args[1]);
+        if (nn.sign < 0 || kk.sign < 0)
+        {
+            if (g_exec) perr("%s needs non-negative integers\n", fn.c_str());
+            return Variant(0LL);
+        }
+        long long nv = 0, kv = 0;
+        if (!nn.toLL(nv) || !kk.toLL(kv) || nv > kBigMathLimit || kv > nv)
+        {
+            if (nv > kBigMathLimit)
+            {
+                if (g_exec) perr("%s argument is too large (limit %d)\n", fn.c_str(), (int)kBigMathLimit);
+                return Variant(0LL);
+            }
+            if (!nn.toLL(nv)) return Variant(0LL);
+            return Variant(0LL);
+        }
+        BigInt r = BigInt::fromLL(1);
+        if (fn == "perm")
+        {
+            for (long long i = 0; i < kv; i++) r = BigInt::mul(r, BigInt::fromLL(nv - i));
+        }
+        else
+        {
+            if (kv > nv - kv) kv = nv - kv;
+            for (long long i = 1; i <= kv; i++)
+            {
+                r = BigInt::mul(r, BigInt::fromLL(nv - kv + i));
+                BigInt rem;
+                r = BigInt::divMod(r, BigInt::fromLL(i), rem);
+            }
+        }
+        return Variant::fromBig(r);
+    }
+    if (fn == "isPrime" || fn == "nextPrime")
+    {
+        long long v = 0;
+        BigInt n = toBig(args.empty() ? Variant(0LL) : args[0]);
+        if (!n.toLL(v))
+        {
+            if (g_exec) perr("%s argument is too large (64-bit limit)\n", fn.c_str());
+            return fn == "isPrime" ? Variant::makeBool(false) : Variant(0LL);
+        }
+        if (fn == "isPrime") return Variant::makeBool(isPrime64((unsigned long long)v));
+        if (v < 2) return Variant(2LL);
+        unsigned long long x = (unsigned long long)v + 1;
+        if (x < 3) x = 3;
+        if (x % 2 == 0) x++;
+        while (!isPrime64(x)) x += 2;
+        if (x > 0x7FFFFFFFFFFFFFFFULL)
+        {
+            if (g_exec) perr("nextPrime argument is too large (64-bit limit)\n");
+            return Variant(0LL);
+        }
+        return Variant::fromBig(BigInt::fromLL((long long)x));
     }
     if (fn == "pow")
     {
@@ -20481,7 +20651,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.41.5";
+static const char *ESC_VERSION = "0.41.6";
 
 static void printUsage()
 {

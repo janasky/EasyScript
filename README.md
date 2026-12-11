@@ -2436,6 +2436,7 @@ let {port} = {"host": "x"}       # dict has no key port
 | `abs min max pow floor ceil round sqrt` | 数学；`min/max` 可以给多个值或一个数组 |
 | `sin cos tan asin acos atan atan2 hypot` | 三角函数 / 反三角 / 两参距离；`asin` `acos` 超 `[-1,1]` 会报错，角度铺开弧度 |
 | `ln log log2 log10 exp cbrt` | 对数与指数：`ln` 自然对数、`log(x)` 常用对数、`log(x, 底)` 任意底、`cbrt` 立方根；`ln`/`log` 非正数会报错 |
+| `factorial(n)` `fac(n)` `gcd(a, b)` `lcm(a, b)` `comb(n, k)` `perm(n, k)` `isPrime(n)` `nextPrime(n)` | 精确整数：阶乘（n ≤ 20000，走 BigInt，`fac(100)` 的 158 位一位不差）、最大公约 / 最小公倍、组合 / 排列（边乘边除保持精确）、素数判定与下一个素数（64 位内确定性 Miller-Rabin） |
 | `assert(条件[, 消息])` `panic(消息)` | 断言 / 主动中断（都报 error） |
 | `range(n)` `range(a, b)` `range(a, b, 步长)` | 生成数组，右开区间 |
 | `enumerate(数组)` | `{{0, 值}, {1, 值}, ...}` |
