@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.41.4`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.41.5`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -2435,6 +2435,7 @@ let {port} = {"host": "x"}       # dict has no key port
 | `substr(s, 起, 个数)` `upper(s)` `lower(s)` `trim(s)` `split(s, 分隔)` `join(数组, 分隔)` `find(s, 子)` `replace(s, 旧, 新)` | 字符串函数式写法 |
 | `abs min max pow floor ceil round sqrt` | 数学；`min/max` 可以给多个值或一个数组 |
 | `sin cos tan asin acos atan atan2 hypot` | 三角函数 / 反三角 / 两参距离；`asin` `acos` 超 `[-1,1]` 会报错，角度铺开弧度 |
+| `ln log log2 log10 exp cbrt` | 对数与指数：`ln` 自然对数、`log(x)` 常用对数、`log(x, 底)` 任意底、`cbrt` 立方根；`ln`/`log` 非正数会报错 |
 | `assert(条件[, 消息])` `panic(消息)` | 断言 / 主动中断（都报 error） |
 | `range(n)` `range(a, b)` `range(a, b, 步长)` | 生成数组，右开区间 |
 | `enumerate(数组)` | `{{0, 值}, {1, 值}, ...}` |

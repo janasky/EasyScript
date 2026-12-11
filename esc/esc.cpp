@@ -355,6 +355,7 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"%s needs (path, text)\n", "%s 需要 (path, text)\n"},
     {"%s needs (string)\n", "%s 需要 (string)\n"},
     {"%s needs (text, pattern)\n", "%s 需要 (text, pattern)\n"},
+    {"%s needs a positive number\n", "%s 要一个正数\n"},
     {"%s outside loop\n", "%s 不在循环里\n"},
     {"%s should return a %s\n", "%s 应该返回 %s\n"},
     {"%s takes %d argument(s), but %d positional given\n", "%s 接收 %d 个参数，但给了 %d 个位置实参\n"},
@@ -552,6 +553,8 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"shift count too large\n", "位移位数太大\n"},
     {"split needs (string, sep)\n", "split 需要 (string, sep)\n"},
     {"split sep cannot be empty\n", "split 的分隔符不能是空字符串\n"},
+    {"log base needs a positive number other than 1\n", "log 的底要一个不等于 1 的正数\n"},
+    {"log needs a positive number\n", "log 要一个正数\n"},
     {"sqrt needs a non-negative number\n", "sqrt 要一个非负数\n"},
     {"stray '*/' (no matching /*)\n", "多余的 '*/'（前面没有配对的 /*）\n"},
     {"string too long\n", "字符串太长\n"},
@@ -5271,6 +5274,7 @@ bool isBuiltinName(const std::string &n)
            n == "ceil" || n == "round" || n == "sqrt" || n == "clamp" || n == "assert" || n == "panic" ||
            n == "sin" || n == "cos" || n == "tan" || n == "asin" || n == "acos" || n == "atan" ||
            n == "atan2" || n == "hypot" ||
+           n == "ln" || n == "log" || n == "log2" || n == "log10" || n == "exp" || n == "cbrt" ||
            n == "winSupported" || n == "winOpen" || n == "winClose" || n == "winClosed" || n == "winPoll" || n == "winClear" ||
            n == "winRect" || n == "winLine" || n == "winCircle" || n == "winText" || n == "winFlip" ||
            n == "winKey" || n == "winMouseX" || n == "winMouseY" || n == "winMouseDown" || n == "winClick" ||
@@ -6221,6 +6225,43 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             return Variant(0.0);
         }
         return Variant(std::sqrt(v));
+    }
+    if (fn == "ln" || fn == "log10" || fn == "log2" || fn == "exp")
+    {
+        if (args.empty()) return Variant(0.0);
+        double v = toDouble(args[0]);
+        if (fn != "exp" && v <= 0)
+        {
+            if (g_exec) perr("%s needs a positive number\n", fn.c_str());
+            return Variant(0.0);
+        }
+        if (fn == "ln") return Variant(std::log(v));
+        if (fn == "log10") return Variant(std::log10(v));
+        if (fn == "log2") return Variant(std::log2(v));
+        return Variant(std::exp(v));
+    }
+    if (fn == "log")
+    {
+        if (args.empty()) return Variant(0.0);
+        double v = toDouble(args[0]);
+        if (v <= 0)
+        {
+            if (g_exec) perr("log needs a positive number\n");
+            return Variant(0.0);
+        }
+        if (args.size() < 2) return Variant(std::log10(v));
+        double b = toDouble(args[1]);
+        if (b <= 0 || b == 1.0)
+        {
+            if (g_exec) perr("log base needs a positive number other than 1\n");
+            return Variant(0.0);
+        }
+        return Variant(std::log(v) / std::log(b));
+    }
+    if (fn == "cbrt")
+    {
+        if (args.empty()) return Variant(0.0);
+        return Variant(std::cbrt(toDouble(args[0])));
     }
     if (fn == "sin" || fn == "cos" || fn == "tan" || fn == "asin" || fn == "acos" || fn == "atan")
     {
@@ -20440,7 +20481,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.41.4";
+static const char *ESC_VERSION = "0.41.5";
 
 static void printUsage()
 {
