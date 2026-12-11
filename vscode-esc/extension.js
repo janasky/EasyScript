@@ -110,7 +110,7 @@ const BUILTINS = [
   'reReplace', 'reReplaceFirst', 'reSplit', 'round', 'set', 'sleep', 'sorted', 'split', 'sqrt',
   'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'hypot',
   'ln', 'log', 'log2', 'log10', 'exp', 'cbrt',
-  'factorial', 'fac', 'gcd', 'lcm', 'comb', 'binom', 'perm', 'isPrime', 'nextPrime',
+  'factorial', 'fac', 'gcd', 'limit', 'lcm', 'comb', 'binom', 'perm', 'isPrime', 'nextPrime',
   'stackTrace', 'str', 'substr', 'timeParts', 'trim', 'type', 'typeof', 'upper', 'writeFile', 'zip',
   'winSupported', 'winOpen', 'winClose', 'winClosed', 'winPoll', 'winTitle', 'winClear', 'winRect', 'winLine',
   'winCircle', 'winText', 'winFlip', 'winKey', 'winMouseX', 'winMouseY', 'winMouseDown', 'winClick',

@@ -133,7 +133,7 @@ enum TokenType {
     TOK_IF, TOK_ELIF, TOK_ELSE, TOK_PASS, TOK_WHILE, TOK_DO, TOK_REPEAT, TOK_LOOP, TOK_BREAK, TOK_CONTINUE,
     TOK_FOR, TOK_FOREACH, TOK_IN,
     TOK_CASE, TOK_DEFAULT, TOK_SWITCH,
-    TOK_FUNC, TOK_RETURN, TOK_ARROW,
+    TOK_FUNC, TOK_RETURN, TOK_ARROW, TOK_LIMITARROW,
     TOK_PRINT, TOK_INPUT,
     TOK_NULL, TOK_GLOBAL, TOK_FALLTHROUGH, TOK_TRY, TOK_CATCH, TOK_IMPORT, TOK_DICT,
     TOK_VOID, TOK_PTR, TOK_CONST, TOK_STRUCT, TOK_CLASS, TOK_ENUM, TOK_THROW, TOK_DOTDOT, TOK_DOTDOTEQ,
@@ -556,7 +556,15 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"log base needs a positive number other than 1\n", "log 的底要一个不等于 1 的正数\n"},
     {"log needs a positive number\n", "log 要一个正数\n"},
     {"sqrt needs a non-negative number\n", "sqrt 要一个非负数\n"},
-    {"factorial needs a non-negative integer\n", "factorial 要一个非负整数\n"},
+    {"need a param name in def\n", "def 里要写参数名\n"},
+    {"def missing )\n", "def 少了 )\n"},
+    {"def needs '=' before the expression, e.g. def f(x) = x*x\n", "def 里要写 =，例如 def f(x) = x*x\n"},    {"limit needs a variable name, e.g. limit(x --> 2, x*x)\n", "limit 里要写变量名，例如 limit(x --> 2, x*x)\n"},
+    {"limit needs --> for the approach, e.g. limit(x --> 2, x*x)\n", "limit 里要用 --> 写趋近，例如 limit(x --> 2, x*x)\n"},
+    {"limit needs a comma: limit(x --> 2, expression)\n", "limit 少一个逗号：limit(x --> 2, 表达式)\n"},
+    {"limit missing )\n", "limit 少一个 )\n"},
+    {"the limit goes to infinity\n", "该极限趋于无穷\n"},
+    {"limit target is not a finite number\n", "limit 的趋近目标不是有限数\n"},
+    {"left and right limits differ (left %s, right %s)\n", "左右极限不相等（左 %s，右 %s）\n"},    {"factorial needs a non-negative integer\n", "factorial 要一个非负整数\n"},
     {"factorial argument is too large (limit %d)\n", "factorial 的参数太大（上限 %d）\n"},
     {"%s needs non-negative integers\n", "%s 要非负整数\n"},
     {"%s argument is too large (limit %d)\n", "%s 的参数太大（上限 %d）\n"},
@@ -4387,6 +4395,7 @@ public:
                 if (peek() == '+') { advance(); return Token(TOK_PLUSPLUS); }
                 return Token(TOK_PLUS);
             case '-':
+                if (peek() == '-' && peekNext() == '>') { advance(); advance(); return Token(TOK_LIMITARROW); }
                 if (peek() == '=') { advance(); return Token(TOK_MINUS_EQ); }
                 if (peek() == '-') { advance(); return Token(TOK_MINUSMINUS); }
                 if (peek() == '>') { advance(); return Token(TOK_ARROW); }
@@ -5282,6 +5291,7 @@ bool isBuiltinName(const std::string &n)
            n == "ln" || n == "log" || n == "log2" || n == "log10" || n == "exp" || n == "cbrt" ||
            n == "factorial" || n == "fac" || n == "gcd" || n == "lcm" || n == "comb" || n == "binom" ||
            n == "perm" || n == "isPrime" || n == "nextPrime" ||
+           n == "limit" ||
            n == "winSupported" || n == "winOpen" || n == "winClose" || n == "winClosed" || n == "winPoll" || n == "winClear" ||
            n == "winRect" || n == "winLine" || n == "winCircle" || n == "winText" || n == "winFlip" ||
            n == "winKey" || n == "winMouseX" || n == "winMouseY" || n == "winMouseDown" || n == "winClick" ||
@@ -7285,6 +7295,8 @@ public:
     std::string parseTypeDesc();                    // 把当前类型写法读成字符串：T / array<T> / int
     bool funcStartsDef();                           // 当前 TOK_FUNC 是定义（func f()）还是类型声明（funcref cb）
     Variant parseLambda();
+    Variant parseLimit();
+    void parseDefFunc();
     bool tryAssign();
     bool tryMultiAssign();      // a, b = 1, 2
     bool tryDerefAssign();
@@ -11097,6 +11109,7 @@ bool Parser::tryBuiltin(Variant &out)
         return false;      // 只是个同名变量
     }
     advance();
+    if (nm == "limit") { out = parseLimit(); return true; }
 
     std::vector<Variant> args;
     if (current.type != TOK_RPAREN)
@@ -15891,6 +15904,256 @@ Variant Parser::invokeFuncValueArgs(const Variant &fv, std::vector<Variant> &arg
     return yieldResult(ret, __ys.buf);
 }
 
+// limit(x --> a, 表达式)：把表达式包成匿名 lambda，左右采样 + 一阶外推
+Variant Parser::parseLimit()
+{
+    // 进来时 'limit' 和 '(' 已经吃掉
+    if (current.type != TOK_IDENT)
+    {
+        if (g_exec) perr("limit needs a variable name, e.g. limit(x --> 2, x*x)\n");
+        return Variant(0.0);
+    }
+    std::string vn = current.strVal;
+    advance();
+    if (current.type != TOK_LIMITARROW)
+    {
+        if (g_exec) perr("limit needs --> for the approach, e.g. limit(x --> 2, x*x)\n");
+        return Variant(0.0);
+    }
+    advance();
+
+    // 趋近目标：支持 inf / -inf / +inf，其余按表达式求值
+    bool atInf = false, atNegInf = false;
+    Variant target(0.0);
+    auto isInfName = [&](const Token &t) {
+        return t.type == TOK_IDENT && (t.strVal == "inf" || t.strVal == "INF" || t.strVal == "Infinity");
+    };
+    if (isInfName(current))
+    {
+        atInf = true;
+        advance();
+    }
+    else if (current.type == TOK_MINUS || current.type == TOK_PLUS)
+    {
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        markRecord();
+        bool neg = (current.type == TOK_MINUS);
+        advance();
+        if (isInfName(current))
+        {
+            atInf = true;
+            atNegInf = neg;
+            advance();
+        }
+        else
+        {
+            lex.restore(s0);
+            current = t0;
+            rollbackRecord();
+            target = parseExpr();
+        }
+    }
+    else
+    {
+        target = parseExpr();
+    }
+
+    if (current.type != TOK_COMMA)
+    {
+        if (g_exec) perr("limit needs a comma: limit(x --> 2, expression)\n");
+        return Variant(0.0);
+    }
+    advance();
+
+    // 函数体 = return 表达式;，录成 token 供反复求值
+    FuncDef fd;
+    static int limSeq = 0;
+    char nmbuf[64];
+    snprintf(nmbuf, sizeof(nmbuf), "__limit%d", limSeq++);
+    fd.name = nmbuf;
+    fd.params.push_back({TOK_IDENT, vn});
+    fd.paramTypeName.push_back("");
+    fd.byRef.push_back(false);
+    fd.hasDefault.push_back(false);
+    fd.defaults.push_back(Variant(0LL));
+    fd.defaultToks.push_back(std::vector<Token>());
+    fd.paramNames.push_back(vn);
+    fd.paramNullable.push_back(0);
+
+    bool savedExec = g_exec;
+    bool savedRec = lex.recording;
+    lex.recFrames.push_back(&fd.body);
+    lex.recording = true;
+    g_exec = false;
+    fd.body.push_back(Token(TOK_RETURN));
+    parseExpr();
+    lex.recording = savedRec;
+    lex.recFrames.pop_back();
+    g_exec = savedExec;
+
+    if (current.type == TOK_RPAREN) advance();
+    else if (g_exec) perr("limit missing )\n");
+
+    if (g_exec)
+    {
+        auto capOne = [&](Var &x) {
+            if (fd.capBox.find(x.name) != fd.capBox.end()) return;
+            if (!x.box) x.box = std::make_shared<Variant>(x.val);
+            fd.capBox[x.name] = x.box;
+        };
+        for (int f = (int)frames.size() - 1; f >= 0; f--)
+            for (auto &x : frames[f]) capOne(x);
+        for (auto &x : scope) capOne(x);
+    }
+    funcs.push_back(fd);
+
+    Variant fnv = Variant::makeFunc(fd.name);
+    auto at = [&](double t) -> double {
+        std::vector<Variant> aa;
+        aa.push_back(Variant(t));
+        bool ok2 = false;
+        Variant r = invokeFuncValueArgs(fnv, aa, ok2);
+        if (!ok2) return std::nan("");
+        return toDouble(r);
+    };
+    auto fmtNum = [&](double v) {
+        char b[64];
+        snprintf(b, sizeof(b), "%.10g", v);
+        return std::string(b);
+    };
+
+    if (atInf || atNegInf)
+    {
+        double dir = atNegInf ? -1.0 : 1.0;
+        double prev = 0.0, last = 0.0;
+        for (int k = 0; k <= 6; k++)
+        {
+            prev = last;
+            last = at(dir * std::pow(10.0, 3 + k));
+            if (!std::isfinite(last))
+            {
+                if (g_exec) perr("the limit goes to infinity\n");
+                return Variant(0.0);
+            }
+        }
+        if (std::abs(last) < 1e-7)
+        {
+            last = 0.0;
+        }
+        else if (std::abs(last) > 1.0 && std::abs(last - prev) > 1e-3 * std::abs(last) + 1e-9)
+        {
+            if (g_exec) perr("the limit goes to infinity\n");
+            return Variant(0.0);
+        }
+        return Variant(last);
+    }
+
+    double tgt = toDouble(target);
+    if (!std::isfinite(tgt))
+    {
+        if (g_exec) perr("limit target is not a finite number\n");
+        return Variant(0.0);
+    }
+    double vL0 = at(tgt - 1e-4), vR0 = at(tgt + 1e-4);
+    double vL1 = at(tgt - 1e-5), vR1 = at(tgt + 1e-5);
+    if (!std::isfinite(vL0) || !std::isfinite(vR0))
+    {
+        if (g_exec) perr("the limit goes to infinity\n");
+        return Variant(0.0);
+    }
+    if (!std::isfinite(vL1) || !std::isfinite(vR1)) { vL1 = vL0; vR1 = vR0; }
+    double vL = (10.0 * vL1 - vL0) / 9.0;
+    double vR = (10.0 * vR1 - vR0) / 9.0;
+    double scale = std::max(1.0, std::max(std::abs(vL), std::abs(vR)));
+    if (std::abs(vL - vR) > 1e-6 * scale)
+    {
+        if (g_exec)
+        {
+            std::string a = fmtNum(vL), b = fmtNum(vR);
+            perr("left and right limits differ (left %s, right %s)\n", a.c_str(), b.c_str());
+        }
+        return Variant(0.0);
+    }
+    double v = (vL + vR) / 2.0;
+    if (std::abs(v) < 1e-9) v = 0.0;
+    double r0 = std::round(v);
+    if (std::abs(v - r0) < 1e-8 * scale) v = r0;
+    return Variant(v);
+}
+// def f(x) = 表达式：注册成一个普通函数（body = return 表达式;）
+void Parser::parseDefFunc()
+{
+    advance();                                    // def
+    std::string fname = current.strVal;
+    advance();                                    // 函数名
+    advance();                                    // '('
+    FuncDef fd;
+    fd.name = fname;
+    bool first = true;
+    while (current.type != TOK_RPAREN && current.type != TOK_EOF)
+    {
+        if (!first && current.type == TOK_COMMA) advance();
+        if (current.type != TOK_IDENT)
+        {
+            if (g_exec) perr("need a param name in def\n");
+            return;
+        }
+        std::string pn = current.strVal;
+        advance();
+        fd.params.push_back({TOK_IDENT, pn});
+        fd.paramTypeName.push_back("");
+        fd.byRef.push_back(false);
+        fd.hasDefault.push_back(false);
+        fd.defaults.push_back(Variant(0LL));
+        fd.defaultToks.push_back(std::vector<Token>());
+        fd.paramNames.push_back(pn);
+        fd.paramNullable.push_back(0);
+        first = false;
+    }
+    if (current.type == TOK_RPAREN) advance();
+    else
+    {
+        if (g_exec) perr("def missing )\n");
+        return;
+    }
+    if (current.type != TOK_EQ)
+    {
+        if (g_exec) perr("def needs '=' before the expression, e.g. def f(x) = x*x\n");
+        return;
+    }
+    advance();
+
+    bool savedExec = g_exec;
+    bool savedRec = lex.recording;
+    lex.recFrames.push_back(&fd.body);
+    lex.recording = true;
+    g_exec = false;
+    fd.body.push_back(Token(TOK_RETURN));
+    parseExpr();
+    lex.recording = savedRec;
+    lex.recFrames.pop_back();
+    g_exec = savedExec;
+    if (current.type == TOK_SEMI) advance();
+
+    if (g_exec)
+    {
+        auto capOne = [&](Var &x) {
+            if (fd.capBox.find(x.name) != fd.capBox.end()) return;
+            if (!x.box) x.box = std::make_shared<Variant>(x.val);
+            fd.capBox[x.name] = x.box;
+        };
+        for (int f = (int)frames.size() - 1; f >= 0; f--)
+            for (auto &x : frames[f]) capOne(x);
+        for (auto &x : scope) capOne(x);
+        // 同名旧定义先删掉，后定义覆盖前定义
+        for (size_t i = 0; i < funcs.size(); i++)
+        {
+            if (funcs[i].name == fname) { funcs.erase(funcs.begin() + (long long)i); break; }
+        }
+    }
+    funcs.push_back(fd);
+}
 void Parser::parseFor()
 {
     // 循环自带一层作用域：循环变量、体内新声明的变量都活在这里，出了循环就没了
@@ -16852,6 +17115,21 @@ void Parser::parseStmt()
     {
         printf("  [trace] %d:%d  %s\n", current.line, current.col,
                current.type == TOK_IDENT ? current.strVal.c_str() : "");
+    }
+    // def f(x) = 表达式：等价 func f(x) { return 表达式; }（表达式级函数）
+    if (current.type == TOK_IDENT && current.strVal == "def")
+    {
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        markRecord();
+        advance();
+        bool okName = (current.type == TOK_IDENT);
+        if (okName) advance();
+        bool isDef = okName && current.type == TOK_LPAREN;
+        lex.restore(s0);
+        current = t0;
+        rollbackRecord();
+        if (isDef) { parseDefFunc(); return; }
     }
     // operator+ (int a, int b) -> int { ... }：顶层运算符重载（含全新的符号）
     if (current.type == TOK_IDENT && current.strVal == "operator")
@@ -20651,7 +20929,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.41.6";
+static const char *ESC_VERSION = "0.41.7";
 
 static void printUsage()
 {

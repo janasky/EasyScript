@@ -1,0 +1,13 @@
+def sq(x) = x*x
+def poly(a, b) = a*b + sq(a)
+print(sq(3))
+print(poly(2, 3))
+print(limit(x --> 2, x*x))
+print(limit(x --> 2, (x*x-4)/(x-2)))
+print(limit(x --> 3, x*x*x))
+print(limit(x --> inf, 1/x))
+print(limit(x --> 1, 1/x))
+print(factorial(10))
+print(gcd(48,36))
+print(comb(10,3))
+print(isPrime(97))

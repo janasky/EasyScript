@@ -2437,6 +2437,7 @@ let {port} = {"host": "x"}       # dict has no key port
 | `sin cos tan asin acos atan atan2 hypot` | 三角函数 / 反三角 / 两参距离；`asin` `acos` 超 `[-1,1]` 会报错，角度铺开弧度 |
 | `ln log log2 log10 exp cbrt` | 对数与指数：`ln` 自然对数、`log(x)` 常用对数、`log(x, 底)` 任意底、`cbrt` 立方根；`ln`/`log` 非正数会报错 |
 | `factorial(n)` `fac(n)` `gcd(a, b)` `lcm(a, b)` `comb(n, k)` `perm(n, k)` `isPrime(n)` `nextPrime(n)` | 精确整数：阶乘（n ≤ 20000，走 BigInt，`fac(100)` 的 158 位一位不差）、最大公约 / 最小公倍、组合 / 排列（边乘边除保持精确）、素数判定与下一个素数（64 位内确定性 Miller-Rabin） |
+| `limit(x --> 目标, 表达式)` | 数值极限（见下面「极限与定义函数」一节） |
 | `assert(条件[, 消息])` `panic(消息)` | 断言 / 主动中断（都报 error） |
 | `range(n)` `range(a, b)` `range(a, b, 步长)` | 生成数组，右开区间 |
 | `enumerate(数组)` | `{{0, 值}, {1, 值}, ...}` |
@@ -2453,6 +2454,35 @@ let {port} = {"host": "x"}       # dict has no key port
 
 用户自己定义的函数优先于同名的内置函数。
 
+### 极限与定义函数
+
+`limit(x --> 目标, 表达式)` 是**数值**极限，交付在日常算题里够用了：
+
+```esc
+print(limit(x --> 2, x*x))               # 4
+print(limit(x --> 2, (x*x-4)/(x-2)))     # 4
+print(limit(n --> inf, (1+1/n)**n))      # 2.71828...
+print(limit(x --> inf, 1/x))             # 0
+print(limit(x --> 0, 1/x))               # 报错：左右极限不相等
+```
+
+- `-->` 读作「趋近于」，是新加的记号，和 `->`（lambda）不冲突。目标写 `inf` 或 `-inf` 表示趋于无穷。
+- 采样 + Richardson 外推，不是符号推导：有限目标取 `目标 ± 1e-4`、`± 1e-5`；无穷目标取 `±1e3 … ±1e9`。函数在附近有定义、变化平滑才准，`(1+1/n)**n` 这类只能到 double 精度（尾数差几个 1e-7）。
+- 左右差超量级 1e-6 报「左右极限不相等（左 x，右 y）」，值非有限报「该极限趋于无穷」，结果接近整数会取整（所以是 `4` 不是 `4.00000000004`）。
+
+`def f(x) = 表达式` 是 `func f(x) { return 表达式 }` 的语法糖：
+
+```esc
+def sq(x) = x*x
+def dist(a, b) = sqrt(a*a + b*b)
+print(sq(3))          # 9
+print(dist(3, 4))     # 5
+def sq(x) = x*x + 1   # 同名再 def 直接覆盖，不用先删
+print(sq(3))          # 10
+```
+
+闭包与递归规则和 `func` 完全一致（`var k = 5; def g(x) = x + k` 里 `g(1)` 得 6）。
+注意 `^` 是**按位异或**，幂要写 `**`。
 ### 时间
 
 **时间戳一律是毫秒**（Unix 毫秒，13 位），`now()` 和 `nowMs()` 就是同一个东西，前者是新名字：

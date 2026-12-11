@@ -188,7 +188,12 @@
           "name": "keyword.operator.safe.esc",
           "comment": "安全访问 ?. / ?[",
           "match": "\\?\\.|\\?\\["
+        },        {
+          "name": "keyword.operator.limit-arrow.esc",
+          "comment": "limit 的趋近箭头 -->",
+          "match": "-->"
         },
+
         {
           "name": "keyword.operator.arrow.esc",
           "match": "->"
