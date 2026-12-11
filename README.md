@@ -41,7 +41,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 | 命令 | 作用 |
 |---|---|
 | `esc <脚本.esc> [参数...]` | 运行脚本；脚本里用 `args`（数组）和 `argc`（个数）取参数 |
-| `esc` | 交互模式：一行一条语句，作用域和函数都保留，`exit` / `quit` 退出 |
+| `esc` | 交互模式：一行一条语句，作用域和函数都保留，`exit` / `quit` 退出；另有 `:help` / `:funcs` / `:load 文件` / `:clear` / `:version` / `:quit` 这几个元命令 |
 | `esc --check <脚本.esc>` | 只做语法检查（括号、关键字、结构），不执行，也不查未定义变量；`import` 的模块会一起查 |
 | `esc --diagnose --run <脚本.esc>` | 在只查语法的基础上真跑一遍，把运行期错误（除零、越界、类型不符）也收进 JSON；试跑不写盘、不开窗、不读输入，语句预算 + 3 秒上限兜住死循环 |
 | `esc --diagnose <脚本.esc>` | 同上，但把问题打成一行 JSON：`{"file":"...","diags":[{"line":2,"col":12,"msg":"print missing )"}]}`，给编辑器扩展做 Problems 用（有问题时退出码 1） |
@@ -2438,6 +2438,7 @@ let {port} = {"host": "x"}       # dict has no key port
 | `ln log log2 log10 exp cbrt` | 对数与指数：`ln` 自然对数、`log(x)` 常用对数、`log(x, 底)` 任意底、`cbrt` 立方根；`ln`/`log` 非正数会报错 |
 | `factorial(n)` `fac(n)` `gcd(a, b)` `lcm(a, b)` `comb(n, k)` `perm(n, k)` `isPrime(n)` `nextPrime(n)` | 精确整数：阶乘（n ≤ 20000，走 BigInt，`fac(100)` 的 158 位一位不差）、最大公约 / 最小公倍、组合 / 排列（边乘边除保持精确）、素数判定与下一个素数（64 位内确定性 Miller-Rabin） |
 | `limit(x --> 目标, 表达式)` | 数值极限（见下面「极限与定义函数」一节） |
+| `decimal(x)` `dec(x)` | 转成任意精度小数（字符串写 `"1.25"` 直接精准，float 只能按 12 位有效数字近似） |
 | `assert(条件[, 消息])` `panic(消息)` | 断言 / 主动中断（都报 error） |
 | `range(n)` `range(a, b)` `range(a, b, 步长)` | 生成数组，右开区间 |
 | `enumerate(数组)` | `{{0, 值}, {1, 值}, ...}` |
@@ -2483,6 +2484,22 @@ print(sq(3))          # 10
 
 闭包与递归规则和 `func` 完全一致（`var k = 5; def g(x) = x + k` 里 `g(1)` 得 6）。
 注意 `^` 是**按位异或**，幂要写 `**`。
+### decimal：任意精度小数
+
+带 **m** 后缀的字面量是 `decimal`：尾数是 BigInt、标度单独记，加减乘除都不掉精度（`0.1m + 0.2m` 就是 `0.3`，不是 `0.30000000000000004`）。
+
+```esc
+print(0.1m + 0.2m)                  # 0.3
+print(1m / 3m)                      # 0.333333333333333333
+print(1.234567890123456789m * 1.234567890123456789m)   # 1.5241578753238836750495334799573386691205
+print(type(0.5m))                   # decimal
+print(decimal("1.25") + decimal("0.75"))               # 2
+```
+
+- 和 int / 大整数混合运算，结果还是 decimal（标度先对齐）；和 float 混合就退回 float —— float 本身就是近似值，别指望它保精度。
+- 除法保留 18 位小数（标度上限 40 位，超了截断），`%` 走浮点。
+- `int(1.9m)` 截断成 `1`，`float(d)` 转 double，`str(d)` 原样；`abs` 保持 decimal。
+- 比较、排序、`min/max`、`switch` 的 case 都按精确值算，`1m` 和 `1.0m` 相等。
 ### 时间
 
 **时间戳一律是毫秒**（Unix 毫秒，13 位），`now()` 和 `nowMs()` 就是同一个东西，前者是新名字：

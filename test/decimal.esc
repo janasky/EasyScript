@@ -1,0 +1,16 @@
+var a = 1.5m
+var b = 2.25m
+print(a + b)
+print(a - b)
+print(a * b)
+print(1m / 3m)
+print(0.1m + 0.2m)
+print(type(a))
+print(a == 1.5m)
+print(a < b)
+print(2m ** 10)
+print(abs(-0.05m))
+print(int(decimal("3.99")))
+print(decimal("1") / decimal("7"))
+print(1.5m * 2)
+print(decimal("1000000000000000000000.5") + decimal("0.5"))

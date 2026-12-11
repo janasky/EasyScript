@@ -409,6 +409,7 @@ static const ErrMsgPair g_errMsgTable[] = {
 {"dict destructuring needs a dict, got %s\n", "字典解构要一个字典，拿到的是 %s\n"},
     {"dict key must be a string, name or number\n", "字典的键只能是字符串、名字或数字\n"},
     {"divide by zero\n", "除以零\n"},
+    {"decimal: bad number '%s'\n", "decimal：数字格式不对（'%s'）\n"},
     {"expected an indented block after ':'\n", "':' 后面应该是一个缩进块\n"},
     {"expected an indented block after ':' (next line indent %d, same as or shallower than %d; Tab counts as 4 spaces)\n",
      "':' 后面应该是一个缩进块（下一行缩进 %d，和冒号那行（%d）一样深或更浅；Tab 按 4 个空格算）\n"},
@@ -1235,7 +1236,7 @@ struct Variant {
                  std::shared_ptr<ArrayT>, std::shared_ptr<DictT>, PtrT, ObjT,
                  std::shared_ptr<GenState>, std::shared_ptr<BigInt>> data;
 
-    enum TypeTag { TAG_NULL, TAG_INT, TAG_FLOAT, TAG_CHR, TAG_STR, TAG_ARRAY, TAG_DICT, TAG_FUNC, TAG_PTR, TAG_OBJ, TAG_GEN, TAG_BIG } tag;
+    enum TypeTag { TAG_NULL, TAG_INT, TAG_FLOAT, TAG_CHR, TAG_STR, TAG_ARRAY, TAG_DICT, TAG_FUNC, TAG_PTR, TAG_OBJ, TAG_GEN, TAG_BIG, TAG_DEC } tag;
 
     Variant() : data(std::monostate{}), tag(TAG_NULL) {}
     Variant(long long v) : data(v), tag(TAG_INT) {}
@@ -1261,6 +1262,9 @@ struct Variant {
     // 这个 int 其实是布尔：true/false 字面量、比较/逻辑运算、返回真假的那些内置函数。
     // 值仍然是 1/0（bool 就是 int 的别名，参与算术、比较都不变），只是打印成 true/false。
     bool isBool = false;
+
+    // 只有 TAG_DEC 用：值是 decMant / 10^decScale
+    int decScale = 0;
 
     // 造一个布尔（int 1/0，带 bool 标记）
     static Variant makeBool(bool b)
@@ -1665,6 +1669,7 @@ std::string variantTypeName(const Variant &v)
         case Variant::TAG_NULL: return "null";
         case Variant::TAG_OBJ: return std::get<ObjT>(v.data).type;
         case Variant::TAG_GEN: return "gen";
+        case Variant::TAG_DEC: return "decimal";
     }
     return "?";
 }
@@ -2231,6 +2236,12 @@ static StructDef *instantiateStruct(const StructDef &tmpl, const std::vector<std
 
 // 值的文本形式（报错信息里用）
 std::string toStr(const Variant &v);
+
+// decimal 的前置声明：转换函数要用，定义放在 toDouble 之后
+static bool isDec(const Variant &v);
+static const BigInt &decMant(const Variant &v);
+static BigInt pow10Dec(int n);
+Variant makeDec(BigInt mant, int scale);
 std::string throwText(const Variant &v)
 {
     std::string t = variantTypeName(v);
@@ -3346,6 +3357,12 @@ std::string wToUtf8(const std::wstring &s)
 // 取出任意精度的值：int/大整数原样，其余按老规矩先转成本来的数
 BigInt toBig(const Variant &v)
 {
+    if (v.tag == Variant::TAG_DEC)
+    {
+        if (v.decScale <= 0) return decMant(v);
+        BigInt rem;
+        return BigInt::divMod(decMant(v), pow10Dec(v.decScale), rem);
+    }
     if (v.tag == Variant::TAG_BIG) return *std::get<std::shared_ptr<BigInt>>(v.data);
     if (v.tag == Variant::TAG_INT) return BigInt::fromLL(std::get<long long>(v.data));
     if (v.tag == Variant::TAG_FLOAT)
@@ -3436,6 +3453,13 @@ long long toInt(const Variant &v)
         case Variant::TAG_DICT: return 0;
         case Variant::TAG_FUNC: return 0;
         case Variant::TAG_PTR: return 0;
+        case Variant::TAG_DEC:
+        {
+            if (v.decScale <= 0) return bigToLL(decMant(v));
+            BigInt rem;
+            BigInt q = BigInt::divMod(decMant(v), pow10Dec(v.decScale), rem);
+            return bigToLL(q);
+        }
     }
     return 0;
 }
@@ -3465,8 +3489,179 @@ double toDouble(const Variant &v)
         case Variant::TAG_DICT: return 0.0;
         case Variant::TAG_FUNC: return 0.0;
         case Variant::TAG_PTR: return 0.0;
+        case Variant::TAG_DEC:
+        {
+            const BigInt &b = decMant(v);
+            double d = 0.0;
+            for (int i = (int)b.mag.size() - 1; i >= 0; i--) d = d * 4294967296.0 + (double)b.mag[i];
+            if (b.sign < 0) d = -d;
+            return d / std::pow(10.0, (double)v.decScale);
+        }
     }
     return 0.0;
+}
+
+// ---------- decimal：任意精度小数 = BigInt 尾数 / 10^标度 ----------
+// 标度上限 40 位：再长就不是人看的数字了。归一化只去尾随零（1.50 -> 1.5）。
+static const int kDecMaxScale = 40;
+
+static bool isDec(const Variant &v) { return v.tag == Variant::TAG_DEC; }
+static const BigInt &decMant(const Variant &v) { return *std::get<std::shared_ptr<BigInt>>(v.data); }
+static BigInt pow10Dec(int n) { return BigInt::powLL(BigInt::fromLL(10), n); }
+
+Variant makeDec(BigInt mant, int scale)
+{
+    if (scale < 0) { mant = BigInt::mul(mant, pow10Dec(-scale)); scale = 0; }
+    if (scale > kDecMaxScale)
+    {
+        BigInt rem;
+        mant = BigInt::divMod(mant, pow10Dec(scale - kDecMaxScale), rem);
+        scale = kDecMaxScale;
+    }
+    while (scale > 0)
+    {
+        BigInt rem;
+        BigInt q = BigInt::divMod(mant, BigInt::fromLL(10), rem);
+        if (rem.sign != 0) break;
+        mant = q;
+        scale--;
+    }
+    Variant v;
+    v.data = std::make_shared<BigInt>(std::move(mant));
+    v.tag = Variant::TAG_DEC;
+    v.decScale = scale;
+    return v;
+}
+
+// dec 之外的操作数（int / 大整数 / 字符 / 数字串）当标度 0 用
+static void decParts(const Variant &v, BigInt &mant, int &scale)
+{
+    if (v.tag == Variant::TAG_DEC) { mant = decMant(v); scale = v.decScale; return; }
+    mant = toBig(v);
+    scale = 0;
+}
+
+static void decAlign(const Variant &a, const Variant &b, BigInt &A, BigInt &B, int &S)
+{
+    BigInt am, bm; int as = 0, bs = 0;
+    decParts(a, am, as);
+    decParts(b, bm, bs);
+    S = std::max(as, bs);
+    A = (as < S) ? BigInt::mul(am, pow10Dec(S - as)) : am;
+    B = (bs < S) ? BigInt::mul(bm, pow10Dec(S - bs)) : bm;
+}
+
+static Variant decAdd(const Variant &a, const Variant &b, bool sub)
+{
+    BigInt A, B; int S;
+    decAlign(a, b, A, B, S);
+    return makeDec(sub ? BigInt::sub(A, B) : BigInt::add(A, B), S);
+}
+
+static Variant decMulDec(const Variant &a, const Variant &b)
+{
+    BigInt am, bm; int as = 0, bs = 0;
+    decParts(a, am, as);
+    decParts(b, bm, bs);
+    return makeDec(BigInt::mul(am, bm), as + bs);
+}
+
+static Variant decDivDec(const Variant &a, const Variant &b)
+{
+    BigInt am, bm; int as = 0, bs = 0;
+    decParts(a, am, as);
+    decParts(b, bm, bs);
+    if (bm.sign == 0) { if (g_exec) perr("divide by zero\n"); return Variant(0LL); }
+    int want = std::max(as, bs) + 18;
+    if (want > kDecMaxScale) want = kDecMaxScale;
+    BigInt num = BigInt::mul(am, pow10Dec(bs + want));
+    BigInt den = BigInt::mul(bm, pow10Dec(as));
+    BigInt rem;
+    BigInt q = BigInt::divMod(num, den, rem);
+    return makeDec(q, want);
+}
+
+static Variant decPowDec(const Variant &a, const Variant &b)
+{
+    BigInt base = decMant(a);
+    long long e = toInt(b);
+    int scale = a.decScale;
+    if (e < 0) return Variant(std::pow(toDouble(a), toDouble(b)));
+    if (e > 4000000) { if (g_exec) perr("exponent too large\n"); return Variant(0LL); }
+    BigInt r = BigInt::powLL(base, e);
+    long long sc = (long long)scale * e;
+    if (sc > kDecMaxScale)
+    {
+        BigInt rem;
+        r = BigInt::divMod(r, pow10Dec((int)(sc - kDecMaxScale)), rem);
+        sc = kDecMaxScale;
+    }
+    return makeDec(r, (int)sc);
+}
+
+// "123.45" -> 尾数 12345 + 标度 2；不接受指数写法（"1e5" 请先写 int(1e5)）
+static bool parseDecStr(const std::string &s, BigInt &mant, int &scale)
+{
+    std::string t;
+    for (size_t k = 0; k < s.size(); k++)
+        if (s[k] != ' ' && s[k] != '\t') t += s[k];
+    if (t.empty()) return false;
+    bool neg = false;
+    size_t i = 0;
+    if (t[0] == '+' || t[0] == '-') { neg = (t[0] == '-'); i = 1; }
+    std::string digits;
+    int sc = 0;
+    bool dot = false, any = false;
+    for (; i < t.size(); i++)
+    {
+        char ch = t[i];
+        if (ch >= '0' && ch <= '9') { digits += ch; any = true; if (dot) sc++; }
+        else if (ch == '.' && !dot) dot = true;
+        else return false;
+    }
+    if (!any || sc > kDecMaxScale) return false;
+    mant = BigInt::parse(digits);
+    if (neg) mant.sign = -mant.sign;
+    scale = sc;
+    return true;
+}
+
+static Variant toDecimalValue(const Variant &v)
+{
+    if (v.tag == Variant::TAG_DEC) return v;
+    if (v.tag == Variant::TAG_FLOAT)
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.12g", std::get<double>(v.data));
+        BigInt m; int s = 0;
+        if (parseDecStr(buf, m, s)) return makeDec(m, s);
+        return makeDec(BigInt(), 0);
+    }
+    if (v.tag == Variant::TAG_STR || v.tag == Variant::TAG_CHR)
+    {
+        std::string s = std::get<std::string>(v.data);
+        BigInt m; int sc = 0;
+        if (!parseDecStr(s, m, sc))
+        {
+            if (g_exec) perr("decimal: bad number '%s'\n", s.c_str());
+            return makeDec(BigInt(), 0);
+        }
+        return makeDec(m, sc);
+    }
+    return makeDec(toBig(v), 0);
+}
+
+static std::string decToStr(const Variant &v)
+{
+    std::string ds = decMant(v).str();
+    bool neg = (!ds.empty() && ds[0] == '-');
+    std::string digits = neg ? ds.substr(1) : ds;
+    int sc = v.decScale;
+    std::string out;
+    if (sc <= 0) out = digits;
+    else if ((int)digits.size() <= sc) out = "0." + std::string(sc - (int)digits.size(), '0') + digits;
+    else out = digits.substr(0, digits.size() - sc) + "." + digits.substr(digits.size() - sc);
+    return neg ? ("-" + out) : out;
 }
 
 // 只要有一边是浮点，就走浮点运算（和 C++ 的类型提升一致）
@@ -3502,6 +3697,8 @@ std::string toStr(const Variant &v)
             return std::get<std::string>(v.data);
         case Variant::TAG_STR:
             return std::get<std::string>(v.data);
+        case Variant::TAG_DEC:
+            return decToStr(v);
         case Variant::TAG_ARRAY:
         {
             std::string out = "[";
@@ -3616,6 +3813,7 @@ bool isTruthy(const Variant &v)
         case Variant::TAG_PTR: return !std::get<PtrT>(v.data).isNull;
         case Variant::TAG_OBJ: return true;
         case Variant::TAG_GEN: return true;
+        case Variant::TAG_DEC: return decMant(v).sign != 0;
     }
     return false;
 }
@@ -4072,6 +4270,8 @@ public:
             if (peek() == '+' || peek() == '-') advance();
             while (isdigit(peek())) advance();
         }
+        // 小数后缀 m：1.5m 是 decimal 字面量（和 1.5 的 float 分开）
+        if ((peek() == 'm' || peek() == 'M') && !(isalnum((unsigned char)peekNext()) || peekNext() == '_')) advance();
         std::string numStr = src.substr(start, pos - start);
         std::string clean;
         for (char ch : numStr) if (ch != '_') clean += ch;
@@ -4761,6 +4961,7 @@ Variant opAdd(Variant a, Variant b)
     if (a.tag == Variant::TAG_STR || b.tag == Variant::TAG_STR ||
         a.tag == Variant::TAG_ARRAY || b.tag == Variant::TAG_ARRAY)
         return Variant(toStr(a) + toStr(b));
+    if ((isDec(a) || isDec(b)) && !anyFloat(a, b)) return decAdd(a, b, false);
     if (anyFloat(a, b)) return Variant(toDouble(a) + toDouble(b));
     if (isBigTag(a) || isBigTag(b)) return bigArith(a, b, '+');
     long long x = toInt(a), y = toInt(b), r;
@@ -4771,6 +4972,7 @@ Variant opAdd(Variant a, Variant b)
 Variant opSub(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "-", ov)) return ov; }
+    if ((isDec(a) || isDec(b)) && !anyFloat(a, b)) return decAdd(a, b, true);
     if (anyFloat(a, b)) return Variant(toDouble(a) - toDouble(b));
     if (isBigTag(a) || isBigTag(b)) return bigArith(a, b, '-');
     long long x = toInt(a), y = toInt(b), r;
@@ -4804,6 +5006,7 @@ Variant opMul(Variant a, Variant b)
         for (long long i = 0; i < n; i++) out += unit;
         return Variant(out);
     }
+    if ((isDec(a) || isDec(b)) && !anyFloat(a, b)) return decMulDec(a, b);
     if (anyFloat(a, b)) return Variant(toDouble(a) * toDouble(b));
     if (isBigTag(a) || isBigTag(b)) return bigArith(a, b, '*');
     long long x = toInt(a), y = toInt(b), r;
@@ -4831,6 +5034,7 @@ Variant opPow(Variant a, Variant b)
         }
         return Variant::fromBig(BigInt::powLL(base, e));
     }
+    if (isDec(a) && b.tag != Variant::TAG_FLOAT) return decPowDec(a, b);
     return Variant(std::pow(toDouble(a), toDouble(b)));
 }
 
@@ -4857,6 +5061,7 @@ Variant opDiv(Variant a, Variant b)
         perr("divide by zero\n");
         return Variant(0LL);
     }
+    if ((isDec(a) || isDec(b)) && !anyFloat(a, b)) return decDivDec(a, b);
     if (anyFloat(a, b)) return Variant(toDouble(a) / d);
     if (isBigTag(a) || isBigTag(b))
     {
@@ -4882,6 +5087,7 @@ Variant opMod(Variant a, Variant b)
         perr("modulo by zero\n");
         return Variant(0LL);
     }
+    if ((isDec(a) || isDec(b)) && !anyFloat(a, b)) return Variant(std::fmod(toDouble(a), d));
     if (anyFloat(a, b)) return Variant(std::fmod(toDouble(a), d));
     if (isBigTag(a) || isBigTag(b))
     {
@@ -5284,7 +5490,7 @@ bool isBuiltinName(const std::string &n)
            n == "removeFile" || n == "renameFile" || n == "mkdir" ||
            n == "now" || n == "nowMs" || n == "timeParts" || n == "sleep" ||
            n == "makeTime" || n == "cwd" || n == "isDir" || n == "isFile" || n == "ord" ||
-           n == "abs" || n == "min" || n == "max" || n == "pow" || n == "floor" ||
+           n == "abs" || n == "min" || n == "max" || n == "pow" || n == "decimal" || n == "dec" || n == "floor" ||
            n == "ceil" || n == "round" || n == "sqrt" || n == "clamp" || n == "assert" || n == "panic" ||
            n == "sin" || n == "cos" || n == "tan" || n == "asin" || n == "acos" || n == "atan" ||
            n == "atan2" || n == "hypot" ||
@@ -5338,7 +5544,7 @@ bool isBlankChar(char c)
 bool isNumericKind(const Variant &v)
 {
     return v.tag == Variant::TAG_INT || v.tag == Variant::TAG_FLOAT ||
-           v.tag == Variant::TAG_BIG ||
+           v.tag == Variant::TAG_BIG || v.tag == Variant::TAG_DEC ||
            v.tag == Variant::TAG_CHR || v.tag == Variant::TAG_NULL;
 }
 
@@ -5362,6 +5568,12 @@ bool eqVariant(Variant a, Variant b)
     {
         if (a.tag == Variant::TAG_FLOAT || b.tag == Variant::TAG_FLOAT)
             return toDouble(a) == toDouble(b);
+        if (isDec(a) || isDec(b))
+        {
+            BigInt A, B; int S;
+            decAlign(a, b, A, B, S);
+            return BigInt::cmp(A, B) == 0;
+        }
         if (anyBig(a, b)) return BigInt::cmp(toBig(a), toBig(b)) == 0;
         return toInt(a) == toInt(b);
     }
@@ -5377,6 +5589,12 @@ bool variantLess(const Variant &a, const Variant &b)
     {
         if (a.tag == Variant::TAG_FLOAT || b.tag == Variant::TAG_FLOAT)
             return toDouble(a) < toDouble(b);
+        if (isDec(a) || isDec(b))
+        {
+            BigInt A, B; int S;
+            decAlign(a, b, A, B, S);
+            return BigInt::cmp(A, B) < 0;
+        }
         if (anyBig(a, b)) return BigInt::cmp(toBig(a), toBig(b)) < 0;
         return toInt(a) < toInt(b);
     }
@@ -6274,6 +6492,12 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     if (fn == "abs")
     {
         if (args.empty()) return Variant(0LL);
+        if (args[0].tag == Variant::TAG_DEC)
+        {
+            BigInt b = decMant(args[0]);
+            if (b.sign < 0) b.sign = 1;
+            return makeDec(b, args[0].decScale);
+        }
         if (args[0].tag == Variant::TAG_FLOAT) return Variant(std::fabs(toDouble(args[0])));
         if (args[0].tag == Variant::TAG_BIG)
         {
@@ -6389,6 +6613,11 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             return Variant(0LL);
         }
         return Variant::fromBig(BigInt::fromLL((long long)x));
+    }
+    if (fn == "decimal" || fn == "dec")
+    {
+        if (args.empty()) return makeDec(BigInt(), 0);
+        return toDecimalValue(args[0]);
     }
     if (fn == "pow")
     {
@@ -6852,6 +7081,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         case Variant::TAG_FUNC: return Variant(std::string("func"));
         case Variant::TAG_PTR: return Variant(std::string("ptr"));
         case Variant::TAG_OBJ: return Variant(std::get<ObjT>(args[0].data).type);   // 返回类名
+        case Variant::TAG_DEC: return Variant(std::string("decimal"));
         case Variant::TAG_GEN: return Variant(std::string("gen"));
         default: return Variant(std::string("null"));
         }
@@ -9464,6 +9694,7 @@ Variant Parser::parseAtom()
             Variant ov;
             if (tryUnaryOp(v, "-", ov)) return ov;
         }
+        if (v.tag == Variant::TAG_DEC) return makeDec(BigInt::neg(decMant(v)), v.decScale);
         if (v.tag == Variant::TAG_FLOAT) return Variant(-toDouble(v));
         if (v.tag == Variant::TAG_BIG) return Variant::fromBig(BigInt::neg(*std::get<std::shared_ptr<BigInt>>(v.data)));
         if (v.tag == Variant::TAG_INT && std::get<long long>(v.data) == LLONG_MIN) return Variant::fromBig(BigInt::neg(toBig(v)));
@@ -9678,6 +9909,20 @@ Variant Parser::parseAtom()
             bool bv = (current.strVal == "true");
             advance();
             return Variant::makeBool(bv);
+        }
+        if (current.strVal.size() > 1 &&
+            (current.strVal.back() == 'm' || current.strVal.back() == 'M') &&
+            (isdigit((unsigned char)current.strVal[0]) || current.strVal[0] == '.'))
+        {
+            std::string lit = current.strVal.substr(0, current.strVal.size() - 1);
+            advance();
+            BigInt m; int sc = 0;
+            if (!parseDecStr(lit, m, sc))
+            {
+                if (g_exec) perr("decimal: bad number '%s'\n", lit.c_str());
+                return makeDec(BigInt(), 0);
+            }
+            return makeDec(m, sc);
         }
         if (current.isFloatLit)
         {
@@ -20929,7 +21174,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.41.7";
+static const char *ESC_VERSION = "0.42.0";
 
 static void printUsage()
 {
@@ -20989,6 +21234,40 @@ static bool needMoreInput(const std::string &txt)
     return e != std::string::npos && txt[e] == ':';
 }
 
+// :help / :funcs 的实现（:load 在 main 里直接读文件交给 replExec）
+static void replMetaHelp()
+{
+    printf("\n  :help         这条帮助\n");
+    printf("  :funcs        列出已定义的函数（def / func 都算）\n");
+    printf("  :load 文件    执行一个 .esc 文件（相对当前目录，可写绝对路径）\n");
+    printf("  :clear        清屏\n");
+    printf("  :version      版本号\n");
+    printf("  :quit         退出（和 exit 一样）\n\n");
+    printf("  其余输入按脚本语句执行：一行一条，括号/花括号没闭合或行尾是 ':' 会自动续行，空行收块。\n\n");
+}
+
+static void replListFuncs()
+{
+    int n = 0;
+    for (size_t i = 0; i < funcs.size(); i++)
+    {
+        const FuncDef &fd = funcs[i];
+        if (fd.name.rfind("__limit", 0) == 0) continue;      // limit 内部录的匿名函数不列出来
+        if (isBuiltinName(fd.name)) continue;                // 内建也注册在 funcs 里，这里只列用户写的
+        if (fd.name == "toString") continue;                  // REPL 内部注册的打印辅助
+        std::string sig = fd.name + "(";
+        for (size_t k = 0; k < fd.params.size(); k++)
+        {
+            if (k) sig += ", ";
+            sig += fd.params[k].second;
+        }
+        sig += ")";
+        printf("  %s\n", sig.c_str());
+        n++;
+    }
+    if (n == 0) printf("  （还没有函数：def f(x) = x*x 定义一个试试）\n");
+}
+
 // 执行一条（可能多行的）输入；纯表达式会把结果直接回显，省得每次敲 print
 static void replExec(const std::string &code)
 {
@@ -21010,7 +21289,7 @@ static void replExec(const std::string &code)
             break;
     }
 
-    if (!stmtHead && t0.type == TOK_IDENT && t0.strVal == "using") stmtHead = true;
+    if (!stmtHead && t0.type == TOK_IDENT && (t0.strVal == "using" || t0.strVal == "def")) stmtHead = true;
 
     if (!stmtHead && t0.type != TOK_NEWLINE && t0.type != TOK_EOF)
     {
@@ -21169,7 +21448,7 @@ static int escMain(int argc, char **argv)
 
     if (rest.empty() && !packedSelf)
     {
-        printUsage();
+        printf("EasyScript %s  ·  交互模式（:help 看命令，exit 退出）`n", ESC_VERSION);
         // 交互模式：作用域和函数表都留着；未闭合的 { ( [ 和行尾 ':' 会自动续行
         std::string pending;
         std::string carry;
@@ -21223,6 +21502,41 @@ static int escMain(int argc, char **argv)
 
             std::string t = line;                          // 去掉行首空白后的版本
             while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.erase(t.begin());
+            // : 开头是元命令，不进解释器（只在没在多行输入中间时生效）
+            if (pending.empty() && !t.empty() && t[0] == ':')
+            {
+                std::string cmd = t.substr(1), arg;
+                size_t sp = cmd.find_first_of(" \t");
+                if (sp != std::string::npos) { arg = cmd.substr(sp + 1); cmd = cmd.substr(0, sp); }
+                while (!arg.empty() && (arg.front() == ' ' || arg.front() == '\t')) arg.erase(arg.begin());
+                if (cmd == "help" || cmd == "h" || cmd == "?") { replMetaHelp(); continue; }
+                if (cmd == "quit" || cmd == "q" || cmd == "exit") break;
+                if (cmd == "clear" || cmd == "cls")
+                {
+                    printf("\x1b[2J\x1b[H");
+                    fflush(stdout);
+                    continue;
+                }
+                if (cmd == "version" || cmd == "v") { printf("EasyScript %s\n", ESC_VERSION); continue; }
+                if (cmd == "funcs" || cmd == "f") { replListFuncs(); continue; }
+                if (cmd == "load" || cmd == "run")
+                {
+                    if (arg.empty()) { printf(":load 后面要跟文件路径\n"); continue; }
+                    std::ifstream fin(ioPath(arg).c_str(), std::ios::binary);
+                    if (!fin) { printf("读不到文件：%s\n", arg.c_str()); continue; }
+                    std::string all((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
+                    fin.close();
+                    try { replExec(all); }
+                    catch (const EvalError &e) { printf("%s\n", e.msg.c_str()); }
+                    catch (const EscFatal &) { g_errorCount = 0; }
+                    g_flow = FLOW_NORMAL;
+                    g_exec = true;
+                    continue;
+                }
+                printf("不认识的命令 :%s（:help 看全部）\n", cmd.c_str());
+                continue;
+            }
+
             if (t == "exit" || t == "quit")
             {
                 if (pending.empty()) break;
