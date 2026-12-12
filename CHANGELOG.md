@@ -2,6 +2,19 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.43.0 — 2026-12-12
+
+**性能：标准 `for` 快路径（空转 30 万轮 1111 → 17 ms）+ 报错去重 + 包索引 + LICENSE**
+
+- `for` 快路径：C 风格 `for` 认出「`IDENT` 比较 `(数字|变量)`」+「`IDENT++` / `IDENT--`」后，不再每轮把条件和步进重新走一遍词法→语法→求值，而是直接读写变量；形态不匹配、或值不是普通 `int`/`float`（decimal、big、bool、对象…）时当轮整条退回原路径，语义不变。
+- 实测（本机 i5-1135G7，3 轮取中位数，校验值与 0.42.5 完全一致）：循环 30 万 2573 → 1343 ms、函数调用 20 万 2728 → 1891 ms、数组 push 20 万 1879 → 1045 ms、字典写 2 万 214 → 117 ms、字符串拼接 2 千 22 → 11 ms、`fib(22)` 1242 → 1003 ms；循环体为空的 30 万轮 1111 → 17 ms（约 65×）。
+- 报错去重：同一位置同一条消息只打一遍，重复次数与超过 200 条的部分在末尾合并成一行。以前循环体里写错一行会刷几十万条（实测 30 万轮喷 46 MB 文本、控制台卡死），现在 5 行 185 字节。
+- 包索引：`esc --pkg search <关键词>` 在索引里搜包，`esc --pkg update` 强制刷新。索引是纯文本清单 `docs/pkg-index.txt`（发布在 `https://janasky.github.io/EasyScript/pkg-index.txt`），缓存在 `~/.esc/pkg/index.txt`，`ESC_PKG_INDEX` 可换地址；拿索引走系统 `curl`，不接第三方网盘。
+- `LICENSE`：MIT。README 与 `vscode-esc/package.json` 都标上了。
+- README「已知限制」补两条：引用计数不回收循环引用（20 万对互指 dict 峰值 144.7 MB，同规模不互指只有 3.8 MB）、单线程无 `thread`/`async`。
+- CI：windows / linux / macos 三个 job 都加了性能护栏（`bench/loop.esc` 30 万轮空转；Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）并上传二进制产物（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`）。
+- `bench/REPORT.md` 补 0.42.5 → 0.43.0 对照，并写清剩下的慢点在「循环体里的语句每轮重新解析」。
+
 ## 0.42.5 — 2026-12-12
 
 **Windows 安装包：`EasyScript-setup.exe` 与 `install-EasyScript.msi`**

@@ -1,0 +1,11 @@
+# EasyScript 包索引
+# 每行三段，用 TAB 分隔：<owner/repo>  <一句话描述>  <标签，逗号分隔>
+# 以 # 开头的行是注释。改完这个文件发 PR 就能收录；装包用： esc --add owner/repo
+# 索引地址： https://janasky.github.io/EasyScript/pkg-index.txt
+# 缓存位置： ~/.esc/pkg/index.txt；强制刷新： esc --pkg update
+# 换清单地址（内网/自建索引）： 设环境变量 ESC_PKG_INDEX
+#
+# 示例（去掉行首的 # 就能被 esc --pkg search 搜到）：
+# someone/esc-utils	常用工具函数	utils,tools,helper
+
+# --- 下面开始正式条目 ---

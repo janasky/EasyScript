@@ -59,11 +59,27 @@ jobs:
           ./fmt_check.ps1
           if ($LASTEXITCODE -ne 0) { throw "格式化器非幂等，或格式化后有用例没过" }
 
+      - name: 性能护栏（标准循环 30 万轮空转）
+        shell: pwsh
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $o = & ./esc/esc.exe bench/loop.esc
+          $ms = $sw.ElapsedMilliseconds
+          "bench/loop.esc -> $o（$ms ms）" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          if ($o -ne '0') { throw "护栏脚本输出不对：$o" }
+          if ($ms -gt 500) { throw "标准循环 30 万轮用了 $ms ms，超过 500 ms 上限（for 快路径退化了？）" }
+
       - name: 跑一个示例脚本（冒烟）
         shell: pwsh
         run: |
           ./esc/esc.exe code/sort.esc 2>$null
           if ($LASTEXITCODE -ne 0) { throw "示例脚本跑不起来" }
+
+      - name: 上传 Windows 二进制
+        uses: actions/upload-artifact@v4
+        with:
+          name: esc-windows-x64
+          path: esc/esc.exe
 
   linux:
     runs-on: ubuntu-latest
@@ -84,8 +100,23 @@ jobs:
       - name: 格式化器自检（幂等 + 格式化副本跑用例）
         run: bash fmt_check.sh
 
+      - name: 性能护栏（标准循环 30 万轮空转）
+        run: |
+          start=$(date +%s%3N)
+          out=$(./esc/esc bench/loop.esc)
+          ms=$(( $(date +%s%3N) - start ))
+          echo "bench/loop.esc -> $out（${ms} ms）"
+          [ "$out" = "0" ] || { echo "护栏脚本输出不对：$out"; exit 1; }
+          [ "$ms" -le 700 ] || { echo "标准循环 30 万轮 ${ms} ms，超过 700 ms 上限（for 快路径退化了？）"; exit 1; }
+
       - name: 跑一个示例脚本（冒烟）
         run: ./esc/esc code/sort.esc
+
+      - name: 上传 Linux 二进制
+        uses: actions/upload-artifact@v4
+        with:
+          name: esc-linux-x64
+          path: esc/esc
 
   macos:
     runs-on: macos-latest
@@ -103,5 +134,20 @@ jobs:
       - name: IR 往返自检（源码 / 字节码 / 打包 exe）
         run: bash esc/test_ir.sh
 
+      - name: 性能护栏（标准循环 30 万轮空转）
+        run: |
+          start=$(date +%s%3N)
+          out=$(./esc/esc bench/loop.esc)
+          ms=$(( $(date +%s%3N) - start ))
+          echo "bench/loop.esc -> $out（${ms} ms）"
+          [ "$out" = "0" ] || { echo "护栏脚本输出不对：$out"; exit 1; }
+          [ "$ms" -le 700 ] || { echo "标准循环 30 万轮 ${ms} ms，超过 700 ms 上限（for 快路径退化了？）"; exit 1; }
+
       - name: 跑一个示例脚本（冒烟）
         run: ./esc/esc code/sort.esc
+
+      - name: 上传 macOS 二进制
+        uses: actions/upload-artifact@v4
+        with:
+          name: esc-macos-arm64
+          path: esc/esc

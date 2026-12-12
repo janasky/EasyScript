@@ -1,0 +1,165 @@
+# EasyScript
+
+A small scripting language written in C++17. The whole interpreter is **one file** (`esc/esc.cpp`),
+about 21k lines, with no build system, no external dependencies, and no separate compiler stage —
+it parses and executes as it goes. Strings are UTF-8 native (length and indexing count characters,
+not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
+plain `.esc` files.
+
+Current version `0.43.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+中文说明：[README.md](README.md).
+
+## Quick start
+
+```bat
+esc\build.bat                      :: build esc\esc.exe, then run the regression suite
+esc\esc.exe test\hello.esc         :: run a script
+esc\esc.exe --check test\if.esc    :: syntax check only
+esc\esc.exe                        :: no argument -> REPL (one statement per line, `exit` to leave)
+```
+
+On Linux / macOS:
+
+```bash
+g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread
+./esc/esc test/hello.esc
+```
+
+## Install
+
+Prebuilt Windows packages are on [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest):
+
+| File | What it is |
+|---|---|
+| `EasyScript-setup.exe` | one-page GUI installer, embeds the MSI, optional `code --install-extension`; `/S` for silent install |
+| `install-EasyScript.msi` | per-user MSI (`%LOCALAPPDATA%\EasyScript`), no admin needed, appends PATH and registers the `.esc` association |
+| `esc-<version>-win64.zip` | portable: unzip and run, nothing installed |
+
+Linux and macOS binaries are built by CI on every push — grab the `esc-linux-x64` /
+`esc-macos-arm64` artifacts from the Actions run, or compile from source with the two lines above.
+
+## Command line
+
+```
+esc --check <file>            syntax check only
+esc --time <file>             print total milliseconds
+esc --profile <file>          per-function self / total time table
+esc --fmt <file>              format in place (--fmt-check to verify idempotence)
+esc --diagnose <file>         emit JSON diagnostics (what the VS Code extension uses)
+esc --bc <in.esc> <out.escb>  compile to bytecode; `esc out.escb` runs it
+esc --build <in.esc> <exe>    bundle the script (plus imported libs/packages) into a standalone exe
+esc --add <owner/repo[@tag]>  install a package from GitHub
+esc --pkg list | search <kw> | update | remove <name>[@ver]
+esc --errorlang ZH-CN         localize error messages (default EN-US)
+esc --stop-on-error           abort at the first error (default: collect and keep going)
+esc -v | -h
+```
+
+Exit codes: `0` ok · `1` errors were collected · `2` bad arguments / missing file · `n` from `exit(n)`.
+
+## Syntax at a glance
+
+```esc
+# variables are declared with a type or with var/let
+int a = 0
+var s = "hi"
+float avg = 3.5
+
+# string interpolation; expressions inside {} are evaluated
+print(f"{a} squared is {a * a}")
+
+# functions, with an optional return type
+func add(a, b) -> int { return a + b }
+
+# C-style loop, or foreach over arrays / dicts / strings / ranges
+for i = 0, i < 10, i++ { print(i) }
+foreach x in {1, 2, 3} { print(x) }
+for x in 0..=5 { print(x) }
+
+# classes, generics, closures, generators (yield), operator overloading, getter/setter
+class Box<T> {
+    T value
+    Box(T v) { this.value = v }
+    T get() { return this.value }
+}
+
+# modules: `import` searches cwd, script dir (3 levels up), exe dir, $ESC_LIB, ~/.esc/lib
+import "math.esc" as m
+import codec
+print(m.sqrt(16.0))
+```
+
+Exceptions use `Error` subclasses with `try` / `catch` / `finally`; `throw`, `defer`,
+named arguments, `int?` nullables, three-way comparators and method references are all in the
+Chinese README with runnable examples.
+
+## Standard library
+
+38 plain `.esc` modules in `lib/`: `algo` `array` `bitset` `codec` `csv` `data` `date` `deque`
+`dict` `fmt` `game` `hash` `heap` `http` `ini` `io` `json` `list` `log` `mat` `math` `num` `path`
+`queue` `rand` `regex` `set` `stack` `stats` `store` `str` `sys` `table` `test` `text` `time`
+`uuid` `window`.
+
+## Packages
+
+A package is just a GitHub repository containing `.esc` files (usually under `lib/`). It installs
+into `~/.esc/pkg/<repo>/<version>/` and is imported as `import "pkg:<name>"`.
+
+```bash
+esc --add janasky/EasyScript-lib@v1.2   # pin a tag; omit @tag for latest
+esc --pkg search json                   # search the package index
+esc --pkg list                          # what is installed
+```
+
+The index is a plain-text manifest (`docs/pkg-index.txt`, published at
+`https://janasky.github.io/EasyScript/pkg-index.txt`), cached in `~/.esc/pkg/index.txt`;
+`ESC_PKG_INDEX` overrides the URL. Downloads use the system `curl`/`tar` — no third-party
+storage or mirrors.
+
+## Performance
+
+`bench/bench.esc`, same machine (i5-1135G7, Windows), median of 3 runs:
+
+| Benchmark | 0.42.5 | 0.43.0 |
+|---|---|---|
+| 300k loop iterations with `i % 7` | 2573 ms | 1343 ms |
+| 200k function calls | 2728 ms | 1891 ms |
+| 200k array pushes | 1879 ms | 1045 ms |
+| 20k dict writes | 214 ms | 117 ms |
+| 2k string concatenations | 22 ms | 11 ms |
+| recursive `fib(22)` | 1242 ms | 1003 ms |
+| 300k **empty** loop iterations | 1111 ms | 17 ms |
+
+0.43.0 added a fast path for the standard counting loop: once `for` recognizes
+`IDENT (< <= > >= == !=) (number|variable)` plus `IDENT++` / `IDENT--`, it reads and writes the
+variable directly instead of re-lexing and re-parsing the condition and step every iteration.
+Anything else (or a value that is not a plain int/float) falls back to the original path, so
+semantics are unchanged — the full 189-case suite passes. Details and history: `bench/REPORT.md`.
+
+What is still slow: statements *inside* the loop body are still re-parsed each iteration. Getting
+another step faster needs an AST cache for statements/expressions.
+
+## Editor support
+
+VS Code extension in `vscode-esc/` (0.9.20): syntax highlighting, bracket matching, live
+diagnostics through the real interpreter, hover with signatures, completion (class members,
+getters, module aliases, operators), formatting, breakpoint debugging, go-to-definition, outline.
+Not published to the Marketplace — build the `.vsix` with `pack.ps1` and install it with
+`code --install-extension`.
+
+## Known limitations
+
+- Memory is reference-counted and **cycles are not collected**: two objects pointing at each
+  other, or a field pointing back to its own object, will never be freed. Measured: 200k pairs of
+  mutually referencing dicts peak at 144.7 MB while the same count without cycles peaks at
+  3.8 MB. Break the cycle manually (`a = null`).
+- Single-threaded: no `thread` / `async` / locks. Run multiple `esc` processes for parallelism.
+- Generics are inferred and monomorphized at runtime per call site, not a compile-time type system.
+- `yield` uses a Win32 fiber with a 1 MB stack, so deep recursion inside a generator dies sooner
+  than in a normal function.
+
+More (in Chinese, and more detailed): [README.md](README.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).

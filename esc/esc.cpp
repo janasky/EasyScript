@@ -260,6 +260,12 @@ bool g_stopOnError = false;   // --stop-on-error 打开：第一处错就退出
 bool g_suppressErr = false;   // try 出错后重扫块尾：静默吃语法，不再报
 bool g_trace = false;         // --trace：每条语句执行前打印位置
 int g_errorCount = 0;         // 本次运行累计报错条数，决定进程退出码
+// 同一个位置同一条消息只打一遍：循环体里写错一行，以前会刷几十万条、
+// 控制台直接卡死（实测 30 万次循环喷出 46 MB 文本）。重复的只计数，末尾合并成一行。
+static std::set<std::string> g_errSeenKeys;
+int g_errDupHidden = 0;       // 被合并掉的重复错误次数
+int g_errOverflow = 0;        // 超过打印上限、没显示出来的错误处数
+static const int kErrPrintMax = 200;
 
 // --diagnose --run：真跑一遍脚本，好把运行期错误也收进 Problems（编辑器里不用先手跑一遍）
 // 但绝不许有副作用：print/input/sleep/exit 吞掉，写盘、删盘、开窗一律假成功
@@ -735,6 +741,11 @@ void perr(const char *fmt, ...)
         if (g_stopOnError && g_exec) throw EscFatal{2};
         return;
     }
+    // 去重 + 限条（普通执行路径同样要挡：循环里同一行报错会被重复触发）
+    std::string key = std::to_string(g_errLine) + ":" + std::to_string(g_errCol) + ":" + std::string(buf);
+    if (!g_errSeenKeys.insert(key).second) { g_errDupHidden++; return; }
+    if ((int)g_errSeenKeys.size() > kErrPrintMax) { g_errOverflow++; g_errorCount++; return; }
+
     printf("line %d:%d: error: ", g_errLine, g_errCol);
     printf("%s", buf);
     printErrLineCtx(buf);
@@ -9040,6 +9051,99 @@ static int pkgRemoveCmd(const std::string &specIn)
     return 0;
 }
 
+// ---------------------------------------------------------
+// 包索引：esc --pkg update（强制刷新） / esc --pkg search <关键词>
+// 索引是一份纯文本清单（每行「仓库 \t 描述 \t 标签」，# 开头是注释），
+// 托管在 GitHub Pages 上，用系统 curl 拉下来缓存在 ~/.esc/pkg/index.txt。
+// 故意不解析 JSON：清单是人手写的，纯文本既能直接编辑，也能一行行 grep。
+// 清单地址可用环境变量 ESC_PKG_INDEX 覆盖（内网/镜像/自建索引）。
+// ---------------------------------------------------------
+static std::string pkgIndexUrl()
+{
+    const char *e = getenv("ESC_PKG_INDEX");
+    if (e && e[0]) return std::string(e);
+    return std::string("https://janasky.github.io/EasyScript/pkg-index.txt");
+}
+
+static std::string pkgIndexCachePath() { return pkgRootPath() + "index.txt"; }
+
+static bool fetchPkgIndex(bool force)
+{
+    std::string cache = pkgIndexCachePath();
+    if (!force && fileExistsP(cache)) return true;
+    makeDirsRec(pkgRootPath());
+    std::string tmp = cache + ".part";
+    std::string url = pkgIndexUrl();
+    std::string cmd = "curl -L -s -S -f --retry 2 --connect-timeout 15 -o \"" + ioPath(tmp) + "\" \"" + url + "\"";
+    int rc = system(cmd.c_str());
+    if (rc != 0 || !fileExistsP(tmp))
+    {
+        ::remove(ioPath(tmp).c_str());
+        printf("拉索引失败（%s）\n", url.c_str());
+        if (fileExistsP(cache)) printf("先用本地缓存继续：%s\n", cache.c_str());
+        return fileExistsP(cache);
+    }
+    ::rename(ioPath(tmp).c_str(), ioPath(cache).c_str());
+    printf("索引已更新：%s\n", cache.c_str());
+    return true;
+}
+
+static std::string lowerAscii(std::string s)
+{
+    for (size_t i = 0; i < s.size(); i++)
+        if (s[i] >= 'A' && s[i] <= 'Z') s[i] = (char)(s[i] - 'A' + 'a');
+    return s;
+}
+
+static int pkgSearchCmd(const std::string &kwIn)
+{
+    if (!fetchPkgIndex(false)) return 1;
+    std::ifstream f(ioPath(pkgIndexCachePath()).c_str());
+    if (!f)
+    {
+        printf("读不到索引：%s\n", pkgIndexCachePath().c_str());
+        return 1;
+    }
+    std::string kw = lowerAscii(kwIn);
+    int hit = 0, total = 0;
+    std::string line;
+    while (std::getline(f, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        std::vector<std::string> col;
+        std::string cur;
+        for (size_t i = 0; i <= line.size(); i++)
+        {
+            if (i == line.size() || line[i] == '\t') { col.push_back(cur); cur.clear(); }
+            else cur += line[i];
+        }
+        while (!col.empty() && col.back().empty()) col.pop_back();
+        if (col.empty() || col[0].empty()) continue;
+        total++;
+        if (!kw.empty())
+        {
+            bool match = false;
+            for (size_t c = 0; c < col.size() && !match; c++)
+                if (lowerAscii(col[c]).find(kw) != std::string::npos) match = true;
+            if (!match) continue;
+        }
+        hit++;
+        printf("  %-30s %s\n", col[0].c_str(), col.size() > 1 ? col[1].c_str() : "");
+        if (col.size() > 2 && !col[2].empty()) printf("  %-30s [%s]\n", "", col[2].c_str());
+    }
+    if (hit == 0)
+    {
+        if (kw.empty()) printf("索引是空的（%s）\n", pkgIndexCachePath().c_str());
+        else printf("索引里没有匹配「%s」的包（共 %d 条）\n", kwIn.c_str(), total);
+        return 0;
+    }
+    printf("\n共 %d 个匹配%s（索引 %d 条，缓存 %s）\n", hit, kw.empty() ? "" : "，以下都能直接装",
+           total, pkgIndexCachePath().c_str());
+    printf("安装： esc --add <仓库名>[@tag]\n");
+    return 0;
+}
+
 static int pkgCommand(const std::string &action, const std::string &arg)
 {
     if (action == "list" || action == "ls") return pkgListCmd();
@@ -9048,7 +9152,13 @@ static int pkgCommand(const std::string &action, const std::string &arg)
         if (arg.empty()) { printf("用法： esc --pkg remove <包名>[@版本]\n"); return 2; }
         return pkgRemoveCmd(arg);
     }
-    printf("--pkg 只认 list / remove\n");
+    if (action == "search" || action == "find") return pkgSearchCmd(arg);
+    if (action == "update" || action == "refresh")
+    {
+        if (!fetchPkgIndex(true)) return 1;
+        return 0;
+    }
+    printf("--pkg 认这些：list / search <kw> / update / remove <包名>[@版本]\n");
     return 2;
 }
 bool resolveImportPath(const std::string &pathIn, std::string &src, std::string &real)
@@ -16866,9 +16976,65 @@ void Parser::parseFor()
     Lexer bodyLex("");
     bodyLex.replayMode = true;
     bodyLex.replaySrc = &bodyToks;
+
+    // ---- 标准计数循环快路径 ---------------------------------------------------
+    // 每轮把条件 "i < n" 和步进 "i++" 重新走一遍词法→语法→求值链，是空循环
+    // 3.7µs/轮（30 万轮 1.1s）的主因。这里只认最简单、确定无副作用的形式：
+    //   条件：IDENT  ( < <= > >= == != )  ( 数字 | 另一个变量 )
+    //   步进：IDENT ++ / IDENT --
+    // 形态不匹配，或运行时值不是普通 int/float（dec、big、bool、对象…），
+    // 当轮就整条退回原来的解析路径，语义与之前完全一致。
+    int fCondOp = 0;                 // 0=不走快路径；1 < 2 <= 3 > 4 >= 5 == 6 !=
+    std::string fCondRhsVar;
+    Variant fCondRhsNum(0LL);
+    bool fCondRhsConst = false;
+    if (hasCond && condToks.size() == 3 && condToks[0].type == TOK_IDENT && condToks[0].strVal == name)
+    {
+        TokenType cop = condToks[1].type;
+        if (cop == TOK_LT) fCondOp = 1;
+        else if (cop == TOK_LE) fCondOp = 2;
+        else if (cop == TOK_GT) fCondOp = 3;
+        else if (cop == TOK_GE) fCondOp = 4;
+        else if (cop == TOK_EQEQ) fCondOp = 5;
+        else if (cop == TOK_NEQ) fCondOp = 6;
+        if (fCondOp)
+        {
+            const Token &r = condToks[2];
+            if (r.type == TOK_IDENT) fCondRhsVar = r.strVal;
+            else if (r.type == TOK_NUMBER)
+            {
+                fCondRhsConst = true;
+                fCondRhsNum = r.hasInt ? Variant(r.intVal) : Variant(r.numberVal);
+            }
+            else fCondOp = 0;        // 右值不是简单数字/变量：整条退回慢路径
+        }
+    }
+    int fStep = 0;                   // 1 = ++, 2 = --
+    if (hasStep && stepToks.size() == 2 && stepToks[0].type == TOK_IDENT && stepToks[0].strVal == name &&
+        (stepToks[1].type == TOK_PLUSPLUS || stepToks[1].type == TOK_MINUSMINUS))
+        fStep = (stepToks[1].type == TOK_PLUSPLUS) ? 1 : 2;
+
     while (true)
     {
-        if (hasStep) { stepLex.replayIdx = 0; execTokenBlockWith(stepLex); }   // continue 也会落到这里（先做 step 再判条件）
+        if (hasStep)
+        {
+            bool stepped = false;
+            if (fStep)
+            {
+                Var *e = findVarEntry(name);
+                Variant *slot = e ? varSlot(*e) : nullptr;
+                if (slot && !slot->isBool &&
+                    (slot->tag == Variant::TAG_INT || slot->tag == Variant::TAG_FLOAT))
+                {
+                    if (slot->tag == Variant::TAG_INT)
+                        *slot = Variant(std::get<long long>(slot->data) + (fStep == 1 ? 1 : -1));
+                    else
+                        *slot = Variant(std::get<double>(slot->data) + (fStep == 1 ? 1.0 : -1.0));
+                    stepped = true;
+                }
+            }
+            if (!stepped) { stepLex.replayIdx = 0; execTokenBlockWith(stepLex); }   // continue 也会落到这里（先做 step 再判条件）
+        }
         if (g_flow == FLOW_RETURN) break;
         if (g_flow == FLOW_BREAK)
         {
@@ -16887,9 +17053,52 @@ void Parser::parseFor()
 
         if (hasCond)
         {
-            condLex.replayIdx = 0;
-            Parser cp(condLex);
-            if (!isTruthy(cp.parseExpr())) break;
+            bool condDone = false;
+            if (fCondOp)
+            {
+                Var *le = findVarEntry(name);
+                Variant *ls = le ? varSlot(*le) : nullptr;
+                const Variant *rs = nullptr;
+                if (fCondRhsConst) rs = &fCondRhsNum;
+                else
+                {
+                    Var *re = findVarEntry(fCondRhsVar);
+                    rs = re ? varSlot(*re) : nullptr;
+                }
+                if (ls && rs && !ls->isBool && !rs->isBool &&
+                    (ls->tag == Variant::TAG_INT || ls->tag == Variant::TAG_FLOAT) &&
+                    (rs->tag == Variant::TAG_INT || rs->tag == Variant::TAG_FLOAT))
+                {
+                    if (ls->tag == Variant::TAG_INT && rs->tag == Variant::TAG_INT)
+                    {
+                        long long a = std::get<long long>(ls->data);
+                        long long b = std::get<long long>(rs->data);
+                        bool t = (fCondOp == 1) ? (a < b) : (fCondOp == 2) ? (a <= b) :
+                                 (fCondOp == 3) ? (a > b) : (fCondOp == 4) ? (a >= b) :
+                                 (fCondOp == 5) ? (a == b) : (a != b);
+                        condDone = true;
+                        if (!t) break;
+                    }
+                    else
+                    {
+                        double a = (ls->tag == Variant::TAG_INT) ? (double)std::get<long long>(ls->data)
+                                                                : std::get<double>(ls->data);
+                        double b = (rs->tag == Variant::TAG_INT) ? (double)std::get<long long>(rs->data)
+                                                                : std::get<double>(rs->data);
+                        bool t = (fCondOp == 1) ? (a < b) : (fCondOp == 2) ? (a <= b) :
+                                 (fCondOp == 3) ? (a > b) : (fCondOp == 4) ? (a >= b) :
+                                 (fCondOp == 5) ? (a == b) : (a != b);
+                        condDone = true;
+                        if (!t) break;
+                    }
+                }
+            }
+            if (!condDone)
+            {
+                condLex.replayIdx = 0;
+                Parser cp(condLex);
+                if (!isTruthy(cp.parseExpr())) break;
+            }
         }
 
         refreshLoopBox(name);
@@ -21191,7 +21400,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.42.5";
+static const char *ESC_VERSION = "0.43.0";
 
 static void printUsage()
 {
@@ -21218,6 +21427,8 @@ static void printUsage()
     printf("包管理（包放在 ~/.esc/pkg/，脚本里 import \"pkg:名字\" 用）:\n");
     printf("  esc --add <owner/repo[@tag]>       从 GitHub 装一个包装到 ~/.esc/pkg/（不写 @tag 就是 latest）\n");
     printf("  esc --pkg list                     列出已装的包\n");
+    printf("  esc --pkg search <kw>              在包索引里搜（第一次自动下载索引，ESC_PKG_INDEX 可换索引地址）\n");
+    printf("  esc --pkg update                   强制刷新包索引\n");
     printf("  esc --pkg remove <名字>[@版本]      卸载\n\n");
     printf("  esc -v | --version                 显示版本\n");
     printf("  esc -h | --help                    显示本帮助\n\n");
@@ -21384,7 +21595,7 @@ static int escMain(int argc, char **argv)
         if (a.rfind("--add=", 0) == 0) return pkgInstall(a.substr(6));
         if (a == "--pkg")
         {
-            if (i + 1 >= argc) { printf("用法： esc --pkg list | esc --pkg remove <包名>[@版本]\n"); return 2; }
+            if (i + 1 >= argc) { printf("用法： esc --pkg list | search <kw> | update | remove <包名>[@版本]\n"); return 2; }
             std::string pkgAct = argv[++i];
             std::string pkgArg;
             if (i + 1 < argc && argv[i + 1][0] != '-') pkgArg = argv[++i];
@@ -21805,6 +22016,12 @@ static int escMain(int argc, char **argv)
     }
     if (g_errorCount > 0 && !doCheck)
         printf(trMsg("[%d error(s)]\n", "[共 %d 处错误]\n"), g_errorCount);   // 收集模式的汇总行（不含 "error:" 字样）
+    if (g_errDupHidden > 0)
+        printf(trMsg("[same error repeated %d more time(s), collapsed]\n",
+                     "[同一处错误又重复了 %d 次，已合并]\n"), g_errDupHidden);
+    if (g_errOverflow > 0)
+        printf(trMsg("[%d more issue(s) not shown]\n",
+                     "[还有 %d 处错误未显示]\n"), g_errOverflow);
 #endif
 
 #ifdef _WIN32

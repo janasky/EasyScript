@@ -94,9 +94,13 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 ```bash
 esc --add janasky/EasyScript-lib          # 装最新（仓库 HEAD，版本目录叫 latest）
 esc --add janasky/EasyScript-lib@v1.2     # 装指定的 tag
+esc --pkg search json                      # 在包索引里搜（第一次自动下载索引，缓存在 ~/.esc/pkg/index.txt）
+esc --pkg update                          # 强制刷新索引
 esc --pkg list                            # 看装了哪些、每个版本有几个文件
 esc --pkg remove EasyScript-lib           # 卸载（也可写 EasyScript-lib@v1.2 只删一个版本）
 ```
+
+包索引是一份纯文本清单，托管在 GitHub Pages（`https://janasky.github.io/EasyScript/pkg-index.txt`，源文件是仓库里的 `docs/pkg-index.txt`）：每行 `仓库<TAB>描述<TAB>标签`，`#` 开头是注释。想把自己的包收进去改这个文件发 PR 就行；`ESC_PKG_INDEX` 环境变量可以指向别处的清单（内网或自建索引）。
 
 落盘位置：`~/.esc/pkg/<仓库名>/<版本>/`。下载走 `codeload.github.com`，用的是系统自带的 `curl` 和 `tar`（Win10 1803+、macOS、Linux 都自带），不接任何第三方网盘。
 
@@ -2869,3 +2873,11 @@ code --install-extension vscode-esc\esc-0.9.7.vsix
 - 多继承只是「字段摊平 + 方法先左后右查找」，没有虚继承：两个父类有同名字段时子类只保留一份。
 - 中文路径全面可用（argv、`readDir`、`exists`、`import`，以及 `--build` 拼给 g++ 的命令行
   都会先转成 ANSI）。
+- 内存用引用计数回收，**不处理循环引用**：两个对象互相指着（`a.b = b` 且 `b.a = a`）、
+  或者类实例的字段指回自己，这一圈都不会被释放。实测 20 万对互指的 dict 峰值 144.7 MB，
+  同规模但不互指的只有 3.8 MB。要回收就在代码里手动断开（`a = null`）。
+- 单线程：没有 `thread` / `async` / 锁。要并行就开多个 `esc` 进程。
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。
