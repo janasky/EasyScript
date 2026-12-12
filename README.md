@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.41.5`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)，安装包在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.42.5`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -36,6 +36,20 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
 
+## Windows 安装包
+
+两个安装包效果一样，都装到 `%LOCALAPPDATA%\EasyScript`（用户级，不弹 UAC）：
+
+| 文件 | 怎么用 |
+|---|---|
+| `EasyScript-setup.exe` | 双击，一页说明 + 「安装」按钮；默认连 VS Code 扩展一起装。静默安装 `EasyScript-setup.exe /S` |
+| `install-EasyScript.msi` | 双击，或 `msiexec /i install-EasyScript.msi`；域环境批量分发用这个 |
+
+装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
+卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
+想继续用解压即用的老路子，zip 版照旧。
+
+自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
 ## 命令行
 
 | 命令 | 作用 |

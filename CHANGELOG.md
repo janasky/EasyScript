@@ -2,6 +2,15 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.42.5 — 2026-12-12
+
+**Windows 安装包：`EasyScript-setup.exe` 与 `install-EasyScript.msi`**
+
+- `install-EasyScript.msi`（WiX 5 构建，1,114,112 字节）：装到 `%LOCALAPPDATA%\EasyScript`，当前用户、不需要管理员；带 `esc.exe`、38 个 `lib\*.esc`、`examples\`、README、CHANGELOG 和 `esc-0.9.20.vsix`，共 45 个文件。装完把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并注册 `.esc` 关联（`HKCU\Software\Classes`）。
+- `EasyScript-setup.exe`（自写 Win32 引导器，1,759,403 字节）：一页说明 + 「安装」按钮，内嵌同一个 msi，解包到 `%TEMP%` 后调 `msiexec /qb`；勾选「同时安装 VS Code 扩展」会在解释器装完后跑 `code --install-extension`。支持 `EasyScript-setup.exe /S` 静默安装（实测 1 秒完成）。
+- 实测：静默安装后 45 个文件、38 个 lib 齐全，`esc -v` 输出 `EasyScript 0.42.5`，PATH 追加生效，`.esc` 指向安装目录；`msiexec /x` 卸载后目录、PATH 追加项、文件关联全部回滚。
+- 生成脚本入库：`installer\gen-msi.ps1`（扫 stage 目录 → 按目录分组生成 Component，每个文件一个固定 GUID → 写 wxs → `wix build`）、`installer\gen-setup.ps1`（`.incbin` 内嵌 msi + windres 图标与版本信息 + g++ 静态链接）、`installer\verify-msi.ps1`、`installer\verify-setup.ps1`（装 → 查 → 卸全流程）。
+
 ## 0.42.4 — 2026-12-12
 
 **import 更主动地找 lib：加 `~/.esc/lib`，VS Code 补全也认解释器附近的 lib**

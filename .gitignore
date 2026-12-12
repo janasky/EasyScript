@@ -10,3 +10,8 @@ vscode-esc/_pkg/
 *.log
 esc/esc
 *.escb
+# 安装包中间产物
+installer/stage/
+installer/setup/build/
+installer/EasyScript.wxs
+installer/setup/esc_ver.h
