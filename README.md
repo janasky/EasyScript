@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.42.5`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.43.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -48,6 +48,8 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.43.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）；macOS 用 CI artifact（`esc-macos-arm64`，在 Actions 页面下载），或者自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
 ## 命令行
