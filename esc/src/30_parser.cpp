@@ -108,8 +108,7 @@ public:
     void parseFor();    void parseSwitch();
     Variant parseSwitchExpr();
     Variant doThrowVal(Variant v);
-    Variant parseMatch(bool stmtMode = false);   // match x { 1: ...; default: ... } 当表达式用；stmtMode 时臂体是语句
-    bool peekMatchStmt();               // 语句起始的 match 后面是不是真的跟着 '{' 体
+    Variant parseMatch();               // match x { 1: ...; default: ... } 当表达式用
     void parseYield();                  // yield 值
     void parseFunc();
     bool tryBuiltin(Variant &out);          // len / substr / upper ... 这些内建
@@ -117,7 +116,7 @@ public:
     bool tryCallFunc(Variant &out);         // 调用用户定义的 func
     Variant invokeFuncValue(const Variant &fv, bool &ok);   // 函数值调用：g(1)（g 是 lambda / 函数名）
     Variant invokeFuncValueArgs(const Variant &fv, std::vector<Variant> &args, bool &ok);   // 同上，实参已备好（管道 |> 用）
-    Variant parsePostfix(Variant v, Variant *root = nullptr, bool safeInit = false);   // 值后面接 [i] / .method(...)
+    Variant parsePostfix(Variant v, Variant *root = nullptr);   // 值后面接 [i] / .method(...)
     Variant parseMethodCall(Variant *slot, Variant *root = nullptr); // 已吃掉 '.' 后面那串，按左值调用方法
     Variant *peekArgSlot();           // 当前实参若是单个变量（后面紧跟 , 或 )），返回它的槽
     bool namedAhead(std::string &pn); // 当前位置是「形参名 = 」的命名实参开头吗
@@ -2275,14 +2274,9 @@ Variant Parser::parseSwitchExpr()
             advance();
             hit = true;
         }
-        else if (current.type == TOK_IDENT && current.strVal == "when")
-        {
-            // 裸 when：不写 case，纯按条件选（等价 default + when 守卫）
-            hit = true;
-        }
         else
         {
-            perr("need case, default or when in switch expression\n");
+            perr("need case or default in switch expression\n");
             break;
         }
         if (current.type == TOK_IDENT && current.strVal == "when")
@@ -2709,16 +2703,11 @@ Variant Parser::parseAtom()
                 else if (pdepth == 0 && current.type == TOK_FOR) { sawFor = true; break; }
                 advance();
             }
-            std::string cName, cName2;
+            std::string cName;
             if (sawFor)
             {
                 advance();   // for
                 if (current.type == TOK_IDENT) { cName = current.strVal; advance(); }
-                if (current.type == TOK_COMMA)   // for k, v in d：两个循环变量
-                {
-                    advance();
-                    if (current.type == TOK_IDENT) { cName2 = current.strVal; advance(); }
-                }
                 if (current.type != TOK_IN) sawFor = false;
             }
             lex.restore(ps);
@@ -2726,23 +2715,8 @@ Variant Parser::parseAtom()
             rollbackRecord();
             if (sawFor && !cName.empty())
             {
-                bool two = !cName2.empty();
-                size_t baseSz = (frames.empty() ? scope.size() : frames.back().size());
-                // 循环变量可能和外层同名（{x + 1 for x in xs} 里 x 已经存在）：
-                // 先把外层的名字和值记下来，推导式跑完原样放回去，外层不被改
-                bool has1 = false, has2 = false;
-                size_t sIdx1 = 0, sIdx2 = 0;
-                Variant sv1, sv2;
-                {
-                    std::vector<Var> &tbl = frames.empty() ? scope : frames.back();
-                    for (size_t si = 0; si < tbl.size(); si++)
-                    {
-                        if (tbl[si].name == cName) { has1 = true; sIdx1 = si; sv1 = varValue(tbl[si]); }
-                        if (two && tbl[si].name == cName2) { has2 = true; sIdx2 = si; sv2 = varValue(tbl[si]); }
-                    }
-                }
+                size_t baseSz = frames.empty() ? 0 : frames.back().size();
                 declareLocal(cName, Variant(0LL));   // 占位，让 body 里的 cName 不报 undefined
-                if (two) declareLocal(cName2, Variant(0LL));
                 std::vector<Token> cbody;
                 bool savedRec4 = lex.recording;
                 bool savedG4 = g_exec;
@@ -2755,79 +2729,37 @@ Variant Parser::parseAtom()
                 lex.recFrames.pop_back();
                 if (current.type == TOK_FOR) advance();
                 if (current.type == TOK_IDENT) advance();
-                if (two && current.type == TOK_COMMA)
-                {
-                    advance();
-                    if (current.type == TOK_IDENT) advance();
-                }
                 if (current.type == TOK_IN) advance();
                 Variant cit = parseExpr();
-                // 可选过滤条件：{x for x in xs if x > 0}
-                std::vector<Token> ccond;
-                bool hasCond = false;
                 skipNewlines();
-                if (current.type == TOK_IF)
-                {
-                    advance();
-                    hasCond = true;
-                    bool sRec5 = lex.recording;
-                    bool sG5 = g_exec;
-                    lex.recFrames.push_back(&ccond);
-                    lex.recording = true;
-                    g_exec = false;
-                    parseExpr();
-                    g_exec = sG5;
-                    lex.recording = sRec5;
-                    lex.recFrames.pop_back();
-                    skipNewlines();
-                }
                 if (current.type == TOK_RBRACE) advance();
                 ArrayT couts;
-                // 单变量：a 就是元素；两个变量：a = 下标/键，b = 值
-                auto cEmit = [&](Variant a, Variant b) {
-                    // body 是表达式，不会声明新变量，每轮只要把循环变量重写一遍
-                    if (!frames.empty()) frames.back().resize(baseSz);
-                    declareLocal(cName, a);
-                    if (two) declareLocal(cName2, b);
-                    if (hasCond)
-                    {
-                        bool okc = false;
-                        Variant cv = evalTokenExpr(ccond, okc);
-                        if (!okc || !isTruthy(cv)) return;
-                    }
-                    bool okd = false;
-                    Variant one = evalTokenExpr(cbody, okd);
-                    if (okd) couts.push_back(one);
-                };
                 if (cit.tag == Variant::TAG_ARRAY)
                 {
                     ArrayT csrc = arrCopy(cit);
                     for (size_t ck = 0; ck < csrc.size(); ck++)
-                        cEmit(two ? Variant((long long)ck) : csrc[ck], csrc[ck]);
-                }
-                else if (cit.tag == Variant::TAG_DICT)
-                {
-                    DictT cd = dictOf(cit);
-                    for (auto &kv : cd)
-                        cEmit(Variant(kv.first), kv.second);
+                    {
+                        if (!frames.empty()) frames.back().resize(baseSz);
+                        declareLocal(cName, csrc[ck]);
+                        bool okd = false;
+                        Variant one = evalTokenExpr(cbody, okd);
+                        if (okd) couts.push_back(one);
+                    }
                 }
                 else if (cit.tag == Variant::TAG_STR)
                 {
                     std::string cs = std::get<std::string>(cit.data);
                     for (size_t ck = 0; ck < cs.size(); ck++)
                     {
-                        Variant ch = Variant::makeChar(std::string(1, cs[ck]));
-                        cEmit(two ? Variant((long long)ck) : ch, ch);
+                        if (!frames.empty()) frames.back().resize(baseSz);
+                        declareLocal(cName, Variant::makeChar(std::string(1, cs[ck])));
+                        bool okd = false;
+                        Variant one = evalTokenExpr(cbody, okd);
+                        if (okd) couts.push_back(one);
                     }
                 }
-                else perr("comprehension needs an array, dict or string to iterate\n");
+                else perr("comprehension needs an array or string to iterate\n");
                 if (!frames.empty()) frames.back().resize(baseSz);
-                else if (scope.size() > baseSz) scope.resize(baseSz);   // 顶层推导：循环变量不留痕
-                {
-                    std::vector<Var> &tbl = frames.empty() ? scope : frames.back();
-                    if (has1 && sIdx1 < tbl.size() && tbl[sIdx1].name == cName) varAssign(tbl[sIdx1], sv1);
-                    if (has2 && sIdx2 < tbl.size() && tbl[sIdx2].name == cName2) varAssign(tbl[sIdx2], sv2);
-                }
                 return Variant(couts);
             }
         }
@@ -4458,7 +4390,7 @@ Variant Parser::parsePrimary()
                         }
                         advance();
                     }
-                    return parsePostfix(Variant::makeNull(), nullptr, true);
+                    return parsePostfix(Variant::makeNull());
                 }
                 current.type = TOK_LBRACK;
             }
@@ -4712,7 +4644,7 @@ Variant Parser::parsePrimary()
                 current = save2;
                 rollbackRecord();
 
-                if (!isCall) return parsePostfix(Variant::makeNull(), nullptr, true);
+                if (!isCall) return parsePostfix(Variant::makeNull());
 
                 Variant dummy(0LL);
                 advance();
@@ -4783,7 +4715,7 @@ Variant Parser::parsePrimary()
                     else perr("missing ) in ?. call\n");
                     g_exec = savedE;
                 }
-                return parsePostfix(Variant::makeNull(), nullptr, true);
+                return parsePostfix(Variant::makeNull());
             }
             advance();   // 吃掉 '.'
             if (current.type != TOK_IDENT)
@@ -4932,104 +4864,10 @@ Variant Parser::parsePrimary()
 }
 
 // 值后面接 [i] / .method(...)，可以连着写
-Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
+Variant Parser::parsePostfix(Variant v, Variant *root)
 {
-    // 安全链短路后把剩下的后缀统统吃掉：o?.a[0].b.c(x) / a?[i][j].k —— 一律 null，
-    // 下标表达式和实参一概不求值（和 ?. 对 null 的语义一致）
-    auto skipSafeTail = [&]() {
-        while (true)
-        {
-            if (current.type == TOK_DOT || current.type == TOK_SAFEDOT)
-            {
-                advance();
-                if (current.type != TOK_IDENT) return;
-                advance();
-                continue;
-            }
-            if (current.type != TOK_LPAREN && current.type != TOK_LBRACK &&
-                current.type != TOK_SAFELBRACK)
-                return;
-            int depth = 0;
-            advance();   // 吃掉开括号
-            while (current.type != TOK_EOF)
-            {
-                if (current.type == TOK_LBRACK || current.type == TOK_LPAREN || current.type == TOK_LBRACE) depth++;
-                else if (current.type == TOK_RBRACK || current.type == TOK_RPAREN || current.type == TOK_RBRACE)
-                {
-                    depth--;
-                    if (depth < 0) { advance(); break; }
-                }
-                advance();
-            }
-        }
-    };
-    bool safeChain = safeInit;   // 走过 ?. / ?[ 就是安全链，链中出 null 后面一律短路
     while (true)
     {
-        // 安全链中段炸出 null（o?.a.b 里 a 是 null）：后面 . [ ( 全不吃，直接给 null
-        if (safeChain && v.tag == Variant::TAG_NULL &&
-            (current.type == TOK_DOT || current.type == TOK_SAFEDOT || current.type == TOK_LBRACK ||
-             current.type == TOK_LPAREN || current.type == TOK_SAFELBRACK))
-        {
-            skipSafeTail();
-            return v;
-        }
-        // 非破坏更新：p with { x = 9 }（对象）/ d with {"k": v}（字典）
-        // 复制一份再改，原来的变量不动——「改一个字段、其余照旧」不用手写一堆赋值
-        if (current.type == TOK_IDENT && current.strVal == "with" &&
-            (v.tag == Variant::TAG_OBJ || v.tag == Variant::TAG_DICT))
-        {
-            advance();
-            if (current.type != TOK_LBRACE)
-            {
-                perr("need '{' after with\n");
-                return v;
-            }
-            advance();
-            bool isObj = (v.tag == Variant::TAG_OBJ);
-            DictT nf;
-            if (isObj) nf = std::get<ObjT>(v.data).fields;   // 浅拷贝字段表（数组/字典字段仍是共享引用）
-            else nf = dictOf(v);
-            while (current.type != TOK_RBRACE && current.type != TOK_EOF)
-            {
-                skipNewlines();
-                if (current.type == TOK_RBRACE) break;
-                std::string key;
-                if (current.type == TOK_IDENT) { key = current.strVal; advance(); }
-                else if (current.type == TOK_STRING) { key = current.strVal; advance(); }
-                else
-                {
-                    perr("need a field name or key inside with\n");
-                    break;
-                }
-                if (current.type == TOK_EQ) advance();
-                else if (current.type == TOK_COLON) advance();
-                else
-                {
-                    perr("need = or ':' after %s in with\n", key.c_str());
-                    break;
-                }
-                Variant nv2 = parseExpr();
-                if (isObj && nf.find(key) == nf.end())
-                {
-                    perr("%s.%s is not a field\n", std::get<ObjT>(v.data).type.c_str(), key.c_str());
-                    break;
-                }
-                nf[key] = nv2;
-                skipNewlines();
-                if (current.type == TOK_COMMA) advance();
-            }
-            if (current.type != TOK_RBRACE) perr("missing } in with\n");
-            else advance();
-            if (isObj)
-            {
-                ObjT o = std::get<ObjT>(v.data);
-                o.fields = std::move(nf);
-                v = Variant(std::move(o));
-            }
-            else v = Variant::makeDict(std::move(nf));
-            continue;
-        }
         // 函数值后面跟 '('：当成调用（g(1)，g 是 lambda 或函数名）
         if (current.type == TOK_LPAREN && v.tag == Variant::TAG_FUNC)
         {
@@ -5062,7 +4900,6 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
         if (current.type == TOK_SAFELBRACK)
         {
             // a?[i]：a 是 null 就整个下标跳过，给 null；否则按普通下标走
-            safeChain = true;
             if (v.tag == Variant::TAG_NULL)
             {
                 int depth = 0;
@@ -5077,7 +4914,6 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
                     }
                     advance();
                 }
-                skipSafeTail();   // a?[i][j].k 后面的后缀同样短路成 null
                 continue;
             }
             current.type = TOK_LBRACK;
@@ -5206,7 +5042,6 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
         if (current.type == TOK_DOT || current.type == TOK_SAFEDOT)
         {
             bool safe = (current.type == TOK_SAFEDOT);
-            if (safe) safeChain = true;
             advance();
             if (current.type != TOK_IDENT)
             {
@@ -5232,8 +5067,6 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
                     g_exec = savedE;
                 }
                 v = Variant::makeNull();
-                // 安全链一路短路：o?.a[0].b.c(x) 全是 null，下标和实参都不求值
-                skipSafeTail();
                 continue;
             }
             // 后面是 '(' 就是方法调用，否则当字段读（结构体字段 / 字典键）
@@ -6110,13 +5943,6 @@ Variant Parser::parseExpr(bool allowRange)
             Variant *pfs = findVarRef(pnm);
             if (pfs && pfs->tag == Variant::TAG_FUNC) pr = invokeFuncValueArgs(*pfs, pargs, pfound);
         }
-        // 内置函数也能接管道：5 |> sqrt、xs |> len、x |> pow(2)
-        if (!pfound && findFuncIndexCtx(pnm) == funcs.size() &&
-            (isBuiltinName(pnm) || isCastName(pnm)))
-        {
-            pr = callBuiltin(pnm, pargs);
-            pfound = true;
-        }
         if (!pfound)
         {
             perr("%s is not a function (|>)\n", pnm.c_str());
@@ -6187,34 +6013,21 @@ Variant Parser::parseExpr(bool allowRange)
 // a, b = 1, 2 / a, b = b, a：多重赋值（先算完右边再统一写）
 bool Parser::tryMultiAssign()
 {
-    // 探测：IDENT (, IDENT)+ '='    或者括号形式 '( IDENT , ... ) ='
+    // 探测：IDENT (, IDENT)+ '='
     {
         Lexer::Snap snap = lex.snapshot();
         Token saveTok = current;
         markRecord();
+        int cnt = 0;
         bool ok = false;
-        if (current.type == TOK_LPAREN)
+        while (current.type == TOK_IDENT)
         {
-            // 表达式里没有逗号序列，'(' 后面 名字 ',' 只可能是多重赋值
+            cnt++;
             advance();
-            if (current.type == TOK_IDENT)
-            {
-                advance();
-                ok = (current.type == TOK_COMMA);
-            }
+            if (current.type == TOK_COMMA) { advance(); continue; }
+            break;
         }
-        else
-        {
-            int cnt = 0;
-            while (current.type == TOK_IDENT)
-            {
-                cnt++;
-                advance();
-                if (current.type == TOK_COMMA) { advance(); continue; }
-                break;
-            }
-            ok = (cnt >= 2 && current.type == TOK_EQ);
-        }
+        ok = (cnt >= 2 && current.type == TOK_EQ);
         lex.restore(snap);
         current = saveTok;
         rollbackRecord();
@@ -6222,52 +6035,12 @@ bool Parser::tryMultiAssign()
     }
 
     std::vector<std::string> names;
-    std::vector<Variant> defaults;   // 括号形式下每个名字可带默认值
-    std::vector<bool> hasDef;
-    bool parenForm = false;
-    if (current.type == TOK_LPAREN)
+    while (current.type == TOK_IDENT)
     {
-        parenForm = true;
-        advance();
-    }
-    while (true)
-    {
-        if (current.type != TOK_IDENT)
-        {
-            perr("multi-assign needs a variable name\n");
-            g_voidCall = true;
-            return true;
-        }
         names.push_back(current.strVal);
         advance();
-        Variant dv = Variant::makeNull();
-        bool hd = false;
-        if (parenForm && current.type == TOK_EQ)
-        {
-            advance();
-            dv = parseExpr(false);
-            hd = true;
-        }
-        defaults.push_back(dv);
-        hasDef.push_back(hd);
         if (current.type == TOK_COMMA) { advance(); continue; }
         break;
-    }
-    if (parenForm)
-    {
-        if (current.type != TOK_RPAREN)
-        {
-            perr("multi-assign needs ')' before '='\n");
-            g_voidCall = true;
-            return true;
-        }
-        advance();
-    }
-    if (current.type != TOK_EQ)
-    {
-        perr("multi-assign needs '='\n");
-        g_voidCall = true;
-        return true;
     }
     advance();   // 吃掉 =
 
@@ -6285,23 +6058,13 @@ bool Parser::tryMultiAssign()
     if (names.size() > 1 && vals.size() == 1 && vals[0].tag == Variant::TAG_ARRAY)
     {
         ArrayT &da = arrOf(vals[0]);
-        for (size_t k = 0; k < names.size(); k++)
+        if (da.size() < names.size())
         {
-            if (k < da.size())
-            {
-                finalVals.push_back(da[k]);
-                continue;
-            }
-            // 元素不够：有默认值的用默认值，没默认值的照原样报错
-            if (k < hasDef.size() && hasDef[k])
-            {
-                finalVals.push_back(defaults[k]);
-                continue;
-            }
             perr("multi-assign needs %d values, got %d\n", (int)names.size(), (int)da.size());
             g_voidCall = true;
             return true;
         }
+        for (size_t k = 0; k < names.size(); k++) finalVals.push_back(da[k]);
     }
     else
     {
