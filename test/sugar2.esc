@@ -1,0 +1,31 @@
+// 0.48.0：switch 裸 when、括号多重赋值与默认值、?. 链短路
+int x = 2
+print(switch (x) { when x > 1: "big" default: "small" })
+print(switch (x) { when x > 5: "huge" when x > 1: "big" default: "small" })
+print(switch (x) { case 2 when true: "two" default: "?" })
+print(switch (x) { case 9: "nine" default: "other" })
+switch x { when x > 1: print("stmt-when") default: print("stmt-small") }
+switch x { case 9: print("nine") when x > 1: print("stmt-when2") }
+
+array t = {1, 2}
+int a = 0
+int b = 0
+(a, b) = t
+print(str(a) + "," + str(b))
+int p = 0
+int q = 0
+int r = 0
+(p, q, r = 7) = {3, 4}
+print(str(p) + "," + str(q) + "," + str(r))
+int m = 0
+int n2 = 0
+(m, n2) = 10, 20
+print(str(m) + "," + str(n2))
+
+dict d = {"k": {7, 8}}
+print(str(d?.k[1]))
+print(str(null?.k[0]))
+print(str(null?.a.b.c[1].d))
+print(str(null?["x"][0]))
+dict? nd = null
+print(str(nd?["k"][0]))
