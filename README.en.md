@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.48.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.49.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -108,6 +108,19 @@ print(switch (p.x) { when p.x > 5: "big" default: "small" })
 int u = 0
 int v = 0
 (u, v = 9) = {1}                             # u gets 1, v falls back to the default 9
+
+# pipelines take user functions, function values, or a builtin on the right
+print(5 |> sqrt)                             # 2.2360679775
+print(100 |> sqrt |> sqrt(2))                # chained
+print({1, 2, 3} |> len)                      # 3
+
+# `match` also works as a statement; `_` is the wildcard pattern, `case` is optional
+match 42 {
+    1: print("one")
+    0..=99: print("in range")
+    _: print("other")
+}
+print(match 3 { 1: "one"  3: "three"  _: "other" })
 ```
 
 Exceptions use `Error` subclasses with `try` / `catch` / `finally`; `throw`, `defer`,
