@@ -48,9 +48,11 @@ function Push-WithRetry([string]$ref, [int]$times = 5) {
 }
 
 # ---------------- 1. 版本号 ----------------
-$cppPath = Join-Path $root 'esc\esc.cpp'
-$m = [regex]::Match([System.IO.File]::ReadAllText($cppPath), 'ESC_VERSION\s*=\s*"([^"]+)"')
-if (-not $m.Success) { throw "esc.cpp 里找不到 ESC_VERSION" }
+# 源码拆成了 esc\src\ 下的分片，ESC_VERSION 在 40_runtime.cpp 里；先找分片，找不到再退回单文件
+$verSrc = Join-Path $root 'esc\src\40_runtime.cpp'
+if (-not (Test-Path $verSrc)) { $verSrc = Join-Path $root 'esc\esc.cpp' }
+$m = [regex]::Match([System.IO.File]::ReadAllText($verSrc), 'ESC_VERSION\s*=\s*"([^"]+)"')
+if (-not $m.Success) { throw "找不到 ESC_VERSION（esc\src\40_runtime.cpp 与 esc\esc.cpp 都没有）" }
 $ver = $m.Groups[1].Value
 $tag = "v$ver"
 $zipName = "esc-$ver-win64.zip"

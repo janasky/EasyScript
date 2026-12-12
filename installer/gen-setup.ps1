@@ -1,7 +1,10 @@
 # 生成 EasyScript-setup.exe：自写 Win32 引导器，内嵌 dist\install-EasyScript.msi
 $ErrorActionPreference = 'Stop'
 $root = 'E:\code\lang\EasyScript'
-$ver = (Select-String -Path (Join-Path $root 'esc\esc.cpp') -Pattern 'ESC_VERSION = "([0-9.]+)"').Matches[0].Groups[1].Value
+# 源码拆成 esc\src\ 分片后 ESC_VERSION 在 40_runtime.cpp；没有分片就退回单文件
+$verSrc = Join-Path $root 'esc\src\40_runtime.cpp'
+if (-not (Test-Path $verSrc)) { $verSrc = Join-Path $root 'esc\esc.cpp' }
+$ver = (Select-String -Path $verSrc -Pattern 'ESC_VERSION = "([0-9.]+)"').Matches[0].Groups[1].Value
 $msi = Join-Path $root 'dist\install-EasyScript.msi'
 $out = Join-Path $root 'dist\EasyScript-setup.exe'
 if (-not (Test-Path $msi)) { throw '先跑 gen-msi.ps1 生成 msi' }

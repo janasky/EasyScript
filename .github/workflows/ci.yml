@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [master]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -228,3 +229,31 @@ jobs:
             40_runtime.cpp.gcov
             50_cli.cpp.gcov
           if-no-files-found: warn
+
+  # tag 推上来时（v0.x.y）把静态链接的 Linux 二进制直接挂到 Release 上：
+  # 本机没有 Linux 工具链，Windows 上又编不出来，这里借 CI 的 ubuntu runner 出包。
+  release-linux:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 编译静态 Linux 二进制
+        run: |
+          g++ esc/esc.cpp -o esc-linux -std=c++17 -O2 -pthread -static -static-libgcc -static-libstdc++
+          strip esc-linux
+          ./esc-linux -v
+          file esc-linux || true
+
+      - name: 挂到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          cp esc-linux "esc-$ver-linux-x64"
+          ls -l "esc-$ver-linux-x64"
+          gh release upload "$GITHUB_REF_NAME" "esc-$ver-linux-x64" --clobber
+          gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name'
