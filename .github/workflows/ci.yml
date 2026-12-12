@@ -200,11 +200,18 @@ jobs:
         run: |
           gcno=$(ls esc/*.gcno | head -1)
           gcov -b -c "$gcno" > cov.txt 2>&1 || true
-          head -20 cov.txt
-          line=$(grep -m1 'Lines executed' cov.txt || true)
-          echo "覆盖率：$line" >> "$GITHUB_STEP_SUMMARY"
-          pct=$(printf '%s' "$line" | sed -n 's/.*Lines executed:\([0-9.]*\)%.*/\1/p')
-          if [ -z "$pct" ]; then echo "拿不到行覆盖率"; exit 1; fi
+          # 源码在 esc/src 下分六片，gcov 会给每片单出一份 .gcov；
+          # 「Lines executed」第一行只是其中一片的局部数字，必须六片合起来算
+          hit=0; total=0
+          for b in 00_base 10_value 20_lexer 30_parser 40_runtime 50_cli; do
+            f="${b}.cpp.gcov"
+            if [ ! -f "$f" ]; then echo "缺 $f（分片改名了？）"; exit 1; fi
+            read -r h t < <(awk -F: 'NF>=3 { c=$1; gsub(/ /,"",c); if (c=="-") next; total++; if (c ~ /^[0-9]/) hit++ } END{ printf "%d %d\n", hit+0, total+0 }' "$f")
+            echo "  $b  $h / $t" | tee -a cov-summary.txt >> "$GITHUB_STEP_SUMMARY"
+            hit=$((hit+h)); total=$((total+t))
+          done
+          pct=$(awk -v h="$hit" -v t="$total" 'BEGIN{ if (t==0) print 0; else printf "%.2f", 100*h/t }')
+          echo "行覆盖率：$pct%（$hit / $total 行）" | tee -a cov-summary.txt >> "$GITHUB_STEP_SUMMARY"
           awk -v p="$pct" 'BEGIN{ if (p+0 < 72) { printf "行覆盖率 %.2f%% 低于 72%% 门槛\n", p+0; exit 1 } }'
 
       - name: 上传覆盖率报告
@@ -213,5 +220,11 @@ jobs:
           name: esc-coverage
           path: |
             cov.txt
-            esc.cpp.gcov
+            cov-summary.txt
+            00_base.cpp.gcov
+            10_value.cpp.gcov
+            20_lexer.cpp.gcov
+            30_parser.cpp.gcov
+            40_runtime.cpp.gcov
+            50_cli.cpp.gcov
           if-no-files-found: warn
