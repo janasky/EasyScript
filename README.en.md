@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.49.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.50.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -113,6 +113,9 @@ int v = 0
 print(5 |> sqrt)                             # 2.2360679775
 print(100 |> sqrt |> sqrt(2))                # chained
 print({1, 2, 3} |> len)                      # 3
+# if the left value has a method of that name, it is called as a method
+print({1, 2, 3} |> map(func(x) { return x * x }))   # [1, 4, 9]
+print({1, 2, 3} |> sum)                      # 6
 
 # `match` also works as a statement; `_` is the wildcard pattern, `case` is optional
 match 42 {
@@ -121,6 +124,9 @@ match 42 {
     _: print("other")
 }
 print(match 3 { 1: "one"  3: "three"  _: "other" })
+# one arm may list several patterns, destructuring can be mixed in
+print(match {1, 2} { {a, b}, "zz": a + b, _: 0 })       # 3
+print(match 5 { 1, 2, 3..=5: "small", _: "big" })       # small
 ```
 
 Exceptions use `Error` subclasses with `try` / `catch` / `finally`; `throw`, `defer`,

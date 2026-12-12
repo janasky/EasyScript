@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.49.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.50.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -50,7 +50,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.49.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.49.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.50.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.50.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -365,7 +365,7 @@ print(0 - a < a)      # true
 | 位运算 | `<< >> & \| ^ ~` |
 | 三元 | `cond ? a : b` · `cond ?: b`（Elvis：cond 是 null 才取 b） |
 | 空合并 | `a ?? b`（a 是 null 才取 b）· `a ??= b`（a 是 null 才写 b） |
-| 安全导航 | `o?.x` `o?.m(...)` `a?[i]`（`o` 是 null 时整段给 null，不报错，实参也不求值；链上任何一环是 null，后面的 `.x` / `[i]` / 调用一律跳过） |
+| 安全导航 | `o?.x` `o?.m(...)` `a?[i]`（`o` 是 null 时整段给 null，不报错，实参也不求值；链上任何一环是 null，后面的 `.x` / `[i]` / 调用一律跳过；写在**赋值左边**也照样短路：`n?.a = 5`、`n?.a.b = 1`、`n?.x += 1`、`n?.x ??= 5` 对 null 都是安静跳过） |
 | 类型判断 | `o is 类名`（子类也算，值是 1/0；`null` 恒为 0） |
 | 多重赋值 | `a, b = 1, 2` · `a, b = b, a`（右边全部算完再一起写）· `x, y = pair()`（右边是数组就按位置解构）· `(a, b) = pair()` · `(a, b = 9) = pair()`（元素不够用默认值） |
 | 管道 | `x \|> f`（等价 `f(x)`，可链式；右侧可带额外实参 `x \|> f(10)` → `f(x, 10)`；右侧可以是用户函数、函数值变量或内置函数 `5 \|> sqrt`） |
@@ -417,6 +417,23 @@ print(100 |> sqrt |> sqrt(2))   # 3.16227766017，逐级套
 print({1, 2, 3} |> len)      # 3
 print("abc" |> upper)        # ABC
 ```
+
+右边不是函数也行——左边的值有同名**方法**时按方法调（左边是接收者，不当实参），
+所以数组方法能一路串起来，不用写 `xs.map(f).filter(p)`：
+
+```esc
+array xs = {1, 2, 3}
+func sq(int x) -> int { return x * x }
+print(xs |> map(sq))                     # [1, 4, 9]
+print(xs |> filter(func(int x) { return x > 1 }))   # [2, 3]
+print(xs |> map(sq) |> len)              # 3
+print(xs |> sum)                         # 6
+```
+
+查找顺序是：用户自己写的函数（有函数体，覆盖内置名的也算）→ 左边值上的方法 →
+内置函数 / 函数表（含用户覆盖内置名的情况）→ 函数值变量。
+方法排在内置前面，是因为内置也注册在函数表里：`xs |> sum` 该按数组方法算，
+而不是拿内置的 `sum(arr)` 去凑。
 
 ### 0.41.0 新增库：window（开窗口）与 game（游戏服务）
 
@@ -945,6 +962,16 @@ match 3 {
 `_` 是**通配模式**，等价 `default`，但可以写在任意位置（前面已经有臂命中就跳过）。
 `case` 前缀可写可不写，`case 1:` 与 `1:` 完全等价，方便从 `switch` 迁过来：
 `switch` 语句里同样支持 `case _:` 兜底。
+
+一个臂能列**多个模式**（逗号分隔），任一命中即命中，解构也能混在列表里，
+绑定只来自真正命中的那个模式：
+
+```esc
+print(match {1, 2} { {a, b}, "zz": a + b, _: 0 })          # 3
+print(match {"k": 1} { {"k": v}, "zz": v, _: 0 })          # 1
+print(match {1, 2} { {a, b} if a > b: "desc", "x", "y": "lit", _: "?" })   # ?
+print(match 5 { 1, 2, 3..=5: "small", _: "big" })          # small
+```
 
 ### yield（惰性生成器）
 
@@ -2835,6 +2862,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 `test\dictorder.esc` 覆盖字典插入序（打印 / keys / values / items / foreach / map / filter / pick / omit / invert / clone / clear 后重填 / enum 顺序）；
 `test\matchyield.esc` 覆盖 `match` 表达式（多值、区间、`default`、无命中给 null）和 `yield`（函数 / 方法 / 静态方法 / lambda）；
 `test\sugar3.esc` 覆盖 0.49.0 的 `match` 语句版（臂体是 print / 块体）、`_` 通配、`case` 前缀、`switch` 的 `case _:`、管道接内置函数（`|>` + sqrt / len / upper）；`test\sugar3_error.esc` 是它的负例（`|>` 右侧不存在）。
+`test\sugar4.esc` 覆盖 0.50.0 的管道接方法（map / filter / sum / upper / 链式、对象方法）、`match` 一个臂列多个模式（含解构混排、绑定守卫混排、区间多值）、安全导航写侧短路（`n?.a = 5` / `n?.a.b = 1` / `n?.x += 1` / `n?.x ??= 5`）；`test\sugar4_error.esc` 是它的负例（`xs |> nosuch(1)`）。
 `test\nsclass.esc` 覆盖命名空间内的 class / struct / enum 隔离（全名访问、块内裸名、与全局同名类共存）；
 `test\generic_ok.esc` / `test\generic_mismatch_error.esc` 覆盖泛型实参一致性（同类型通过、`T` 收到 int 又收到 str 报错）；
 `test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；

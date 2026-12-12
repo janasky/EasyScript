@@ -6104,22 +6104,45 @@ Variant Parser::parseExpr(bool allowRange)
         }
         if (!g_exec) { v = Variant(0LL); continue; }
         bool pfound = false;
-        Variant pr = callFuncByName(pnm, pargs, pfound);
-        if (!pfound)
+        Variant pr;
+        size_t pfn = findFuncIndexCtx(pnm);
+        bool userBody = (pfn != funcs.size() && !funcs[pfn].body.empty());
+        // 顺序：用户自己写的函数（有函数体，含覆盖内置名的）→ 左边值上的方法 →
+        // 内置函数 / 函数表里的重载 → 函数值变量。
+        // 方法排在内置前面是因为内置也注册在 funcs 里：`xs |> sum` 该按数组方法算，
+        // 而不是拿内置 sum 去凑（对象上叫 sum 的方法同理）。
+        if (userBody) pr = callFuncByName(pnm, pargs, pfound);
+        if (!pfound && g_exec)
         {
-            Variant *pfs = findVarRef(pnm);
-            if (pfs && pfs->tag == Variant::TAG_FUNC) pr = invokeFuncValueArgs(*pfs, pargs, pfound);
+            std::vector<Variant> margs(pargs.begin() + 1, pargs.end());
+            Variant recv = v;
+            bool mok = false;
+            Variant mr;
+            if (v.tag == Variant::TAG_ARRAY) mr = applyArrayMethod(pnm, &recv, margs, mok);
+            else if (v.tag == Variant::TAG_STR) mr = applyStrMethod(pnm, &recv, margs, mok);
+            else if (v.tag == Variant::TAG_DICT) mr = applyDictMethod(pnm, &recv, margs, mok);
+            else if (v.tag == Variant::TAG_OBJ)
+            {
+                bool ofound = false;
+                mr = callMethodOn(std::get<ObjT>(v.data).type, pnm, &recv, margs, ofound);
+                mok = ofound;
+            }
+            if (mok) { pr = mr; pfound = true; }
         }
-        // 内置函数也能接管道：5 |> sqrt、xs |> len、x |> pow(2)
-        if (!pfound && findFuncIndexCtx(pnm) == funcs.size() &&
-            (isBuiltinName(pnm) || isCastName(pnm)))
+        if (!pfound && pfn != funcs.size()) pr = callFuncByName(pnm, pargs, pfound);
+        if (!pfound && (isBuiltinName(pnm) || isCastName(pnm)))
         {
             pr = callBuiltin(pnm, pargs);
             pfound = true;
         }
         if (!pfound)
         {
-            perr("%s is not a function (|>)\n", pnm.c_str());
+            Variant *pfs = findVarRef(pnm);
+            if (pfs && pfs->tag == Variant::TAG_FUNC) pr = invokeFuncValueArgs(*pfs, pargs, pfound);
+        }
+        if (!pfound)
+        {
+            perr("%s is not a function or method (|>)\n", pnm.c_str());
             v = Variant::makeNull();
             continue;
         }
