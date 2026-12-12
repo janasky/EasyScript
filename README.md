@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.47.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.46.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -50,7 +50,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.47.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.47.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.46.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.46.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -369,7 +369,6 @@ print(0 - a < a)      # true
 | 类型判断 | `o is 类名`（子类也算，值是 1/0；`null` 恒为 0） |
 | 多重赋值 | `a, b = 1, 2` · `a, b = b, a`（右边全部算完再一起写）· `x, y = pair()`（右边是数组就按位置解构） |
 | 管道 | `x \|> f`（等价 `f(x)`，可链式；右侧可带额外实参 `x \|> f(10)` → `f(x, 10)`） |
-| 非破坏更新 | `o with {字段 = 值}` · `d with {"键": 值}`（返回副本，原对象不变，可链式） |
 | 赋值 | `= += -= *= /= %= ??= <<= >>= &= \|= ^=` |
 | 自增 | 后缀 `i++` `i--`（先用再加）和前缀 `++i` `--i`（先加再用）都支持 |
 | 取址/解引用 | `&x` `*p` |
@@ -595,31 +594,11 @@ print({...x, 3})        # [1, 2, 3]
 print({..."ab", "c"})   # [a, b, c]
 ```
 
-推导式：单变量给元素，双变量给「下标（字典是键）+ 值」，后面可以跟 `if` 过滤，源可以是数组、字典或字符串：
+推导式（只支持单变量）：
 
 ```esc
-print({x * 2 for x in 0..4})                   # [0, 2, 4, 6]
-print({x for x in 0..8 if x % 2 == 0})         # [0, 2, 4, 6]
-print({k + "=" + str(v) for k, v in d})        # [a=1, b=2]
-print({i + ":" + str(x) for i, x in {5, 6}})   # [0:5, 1:6]
-print({c for c in "abc" if c != "b"})          # [a, c]
-print({{y * 2 for y in {1, 2}} for z in {1}})  # 嵌套：[[2, 4]]
-```
-
-循环变量只在推导式内部有效，外层同名变量跑完还是原值：
-
-```esc
-int x = 99
-print({x + 1 for x in {1, 2, 3}})   # [2, 3, 4]
-print(x)                            # 99
-```
-
-`with` 拿一份副本改字段/键，原对象不动（对象只能改已有字段，字典可以新增键，可以连着写）：
-
-```esc
-Pt q = p with {x = 9}          # 新对象，p 还是原样
-dict d2 = d with {"c": 3}      # 新字典，d 还是原样
-Pt r = p with {x = 1} with {y = 2}
+print({x * 2 for x in 0..4})    # [0, 2, 4, 6]
+print({c for c in "abc"})       # [a, b, c]
 ```
 
 类这里补了几种写法：嵌套类（登记成 `Outer.Inner`）、`abstract func` 抽象方法、

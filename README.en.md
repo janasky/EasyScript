@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.47.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.46.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -87,18 +87,6 @@ class Box<T> {
 import "math.esc" as m
 import codec
 print(m.sqrt(16.0))
-
-# comprehensions: optional `if` filter, two variables give index/key + value,
-# the source may be an array, a dict or a string (loop vars never leak outside)
-dict d = {"a": 1, "b": 2}
-print({k + "=" + str(v) for k, v in d})      # [a=1, b=2]
-print({x for x in 0..8 if x % 2 == 0})       # [0, 2, 4, 6]
-
-# non-destructive update: `with` returns a copy and leaves the original alone
-dict d2 = d with {"c": 3}
-class Pt { int x = 1 }
-Pt p = Pt()
-Pt q = p with {x = 9}                        # q.x is 9, p.x stays 1
 ```
 
 Exceptions use `Error` subclasses with `try` / `catch` / `finally`; `throw`, `defer`,

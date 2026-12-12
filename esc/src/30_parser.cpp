@@ -2703,16 +2703,11 @@ Variant Parser::parseAtom()
                 else if (pdepth == 0 && current.type == TOK_FOR) { sawFor = true; break; }
                 advance();
             }
-            std::string cName, cName2;
+            std::string cName;
             if (sawFor)
             {
                 advance();   // for
                 if (current.type == TOK_IDENT) { cName = current.strVal; advance(); }
-                if (current.type == TOK_COMMA)   // for k, v in d：两个循环变量
-                {
-                    advance();
-                    if (current.type == TOK_IDENT) { cName2 = current.strVal; advance(); }
-                }
                 if (current.type != TOK_IN) sawFor = false;
             }
             lex.restore(ps);
@@ -2720,23 +2715,8 @@ Variant Parser::parseAtom()
             rollbackRecord();
             if (sawFor && !cName.empty())
             {
-                bool two = !cName2.empty();
-                size_t baseSz = (frames.empty() ? scope.size() : frames.back().size());
-                // 循环变量可能和外层同名（{x + 1 for x in xs} 里 x 已经存在）：
-                // 先把外层的名字和值记下来，推导式跑完原样放回去，外层不被改
-                bool has1 = false, has2 = false;
-                size_t sIdx1 = 0, sIdx2 = 0;
-                Variant sv1, sv2;
-                {
-                    std::vector<Var> &tbl = frames.empty() ? scope : frames.back();
-                    for (size_t si = 0; si < tbl.size(); si++)
-                    {
-                        if (tbl[si].name == cName) { has1 = true; sIdx1 = si; sv1 = varValue(tbl[si]); }
-                        if (two && tbl[si].name == cName2) { has2 = true; sIdx2 = si; sv2 = varValue(tbl[si]); }
-                    }
-                }
+                size_t baseSz = frames.empty() ? 0 : frames.back().size();
                 declareLocal(cName, Variant(0LL));   // 占位，让 body 里的 cName 不报 undefined
-                if (two) declareLocal(cName2, Variant(0LL));
                 std::vector<Token> cbody;
                 bool savedRec4 = lex.recording;
                 bool savedG4 = g_exec;
@@ -2749,79 +2729,37 @@ Variant Parser::parseAtom()
                 lex.recFrames.pop_back();
                 if (current.type == TOK_FOR) advance();
                 if (current.type == TOK_IDENT) advance();
-                if (two && current.type == TOK_COMMA)
-                {
-                    advance();
-                    if (current.type == TOK_IDENT) advance();
-                }
                 if (current.type == TOK_IN) advance();
                 Variant cit = parseExpr();
-                // 可选过滤条件：{x for x in xs if x > 0}
-                std::vector<Token> ccond;
-                bool hasCond = false;
                 skipNewlines();
-                if (current.type == TOK_IF)
-                {
-                    advance();
-                    hasCond = true;
-                    bool sRec5 = lex.recording;
-                    bool sG5 = g_exec;
-                    lex.recFrames.push_back(&ccond);
-                    lex.recording = true;
-                    g_exec = false;
-                    parseExpr();
-                    g_exec = sG5;
-                    lex.recording = sRec5;
-                    lex.recFrames.pop_back();
-                    skipNewlines();
-                }
                 if (current.type == TOK_RBRACE) advance();
                 ArrayT couts;
-                // 单变量：a 就是元素；两个变量：a = 下标/键，b = 值
-                auto cEmit = [&](Variant a, Variant b) {
-                    // body 是表达式，不会声明新变量，每轮只要把循环变量重写一遍
-                    if (!frames.empty()) frames.back().resize(baseSz);
-                    declareLocal(cName, a);
-                    if (two) declareLocal(cName2, b);
-                    if (hasCond)
-                    {
-                        bool okc = false;
-                        Variant cv = evalTokenExpr(ccond, okc);
-                        if (!okc || !isTruthy(cv)) return;
-                    }
-                    bool okd = false;
-                    Variant one = evalTokenExpr(cbody, okd);
-                    if (okd) couts.push_back(one);
-                };
                 if (cit.tag == Variant::TAG_ARRAY)
                 {
                     ArrayT csrc = arrCopy(cit);
                     for (size_t ck = 0; ck < csrc.size(); ck++)
-                        cEmit(two ? Variant((long long)ck) : csrc[ck], csrc[ck]);
-                }
-                else if (cit.tag == Variant::TAG_DICT)
-                {
-                    DictT cd = dictOf(cit);
-                    for (auto &kv : cd)
-                        cEmit(Variant(kv.first), kv.second);
+                    {
+                        if (!frames.empty()) frames.back().resize(baseSz);
+                        declareLocal(cName, csrc[ck]);
+                        bool okd = false;
+                        Variant one = evalTokenExpr(cbody, okd);
+                        if (okd) couts.push_back(one);
+                    }
                 }
                 else if (cit.tag == Variant::TAG_STR)
                 {
                     std::string cs = std::get<std::string>(cit.data);
                     for (size_t ck = 0; ck < cs.size(); ck++)
                     {
-                        Variant ch = Variant::makeChar(std::string(1, cs[ck]));
-                        cEmit(two ? Variant((long long)ck) : ch, ch);
+                        if (!frames.empty()) frames.back().resize(baseSz);
+                        declareLocal(cName, Variant::makeChar(std::string(1, cs[ck])));
+                        bool okd = false;
+                        Variant one = evalTokenExpr(cbody, okd);
+                        if (okd) couts.push_back(one);
                     }
                 }
-                else perr("comprehension needs an array, dict or string to iterate\n");
+                else perr("comprehension needs an array or string to iterate\n");
                 if (!frames.empty()) frames.back().resize(baseSz);
-                else if (scope.size() > baseSz) scope.resize(baseSz);   // 顶层推导：循环变量不留痕
-                {
-                    std::vector<Var> &tbl = frames.empty() ? scope : frames.back();
-                    if (has1 && sIdx1 < tbl.size() && tbl[sIdx1].name == cName) varAssign(tbl[sIdx1], sv1);
-                    if (has2 && sIdx2 < tbl.size() && tbl[sIdx2].name == cName2) varAssign(tbl[sIdx2], sv2);
-                }
                 return Variant(couts);
             }
         }
@@ -4930,62 +4868,6 @@ Variant Parser::parsePostfix(Variant v, Variant *root)
 {
     while (true)
     {
-        // 非破坏更新：p with { x = 9 }（对象）/ d with {"k": v}（字典）
-        // 复制一份再改，原来的变量不动——「改一个字段、其余照旧」不用手写一堆赋值
-        if (current.type == TOK_IDENT && current.strVal == "with" &&
-            (v.tag == Variant::TAG_OBJ || v.tag == Variant::TAG_DICT))
-        {
-            advance();
-            if (current.type != TOK_LBRACE)
-            {
-                perr("need '{' after with\n");
-                return v;
-            }
-            advance();
-            bool isObj = (v.tag == Variant::TAG_OBJ);
-            DictT nf;
-            if (isObj) nf = std::get<ObjT>(v.data).fields;   // 浅拷贝字段表（数组/字典字段仍是共享引用）
-            else nf = dictOf(v);
-            while (current.type != TOK_RBRACE && current.type != TOK_EOF)
-            {
-                skipNewlines();
-                if (current.type == TOK_RBRACE) break;
-                std::string key;
-                if (current.type == TOK_IDENT) { key = current.strVal; advance(); }
-                else if (current.type == TOK_STRING) { key = current.strVal; advance(); }
-                else
-                {
-                    perr("need a field name or key inside with\n");
-                    break;
-                }
-                if (current.type == TOK_EQ) advance();
-                else if (current.type == TOK_COLON) advance();
-                else
-                {
-                    perr("need = or ':' after %s in with\n", key.c_str());
-                    break;
-                }
-                Variant nv2 = parseExpr();
-                if (isObj && nf.find(key) == nf.end())
-                {
-                    perr("%s.%s is not a field\n", std::get<ObjT>(v.data).type.c_str(), key.c_str());
-                    break;
-                }
-                nf[key] = nv2;
-                skipNewlines();
-                if (current.type == TOK_COMMA) advance();
-            }
-            if (current.type != TOK_RBRACE) perr("missing } in with\n");
-            else advance();
-            if (isObj)
-            {
-                ObjT o = std::get<ObjT>(v.data);
-                o.fields = std::move(nf);
-                v = Variant(std::move(o));
-            }
-            else v = Variant::makeDict(std::move(nf));
-            continue;
-        }
         // 函数值后面跟 '('：当成调用（g(1)，g 是 lambda 或函数名）
         if (current.type == TOK_LPAREN && v.tag == Variant::TAG_FUNC)
         {
