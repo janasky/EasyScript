@@ -52,6 +52,32 @@
           ]
         },
         {
+          "comment": "f\"...\"：${expr} 和 {expr} 都插值",
+          "name": "string.quoted.double.f.esc",
+          "begin": "[fF]\"",
+          "end": "\"",
+          "beginCaptures": { "0": { "name": "storage.type.string-prefix.esc" } },
+          "patterns": [
+            { "name": "constant.character.escape.esc", "match": "\\\\." },
+            {
+              "name": "meta.interpolation.esc",
+              "begin": "\\$\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc" } },
+              "patterns": [ { "include": "source.esc" } ]
+            },
+            {
+              "name": "meta.interpolation.esc",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc" } },
+              "patterns": [ { "include": "source.esc" } ]
+            }
+          ]
+        },
+        {
           "name": "string.quoted.double.esc",
           "begin": "([fFrR])?\"",
           "end": "\"",

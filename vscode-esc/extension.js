@@ -240,10 +240,40 @@ function parseImportLine(text) {
   return { raw: (m[1] || m[2] || m[3] || '').trim(), alias: m[4] || '' };
 }
 
-// 路径规则跟 esc 一致：绝对路径直接认；否则依次试 workspace 根、当前文件目录、以及各自的 lib/
+// ~/.esc/pkg（esc --add 装的包）
+function pkgRootDir() {
+  const home = os.homedir ? os.homedir() : (process.env.USERPROFILE || process.env.HOME || '');
+  return home ? path.join(home, '.esc', 'pkg') : '';
+}
+
+// import "pkg:名字[/子路径][@版本]" → ~/.esc/pkg/<名字>/<版本>/ 里的文件（和 esc 的 resolvePkgImport 一致）
+function resolvePkgFile(raw) {
+  const rest = raw.replace(/\\/g, '/').slice(4).replace(/^\/+/, '');
+  const segs = rest.split('/');
+  let name = (segs[0] || '').split('@')[0];
+  if (!name) return null;
+  const sub = segs.slice(1).join('/').split('@')[0];
+  const base = path.join(pkgRootDir(), name);
+  let vers = [];
+  try {
+    vers = fs.readdirSync(base).filter(v => { try { return fs.statSync(path.join(base, v)).isDirectory(); } catch (e) { return false; } });
+  } catch (e) { return null; }
+  vers.sort((a, b) => (a === 'latest' ? -1 : b === 'latest' ? 1 : a < b ? 1 : -1));
+  const rel = sub || (name + '.esc');
+  for (const v of vers) {
+    for (const c of [rel, rel + '.esc', path.join('lib', rel), path.join('lib', rel + '.esc'), path.join('src', rel), path.join('src', rel + '.esc')]) {
+      const f = path.join(base, v, c);
+      try { if (fs.existsSync(f) && fs.statSync(f).isFile()) return f; } catch (e) { }
+    }
+  }
+  return null;
+}
+
+// 路径规则跟 esc 一致：绝对路径直接认；pkg: 走 ~/.esc/pkg；否则依次试 workspace 根、当前文件目录、以及各自的 lib/
 function resolveImportFile(doc, raw) {
   if (!raw) return null;
   const norm = raw.replace(/\\/g, '/');
+  if (/^pkg:/i.test(norm.trim())) return resolvePkgFile(norm.trim());
   const roots = [];
   for (const f of vscode.workspace.workspaceFolders || []) roots.push(f.uri.fsPath);
   roots.push(path.dirname(doc.uri.fsPath));
@@ -258,10 +288,15 @@ function resolveImportFile(doc, raw) {
   return null;
 }
 
-// 一个模块文件对应的命名空间名（文件名去掉 .esc）
+// 一个模块文件对应的命名空间名（文件名去掉 .esc；pkg: 取包名/子路径末段）
 function moduleNameOf(raw) {
   if (!raw) return '';
-  return path.basename(raw.replace(/\\/g, '/')).replace(/\.esc$/i, '');
+  const s = raw.replace(/\\/g, '/').trim();
+  if (/^pkg:/i.test(s)) {
+    const tail = s.slice(4).split('/').filter(Boolean).pop() || '';
+    return tail.split('@')[0].replace(/\.esc$/i, '');
+  }
+  return path.basename(s).replace(/\.esc$/i, '');
 }
 
 // 一个 .esc 文件里「顶层」的定义（缩进为 0 的才算）
@@ -1040,6 +1075,11 @@ function activate(context) {
               mods.push({ file, list: moduleExports(file) });
             }
             for (const s of namespaceMembers(doc, owner)) mods.push({ file: '', list: [Object.assign({}, s, { detail: s.detail, extra: 'namespace ' + owner })] });
+            // 兜底：import 没写全/路径没解析到时，名字等于某个内置库就直接补那个库
+            if (!mods.length && LIB_MODULES.indexOf(owner) >= 0) {
+              const f = resolveImportFile(doc, 'lib/' + owner + '.esc');
+              if (f) mods.push({ file: f, list: moduleExports(f) });
+            }
 
             const items = [];
             const seen = new Set();

@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.42.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.42.1</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.42.0-win64.zip">下载 esc-0.42.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.42.1-win64.zip">下载 esc-0.42.1-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -319,9 +319,10 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
 
+        <div class="card"><span class="tag">语法</span><h4>0.42.1：f-string 也认 ${}</h4><p><span><code>f"${n}"</code> 和 <code>f"{n}"</code> 现在等价（以前会多输出一个 <code>$</code>），<code>f"${n:05d}"</code> 格式说明符照用，<code>\${n}</code> 输出字面 <code>${n}</code>。编辑器侧：<code>import "pkg:名字"</code> 的包也能 <code>包名.</code> 补全，import 写漏时内置库名自动兜底。</span></p></div>
         <div class="card"><span class="tag">类型</span><h4>0.42.0：decimal 任意精度小数</h4><p><span><code>1.5m</code> 字面量、<code>decimal("1.25")</code> 转换；加减乘除全程精确（<code>0.1m + 0.2m</code> 就是 <code>0.3</code>，<code>1m / 3m</code> 18 位小数），和 int 混算仍是 decimal，和 float 混算退回 float。</span></p></div>
         <div class="card"><span class="tag">语法</span><h4>0.41.7：limit 与 def</h4><p><span><code>limit(x --&gt; 2, (x*x-4)/(x-2))</code> 数值极限（左右各两层采样 + Richardson 外推，左右不等 / 发散分别报错），<code>def sq(x) = x*x</code> 一行定义函数。新记号 <code>--&gt;</code> 与 lambda 的 <code>-&gt;</code> 不冲突。</span></p></div>
-        <div class="card"><span class="tag">内建</span><h4>0.41.6：精确整数</h4><p><span><code>factorial fac gcd lcm comb binom perm isPrime nextPrime</code></span> 走 BigInt 的阶乘 / 组合 / 排列 / 素数判定，<code>fac(100)</code> 的 158 位一位不差。</p></div>
+        <div class="card"><span class="tag">内建</span><h4>0.41.6：精确整数</h4><p><span><code>factorial fac gcd lcm comb binom perm isPrime nextPrime</code> 走 BigInt 的阶乘 / 组合 / 排列 / 素数判定，<code>fac(100)</code> 的 158 位一位不差。</span></p></div>
         <div class="card"><span class="tag">内建</span><h4>0.41.5：对数与指数</h4><p><span><code>ln log log2 log10 exp cbrt</code> 走 C 运行时；<code>log(x)</code> 是常用对数，<code>log(x, 底)</code> 是任意底；<code>lib/math.esc</code> 里同名脚本实现仍保留（<code>m.ln</code> 这类命名空间调用照旧可用），但推荐直接用全局内建：<code>pow(2, 0.5)</code> 只有内建支持。</span></p></div>
     <div class="card"><span class="tag">内建</span><h4>0.41.4：三角函数</h4><p><span><code>sin cos tan asin acos atan atan2 hypot</code> 直接走 C 运行时，弧度制，<code>asin/acos</code> 越界报错。</span></p></div>
     <div class="card"><span class="tag">诊断</span><h4>0.41.3：试跑不再刷屏</h4><p><span>同一 行:列:消息 只报一次、上限 80 条；<code>input()</code> 调 8 次即刹；扩展按注册表 Path 兜底找解释器。</span></p></div>
@@ -486,11 +487,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
   <section id="download">
     <h2>Download</h2>
     <div class="dl">
-      <h3>esc-0.42.0-win64.zip</h3>
+      <h3>esc-0.42.1-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.42.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.42.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.42.1-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.42.1" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

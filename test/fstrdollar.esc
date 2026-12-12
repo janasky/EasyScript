@@ -1,0 +1,17 @@
+# f"..." 里 ${expr} 和 {expr} 等价；\${ 输出字面 ${
+int a = 2
+str b = "hi"
+print(f"{a}")
+print(f"${a}")
+print(f"x=${a} y=${b}")
+print(f"${a + 3}")
+print(f"${a:>4}|")
+print(f"\${a}")
+print(f"${b}!")
+print(f"{{lit}} ${a}")
+print(f"${a}${b}")
+print(f"$")
+float d = 0.5m
+print(f"${d}")
+print(f"${1m / 3m}")
+print("plain ${a} and {a}")

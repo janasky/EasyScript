@@ -20134,6 +20134,18 @@ std::string resolveFString(const std::string &raw)
     int n = (int)raw.size();
     while (i < n)
     {
+        // f"${x}" 和 f"{x}" 等价：$ 只是装饰，跳过它；\${ 输出字面 ${
+        if (raw[i] == '\\' && i + 2 < n && raw[i + 1] == '$' && raw[i + 2] == '{')
+        {
+            out += "${";
+            i += 3;
+            continue;
+        }
+        if (raw[i] == '$' && i + 1 < n && raw[i + 1] == '{')
+        {
+            i++;
+            continue;
+        }
         if (raw[i] == '{')
         {
             if (i + 1 < n && raw[i + 1] == '{')
@@ -21174,7 +21186,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.42.0";
+static const char *ESC_VERSION = "0.42.1";
 
 static void printUsage()
 {

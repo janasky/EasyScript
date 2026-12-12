@@ -295,6 +295,34 @@ function labelsAt(lines, line, ch, file) {
   ok(ls2.indexOf('Hidden') < 0, '模块写了 export 就不漏私有符号');
 }
 
+// 5.5b import "pkg:名字" → ~/.esc/pkg 里装的包也要能补全
+{
+  const fs = require('fs');
+  const home = fs.mkdtempSync(pathMod.join(require('os').tmpdir(), 'escpkg-'));
+  const dir = pathMod.join(home, '.esc', 'pkg', 'demo', 'latest');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(pathMod.join(dir, 'demo.esc'),
+    'func hello() -> int { return 1 }\nclass Box {\n    int w = 0\n}\n');
+  const oldU = process.env.USERPROFILE, oldH = process.env.HOME;
+  process.env.USERPROFILE = home; process.env.HOME = home;
+  try {
+    const ls = labelsAt(['import "pkg:demo"', 'demo.'], 1, 5);
+    ok(ls.indexOf('hello') >= 0 && ls.indexOf('Box') >= 0, 'pkg:demo → ' + ls.join(','));
+    const ls2 = labelsAt(['import pkg:demo as d', 'd.'], 1, 2);
+    ok(ls2.length > 0, 'pkg 裸写 + 别名 d. 有 ' + ls2.length + ' 项');
+  } finally {
+    if (oldU === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldU;
+    if (oldH === undefined) delete process.env.HOME; else process.env.HOME = oldH;
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch (e) { }
+  }
+}
+
+// 5.5c 没写 import / 路径解析不到时，名字等于内置库就兜底补那个库
+{
+  const ls = labelsAt(['math.'], 0, 5);
+  ok(ls.indexOf('abs') >= 0 && ls.indexOf('PI') >= 0, '裸 math. 兜底到 lib/math: ' + ls.slice(0, 6).join(','));
+}
+
 // 5.6 认不出的 owner 不弹关键字（免得打岔）
 {
   const ls = labelsAt(['foo.'], 0, 4);
