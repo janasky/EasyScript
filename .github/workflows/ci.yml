@@ -102,12 +102,13 @@ jobs:
 
       - name: 性能护栏（标准循环 30 万轮空转）
         run: |
-          start=$(date +%s%3N)
-          out=$(./esc/esc bench/loop.esc)
-          ms=$(( $(date +%s%3N) - start ))
-          echo "bench/loop.esc -> $out（${ms} ms）"
-          [ "$out" = "0" ] || { echo "护栏脚本输出不对：$out"; exit 1; }
-          [ "$ms" -le 700 ] || { echo "标准循环 30 万轮 ${ms} ms，超过 700 ms 上限（for 快路径退化了？）"; exit 1; }
+          out=$(./esc/esc --time bench/loop.esc)
+          echo "$out"
+          ms=$(echo "$out" | sed -n 's/.*\[time\] \([0-9.]*\) ms.*/\1/p')
+          first=$(echo "$out" | head -1)
+          [ "$first" = "0" ] || { echo "护栏脚本输出不对：$first"; exit 1; }
+          [ -n "$ms" ] || { echo "拿不到耗时"; exit 1; }
+          awk -v m="$ms" 'BEGIN{ if (m+0 > 700) { printf "标准循环 30 万轮 %.1f ms，超过 700 ms 上限（for 快路径退化了？）\n", m+0; exit 1 } }'
 
       - name: 跑一个示例脚本（冒烟）
         run: ./esc/esc code/sort.esc
@@ -136,12 +137,13 @@ jobs:
 
       - name: 性能护栏（标准循环 30 万轮空转）
         run: |
-          start=$(date +%s%3N)
-          out=$(./esc/esc bench/loop.esc)
-          ms=$(( $(date +%s%3N) - start ))
-          echo "bench/loop.esc -> $out（${ms} ms）"
-          [ "$out" = "0" ] || { echo "护栏脚本输出不对：$out"; exit 1; }
-          [ "$ms" -le 700 ] || { echo "标准循环 30 万轮 ${ms} ms，超过 700 ms 上限（for 快路径退化了？）"; exit 1; }
+          out=$(./esc/esc --time bench/loop.esc)
+          echo "$out"
+          ms=$(echo "$out" | sed -n 's/.*\[time\] \([0-9.]*\) ms.*/\1/p')
+          first=$(echo "$out" | head -1)
+          [ "$first" = "0" ] || { echo "护栏脚本输出不对：$first"; exit 1; }
+          [ -n "$ms" ] || { echo "拿不到耗时"; exit 1; }
+          awk -v m="$ms" 'BEGIN{ if (m+0 > 700) { printf "标准循环 30 万轮 %.1f ms，超过 700 ms 上限（for 快路径退化了？）\n", m+0; exit 1 } }'
 
       - name: 跑一个示例脚本（冒烟）
         run: ./esc/esc code/sort.esc
