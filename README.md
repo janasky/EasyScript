@@ -1,6 +1,8 @@
 # EasyScript
 
-一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
+一个用 C++17 写的脚本语言。解释器是单文件形态的：`esc/src/` 下六个分片按顺序拼成同一个编译单元（`esc/esc.cpp` 就是那几行 include），
+`tools/merge-esc.ps1` 能把它们合并回一份 2.3 万行的 `esc.cpp` —— 发布 zip 里带的就是合并版，`esc --build` 编的也是它。
+不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
 当前版本 `0.44.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
@@ -130,12 +132,16 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 
 ```
 EasyScript/
-├─ esc/            解释器：esc.cpp（唯一源码）、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
+├─ esc/            解释器：esc.cpp（unity build 入口）+ src/ 下 6 个分片、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
+│  └─ src/         00_base（头文件/诊断/Token）、10_value（Variant/BigInt/GC/帧/类类型）、20_lexer、30_parser、40_runtime（执行/内置/包）、50_cli（LSP/命令行）
+├─ tools/          merge-esc.ps1（把 6 个分片合并回单文件，zip 里带的就是合并版）
 ├─ lib/            38 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）
-├─ test/           186 个用例（141 正常 + 45 个 _error 负例）；baseline/ 是期望输出（139 个）；_mods/ 是 import 用的辅助模块
+├─ test/           190 个用例（145 正常 + 45 个 _error 负例）；baseline/ 是期望输出；_mods/ 是 import 用的辅助模块
+├─ fuzz/           随机程序生成器（gen.js）与 Windows/Linux 驱动（run.ps1 / run.sh）
+├─ lsp/            语言服务器冒烟测试（test-lsp.ps1 / test-lsp.sh）
 ├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
-├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.5.vsix
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.20.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
 └─ run_all.ps1     真正的跑测逻辑，结果写 _run\
 ```

@@ -9,7 +9,28 @@
 | macOS | `esc/build.sh` | Xcode 命令行工具（`xcode-select --install`） |
 
 `-pthread` 在 Linux/macOS 上必须加：生成器的惰性 yield 用 `ucontext` 切栈，主逻辑跑在 256MB 栈的线程里。
-回归：Windows 用 `run_all.ps1`，Linux/macOS 用 `./run_all.sh`（同样 144 个用例、同样判法）。
+回归：Windows 用 `run_all.ps1`，Linux/macOS 用 `./run_all.sh`（同样 190 个用例、同样判法）。
+
+## 源码怎么分的
+
+`esc\esc.cpp` 现在只是 unity build 入口，真正的代码在 `esc\src\` 下，按顺序拼进同一个编译单元：
+
+| 文件 | 内容 |
+|---|---|
+| `00_base.cpp` | 头文件、中文错误文案表、`Token`、`DiagItem`、Prof 计时 |
+| `10_value.cpp` | `Variant`/`BigInt`/`DictT`/`ObjT`、环回收器、调用帧、函数与类类型、生成器 fiber |
+| `20_lexer.cpp` | 词法分析、字节码读写 |
+| `30_parser.cpp` | `Parser` 类（语法 + 执行主体） |
+| `40_runtime.cpp` | 循环体快路径、内置函数、包/模块管理 |
+| `50_cli.cpp` | `esc --lsp`、`escMain`、`main` |
+
+顺序不能改——每个文件都用到前面文件里的类型和全局变量。编译命令不变（还是编 `esc\esc.cpp` 这一个文件）。
+要一份单文件源码（给别人拷、或者塞进只有单个文件的工程）：
+
+```powershell
+.\tools\merge-esc.ps1                      # 生成 dist\esc-merged.cpp
+.\tools\merge-esc.ps1 -Check               # 只校验：6 个分片合并后行数/字节稳定
+```
 
 ## 把脚本打成独立 exe
 

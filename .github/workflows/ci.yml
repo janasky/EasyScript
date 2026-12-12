@@ -26,6 +26,12 @@ jobs:
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "编译器: $bin"
 
+      - name: 源码分片合并自检（六个分片 → 单文件，行数/字节稳定）
+        shell: pwsh
+        run: |
+          ./tools/merge-esc.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { throw "源码分片合并出来的单文件不对" }
+
       - name: 编译 esc
         shell: pwsh
         run: |

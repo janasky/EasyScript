@@ -12,6 +12,11 @@
 - fuzz：`fuzz/gen.js` 按模板随机生成合法形态的 `.esc`（含越界、缺键、除零这类边界语料），`fuzz/run.ps1`（Windows）/ `fuzz/run.sh`（Linux·macOS）批量跑，只判「崩没崩 / 挂没挂」。本机 50 个样本 0 崩溃 0 超时，Linux 60 个样本同样干净。CI 三个平台都挂了这一步。
 - 覆盖率：CI 新增 `coverage` job，`-O0 --coverage` 编一份跑全量用例 + 30 个 fuzz 样本，gcov 出行/分支覆盖率并写进 job 摘要，行覆盖率门槛 72%（当前 76.28%，14,419 行）。
 - 版本号 0.44.0。
+- 源码组织（无行为变化）：`esc/esc.cpp` 2.3 万行拆成 `esc/src/` 下六个分片（`00_base` / `10_value` / `20_lexer` / `30_parser` / `40_runtime` / `50_cli`），
+  `esc/esc.cpp` 变成只写 6 行 `#include` 的 unity build 入口，编译命令不变。`tools/merge-esc.ps1` 能把分片合并回单文件
+  （`-Check` 校验行数与字节稳定），发布 zip 里的 `esc.cpp` 由它生成，`esc --build` 拿到的仍是单文件。
+  切分方式是无损的：合并结果与原 825,822 字节源码逐字节一致；`esc/esc.cpp` 入口编出的 exe（4,345,197 字节）与合并版编出的
+  exe 大小完全相同，190 个用例、IR 8/8、LSP 10/10 全部照旧通过。
 
 ## 0.43.0 — 2026-12-12
 

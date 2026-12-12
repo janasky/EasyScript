@@ -134,8 +134,12 @@ if (-not $DryRun) {
     if (Test-Path '.\lib') { Copy-Item '.\lib' $stage -Recurse }
     if (Test-Path '.\examples') { Copy-Item '.\examples' (Join-Path $stage 'examples') -Recurse }
     # code\ 是本地实验脚本目录（不进 git），不打进包里
-    # esc --build 要拿它现编 exe，没这个文件打包功能对下载用户就是废的
-    if (Test-Path '.\esc\esc.cpp') { Copy-Item '.\esc\esc.cpp' $stage }
+    # esc --build 要拿它现编 exe，没这个文件打包功能对下载用户就是废的。
+    # esc\esc.cpp 现在只是 unity build 入口，包里要给合并好的单文件版本。
+    if (Test-Path '.\tools\merge-esc.ps1') {
+        & (Join-Path $root 'tools\merge-esc.ps1') -Out (Join-Path $stage 'esc.cpp') | Out-Null
+        Say ('esc.cpp 由 ' + (Get-ChildItem '.\esc\src\*.cpp').Count + ' 个分片合并而来')
+    } elseif (Test-Path '.\esc\esc.cpp') { Copy-Item '.\esc\esc.cpp' $stage }
     if (Test-Path '.\esc\esc.res.o') { Copy-Item '.\esc\esc.res.o' $stage }
     if (Test-Path '.\esc\BUILD.md') { Copy-Item '.\esc\BUILD.md' $stage }
     # 扩展也塞进 zip：解压就能 code --install-extension，不用另去 Release 找附件
