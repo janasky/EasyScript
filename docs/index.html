@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.48.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.49.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.48.0-win64.zip">下载 esc-0.48.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.49.0-win64.zip">下载 esc-0.49.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -319,6 +319,8 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
 
+        <div class="card"><span class="tag">语法</span><h4>0.49.0：match 语句版与 _ 通配</h4><p><span>match 现在能当语句直接写，臂体是语句（print、赋值都行），多条语句套块：match 42 { 1: print("one") 0..=99: print("in range") _: print("other") }。_ 是通配模式，等价 default 但不限位置；match 里的 case 前缀可写可不写，switch 也认 case _: 兜底。</span></p></div>
+        <div class="card"><span class="tag">语法</span><h4>0.49.0：管道接内置函数</h4><p><span>|&gt; 右侧不再只认用户函数，内置函数也能接：5 |&gt; sqrt 得 2.2360679775，100 |&gt; sqrt |&gt; sqrt(2) 逐级套，{1, 2, 3} |&gt; len 得 3，"abc" |&gt; upper 得 ABC。顺序仍是用户函数 → 函数值变量 → 内置，用户写过同名函数时以用户的为准。</span></p></div>
         <div class="card"><span class="tag">语法</span><h4>0.48.0：switch 裸 when</h4><p><span>switch 表达式和语句都能省掉 case，直接写 when 条件：switch (n) { when n > 9: "huge" when n > 5: "big" default: "small" }，按顺序取第一个成立的分支，不用再写 case _ when ...。错误提示改成「要 case、default 或 when」，中英文都补了。</span></p></div>
         <div class="card"><span class="tag">语法</span><h4>0.48.0：括号赋值与安全链短路</h4><p><span>多重赋值多了括号形式和默认值：(a, b) = t、(a, b = 9) = {1} 里 b 拿默认值 9，元素不够又没默认值仍照原样报错。安全导航现在整条链短路：null?.a[0]、nd?["k"][0]、o?.a.b.c(1) 一律给 null，下标和实参都不求值——此前链中间出 null 会报 value is not an array, dict or string。</span></p></div>
         <div class="card"><span class="tag">语法</span><h4>0.47.0：推导式补过滤与双变量</h4><p><span>{x for x in 0..8 if x % 2 == 0} 加了 if 过滤；for k, v in 双变量在数组上给「下标 + 元素」、在字典上给「键 + 值」（{k + "=" + str(v) for k, v in d} → [a=1, b=2]），源也从数组/字符串扩到字典。循环变量只在推导式内部活着，int x = 99 跑完 {x + 1 for x in {1,2,3}} 之后 x 还是 99，顶层也不留 k。</span></p></div>
@@ -515,11 +517,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>esc-0.48.0-win64.zip</h3>
+      <h3>esc-0.49.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.48.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.48.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.49.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.49.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

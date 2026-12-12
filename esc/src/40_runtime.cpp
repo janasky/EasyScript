@@ -1129,7 +1129,13 @@ void Parser::parseSwitch()
         {
             advance();
             bool hit = false;
-            while (true)
+            // case _: 通配，等价 default（前面没有 case 命中才生效）
+            if (current.type == TOK_IDENT && current.strVal == "_")
+            {
+                advance();
+                if (!anyHit) hit = true;
+            }
+            else while (true)
             {
                 Variant cv = parseExpr(false);
                 if (current.type == TOK_DOTDOT || current.type == TOK_DOTDOTEQ)
@@ -1240,6 +1246,49 @@ void Parser::parseSwitch()
     g_exec = outer;
 }
 
+// 语句位置的 match：从 match 往后扫，顶层先遇到 '{' 才算 match 语句；
+// 顶层先遇到 '=' / 换行 / ';' / 右括号（比如 match = 3、f(match)）就不算。
+bool Parser::peekMatchStmt()
+{
+    Lexer::Snap s0 = lex.snapshot();
+    Token t0 = current;
+    std::vector<size_t> savedRec = recSizes;
+    markRecord();
+    advance();   // 吃掉 match
+    int depth = 0;
+    bool isMatch = false;
+    while (current.type != TOK_EOF)
+    {
+        TokenType tt = current.type;
+        if (tt == TOK_LPAREN || tt == TOK_LBRACK) depth++;
+        else if (tt == TOK_RPAREN || tt == TOK_RBRACK)
+        {
+            if (depth == 0) break;
+            depth--;
+        }
+        else if (tt == TOK_LBRACE)
+        {
+            if (depth == 0) { isMatch = true; break; }
+            depth++;
+        }
+        else if (tt == TOK_RBRACE)
+        {
+            if (depth == 0) break;
+            depth--;
+        }
+        else if (depth == 0 && (tt == TOK_NEWLINE || tt == TOK_SEMI || tt == TOK_EQ ||
+                                tt == TOK_PLUS_EQ || tt == TOK_MINUS_EQ || tt == TOK_STAR_EQ ||
+                                tt == TOK_SLASH_EQ || tt == TOK_PERCENT_EQ))
+            break;
+        advance();
+    }
+    lex.restore(s0);
+    current = t0;
+    rollbackRecord();
+    recSizes = savedRec;
+    return isMatch;
+}
+
 // match 表达式：
 //   var r = match x {
 //       1: "one"
@@ -1263,7 +1312,7 @@ bool Parser::peekIsIf()
     return r;
 }
 
-Variant Parser::parseMatch()
+Variant Parser::parseMatch(bool stmtMode)
 {
     bool outer = g_exec;
     advance();   // 吃掉 match
@@ -1291,8 +1340,16 @@ Variant Parser::parseMatch()
         bool hit = false;
         std::string bindName;          // n if n > 5：绑定的模式变量名
         std::vector<std::pair<std::string, Variant>> pbinds;   // {a, b} / {"k": v} 解构出来的绑定
+        // case 前缀可选：match 里写 case 1: / case _: 与 switch 一套习惯
+        if (current.type == TOK_CASE) advance();
         if (current.type == TOK_DEFAULT || current.type == TOK_ELSE)
         {
+            advance();
+            if (!anyHit) hit = true;
+        }
+        else if (current.type == TOK_IDENT && current.strVal == "_")
+        {
+            // 通配模式 _：等价 default，但可以写在任意位置（前面有臂命中就跳过）
             advance();
             if (!anyHit) hit = true;
         }
@@ -1458,6 +1515,12 @@ Variant Parser::parseMatch()
             g_blockValPtr = savedPtr;
             g_blockHasVal = savedHas;
             if (has) v = cur;
+        }
+        // 语句版 match 的臂体是语句（print / var / if ...），值丢给 null；
+        // 表达式版的臂体仍是表达式，要写语句套 { }
+        else if (stmtMode || current.type == TOK_PRINT)
+        {
+            parseStmt();
         }
         else v = parseExpr();
 
@@ -3905,6 +3968,12 @@ void Parser::parseStmt()
     {
         printf("  [trace] %d:%d  %s\n", current.line, current.col,
                current.type == TOK_IDENT ? current.strVal.c_str() : "");
+    }
+    // match expr { 模式: 值 }：语句位置直接写，值丢弃（臂体是表达式或块体）
+    if (current.type == TOK_IDENT && current.strVal == "match" && peekMatchStmt())
+    {
+        parseMatch(true);
+        return;
     }
     // def f(x) = 表达式：等价 func f(x) { return 表达式; }（表达式级函数）
     if (current.type == TOK_IDENT && current.strVal == "def")
@@ -7744,7 +7813,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.48.0";
+static const char *ESC_VERSION = "0.49.0";
 
 static void printUsage()
 {
