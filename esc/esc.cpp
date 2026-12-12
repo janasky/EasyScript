@@ -8664,7 +8664,9 @@ static std::string exeDirPath()
     return (s == std::string::npos) ? std::string(".") : p.substr(0, s + 1);
 }
 
-// import 的搜索根目录：脚本所在目录及往上几级、exe 目录及上一级、环境变量 ESC_LIB
+// import 的搜索根目录：脚本所在目录及往上几级、exe 目录及上一级、环境变量 ESC_LIB、~/.esc/
+static std::string homeDirPath();
+
 static std::vector<std::string> importSearchRoots()
 {
     std::vector<std::string> roots;
@@ -8701,6 +8703,9 @@ static std::vector<std::string> importSearchRoots()
     }
     const char *el = getenv("ESC_LIB");
     if (el && el[0]) pushRoot(ansiToUtf8(el));
+    // 用户级库目录：~/.esc/lib/*.esc —— 放进去之后任何位置的脚本 import 名字就能用
+    std::string hm = homeDirPath();
+    if (!hm.empty()) pushRoot(hm + "/.esc/");
     return roots;
 }
 
@@ -21186,7 +21191,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.42.3";
+static const char *ESC_VERSION = "0.42.4";
 
 static void printUsage()
 {

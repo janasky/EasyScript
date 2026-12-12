@@ -2087,14 +2087,18 @@ line 3:16: error: undefined var notThere
     in mod_bad.esc#bad() (called at line 2)
 ```
 
-只给文件名时依次搜索：当前工作目录 → 脚本目录及往上三级 → exe 目录及其上一级 → `$ESC_LIB`，
+只给文件名时依次搜索：当前工作目录 → 脚本目录及往上三级 → exe 目录及其上一级 → `$ESC_LIB` → `~/.esc/`，
 每一层都先试原样，再试 `<目录>/lib/`，没写扩展名还会自动补 `.esc`。所以：
 
 ```esc
-import time            # 裸名直接命中 lib/time.esc
+import time            # 裸名直接命中 lib/time.esc（仓库的 lib/ 在 exe 上一级，zip 解压后就在 exe 同目录）
 import "rand.esc" as rnd
 import lib/str.esc     # 带目录的相对路径，会按脚本目录往上找
 ```
+
+`~/.esc/lib/*.esc` 是你的私人库目录：把 `mylib.esc` 放进去，任何位置的脚本 `import mylib` 都能直接用。
+VS Code 补全按同一套规则找文件（工作区、当前文件目录、`esc.executable` 所在目录及上一级、`~/.esc`），
+所以工作区只打开了脚本目录、lib 在别处时，补全照样能列出模块成员。
 
 不带 `as` 的 import 除了把模块成员拉进当前作用域（老行为），还会**按文件名自动挂一个命名空间**，
 两种写法都能用：

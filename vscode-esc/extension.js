@@ -277,6 +277,15 @@ function resolveImportFile(doc, raw) {
   const roots = [];
   for (const f of vscode.workspace.workspaceFolders || []) roots.push(f.uri.fsPath);
   roots.push(path.dirname(doc.uri.fsPath));
+  // 解释器附近和用户级库目录：工作区不在仓库根时（比如只打开了脚本目录），靠这两处找到 lib/
+  const exe = escExe();
+  if (exe && path.isAbsolute(exe)) {
+    const d = path.dirname(exe);
+    roots.push(d);
+    roots.push(path.dirname(d));
+  }
+  const home = os.homedir ? os.homedir() : '';
+  if (home) roots.push(path.join(home, '.esc'));
   const cands = [];
   if (path.isAbsolute(norm)) cands.push(norm);
   else for (const r of roots) { cands.push(path.join(r, norm)); cands.push(path.join(r, 'lib', norm)); }

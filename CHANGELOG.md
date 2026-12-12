@@ -2,6 +2,15 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.42.4 — 2026-12-12
+
+**import 更主动地找 lib：加 `~/.esc/lib`，VS Code 补全也认解释器附近的 lib**
+
+- 搜索根目录多一层 `~/.esc/`：把 `mylib.esc` 放进 `~/.esc/lib/`，任何位置的脚本 `import mylib` 直接能用（每层本来就会试 `<根>/lib/`）。完整顺序：当前工作目录 → 脚本目录及往上三级 → exe 目录及上一级 → `$ESC_LIB` → `~/.esc/`。
+- 实测 38 个 lib 模块全部能 `import <名字>` 命中，`import codec`、`import "codec"`、`import lib/codec.esc` 等价；`array` / `dict` / `str` 之前报错是 `type(array)` 这种把类型名当表达式的问题，import 本身没问题。
+- VS Code 补全的路径解析加了解释器位置：`esc.executable` 所在目录及上一级、`~/.esc`。所以工作区只打开了脚本目录（不在仓库根）时，`codec.` 也能列出 16 项（`_b64chars` … `hexEncode`），`str.` 20 项。
+- 自定义私有库实测：假 home 的 `~/.esc/lib/usermod.esc` 里写 `func greet`，别处脚本 `import usermod` + `usermod.greet("user")` 输出 `hi user`，同文件里 `import codec` 也照常命中。
+- 扩展 0.9.19 → 0.9.20。
 ## 0.42.3 — 2026-12-12
 
 **补全不再静默：`X.` 出不来时会说明原因**
