@@ -1,0 +1,45 @@
+int a = 9
+int b = 2 + 1
+array arr = {1, 2, 3}
+dict d = {}
+string s = "x"
+func f0(x) -> int { return x + 1 }
+func f1(x) -> int { return x * 2 }
+func f2(x) -> int { return x - 1 }
+a = b
+a = a
+a = a + b
+a = a + b
+a = (a + b) * 2
+if !a {
+if !a {
+arr[6]
+a = b * b
+} else {
+a / 0
+arr[4]
+}
+if !a {
+a = sqrt(abs(a))
+a = b
+} else {
+a = max(a, b)
+a = a - b
+}
+} else {
+if a <= 1 {
+a = a * 2 + 1
+a = abs(a - b)
+} else {
+a = b * b
+d["missing4"]
+}
+if a < 5 || b < 5 {
+a = abs(a - b)
+a = pow(a, 2)
+} else {
+a = pow(a, 2)
+a = b % 17
+}
+}
+print(a, b, arr.len(), d.len(), s.len())

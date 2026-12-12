@@ -1,0 +1,105 @@
+int a = 8
+int b = 4 + 1
+array arr = {1, 2, 3}
+dict d = {}
+string s = "x"
+func f0(x) -> int { return x + 1 }
+func f1(x) -> int { return x * 2 }
+func f2(x) -> int { return x - 1 }
+a = a
+if a < b {
+if !a {
+d["missing0"]
+a = a - b
+} else {
+a / 0
+a = a * 2 + 1
+}
+if a > b {
+a = b * b
+a = b % 1
+} else {
+a = b
+a = a / 9
+}
+} else {
+if b >= 1 {
+a = a + b
+d["missing1"]
+} else {
+a = a / 17
+a = a * 2 + 1
+}
+if a < b {
+a = (a + b) * 2
+a = max(a, b)
+} else {
+a = sqrt(abs(a))
+a = sqrt(abs(a))
+}
+}
+if a > 0 && b > 0 {
+if a == b {
+d["missing3"]
+a = int(a / 5)
+} else {
+a / 0
+a = a + b
+}
+if a < b {
+a = sqrt(abs(a))
+arr[6]
+} else {
+a = a + b
+a = sqrt(abs(a))
+}
+} else {
+if a < b {
+a = a + b
+a = pow(a, 2)
+} else {
+a = pow(a, 2)
+a = a
+}
+if b >= 17 {
+a = a * 2 + 1
+int t792 = a / 5
+} else {
+a = a - b
+a = min(a, b)
+}
+}
+if a < 5 || b < 5 {
+if !a {
+arr[6]
+a = b * b
+} else {
+a = a * 2 + 1
+a = b * b
+}
+if a > 0 && b > 0 {
+a = a * 2 + 1
+a = b % 17
+} else {
+a = pow(a, 2)
+a = a * 2 + 1
+}
+} else {
+if a > 0 && b > 0 {
+a = a
+a = b % 13
+} else {
+a = a + b
+a / 0
+}
+if a < 5 || b < 5 {
+a = a
+a = a + b
+} else {
+a = (a + b) * 2
+a = a / 9
+}
+}
+a / 0
+a = b % 9
+print(a, b, arr.len(), d.len(), s.len())

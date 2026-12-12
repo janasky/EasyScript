@@ -1,0 +1,81 @@
+int a = 3
+int b = 8 + 1
+array arr = {1, 2, 3}
+dict d = {}
+string s = "x"
+func f0(x) -> int { return x + 1 }
+func f1(x) -> int { return x * 2 }
+func f2(x) -> int { return x - 1 }
+a = a
+if a < 5 || b < 5 {
+if a == b {
+a = a * 2 + 1
+d["missing1"]
+} else {
+a = sqrt(abs(a))
+a = max(a, b)
+}
+if a == b {
+a = a / 13
+a = b % 13
+} else {
+arr[4]
+a = sqrt(abs(a))
+}
+} else {
+if a == b {
+a = (a + b) * 2
+a = abs(a - b)
+} else {
+arr[4]
+a = b
+}
+if a < 5 || b < 5 {
+a = a / 17
+arr[0]
+} else {
+a = b
+arr[0]
+}
+}
+if a > 0 && b > 0 {
+if a == b {
+a = b * b
+a = b % 17
+} else {
+a = (a + b) * 2
+a = a + b
+}
+if !a {
+a = b * b
+b = a * 2 + 1
+} else {
+a = a * 2 + 1
+a = a
+}
+} else {
+if !a {
+a = b * b
+d["missing2"]
+} else {
+a = max(a, b)
+a = b * b
+}
+if a > b {
+a = a
+a = abs(a - b)
+} else {
+a = b
+arr.pop()
+}
+}
+a = a / 17
+if b >= 5 {
+a = max(a, b)
+a = pow(a, 2)
+} else {
+a = max(a, b)
+a = min(a, b)
+}
+a = min(a, b)
+print(a, b, arr.len(), d.len(), s.len())

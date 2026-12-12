@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.45.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.46.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -120,15 +120,15 @@ storage or mirrors.
 
 `bench/bench.esc`, same machine (i5-1135G7, Windows), median of 3 runs:
 
-| Benchmark | 0.42.5 | 0.43.0 | 0.44.0 |
-|---|---|---|---|
-| 300k loop iterations with `i % 7` | 2573 ms | 1343 ms | 154 ms |
-| 200k function calls | 2728 ms | 1891 ms | 1953 ms |
-| 200k array pushes | 1879 ms | 1045 ms | 58 ms |
-| 20k dict writes | 214 ms | 117 ms | 125 ms |
-| 2k string concatenations | 22 ms | 11 ms | 10 ms |
-| recursive `fib(22)` | 1242 ms | 1003 ms | 1020 ms |
-| 300k **empty** loop iterations | 1111 ms | 17 ms | 15 ms |
+| Benchmark | 0.42.5 | 0.43.0 | 0.44.0 | 0.46.0 |
+|---|---|---|---|---|
+| 300k loop iterations with `i % 7` | 2573 ms | 1343 ms | 154 ms | 150 ms |
+| 200k function calls | 2728 ms | 1891 ms | 1953 ms | 1105 ms |
+| 200k array pushes | 1879 ms | 1045 ms | 58 ms | 53 ms |
+| 20k dict writes | 214 ms | 117 ms | 125 ms | 122 ms |
+| 2k string concatenations | 22 ms | 11 ms | 10 ms | 10 ms |
+| recursive `fib(22)` | 1242 ms | 1003 ms | 1020 ms | 1070 ms |
+| 300k **empty** loop iterations | 1111 ms | 17 ms | 15 ms | 15 ms |
 
 0.43.0 added a fast path for the standard counting loop: once `for` recognizes
 `IDENT (< <= > >= == !=) (number|variable)` plus `IDENT++` / `IDENT--`, it reads and writes the
@@ -140,8 +140,17 @@ stops going through lexer → parser → evaluator too. Anything else (or a valu
 plain int/float) falls back to the original path for that iteration, so semantics are unchanged —
 the full 190-case suite passes on Windows and Linux.
 
-What is still slow: function calls and recursion (200k calls ≈ 2 s, `fib(22)` ≈ 1 s).
-Another step faster means changing frame allocation and variable lookup.
+0.46.0 added a third fast path, this one for function bodies: if a function body is nothing but
+`return <expr>` where the expression is identifiers/numbers joined by `+ - * / %`, and every
+identifier is a fixed parameter of that function, the body is compiled once into a postfix program
+and later calls just compute it from the arguments — no frame, no token replay, no copy of the
+function definition. Anything outside that shape (reference parameters, defaults, closures, statics,
+`defer`, varargs, user-defined top-level `operator` overloads, generic instances, division by zero)
+falls back to the original path, so semantics are unchanged; `test/fastret.esc` plus a
+`test/fastret_error.esc` negative case pin this down.
+
+What is still slow: recursion (`fib(22)` ≈ 1 s) — each level still builds a frame and replays tokens
+because its body contains an `if` and a recursive call.
 
 ## Editor support
 

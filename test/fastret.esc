@@ -1,0 +1,29 @@
+// 函数体只有一条 return 表达式时的快路径（0.46.0）
+// 覆盖：声明返回 int/float/bool、动态返回、实参带小数按声明截断、多运算符、
+// 重定义后缓存失效、认不出的形态（前缀负号 / 内嵌调用 / 有 if）必须退回慢路径且结果不变
+
+func add(a, b) -> int { return a + b }
+func sub(a, b) -> int { return a - b }
+func scale(a, b) -> float { return a * 2 + b }
+func dyn(a, b) { return a * b - 1 }
+func neg(a) -> int { return -a + 1 }
+func chain(a, b, c) -> int { return a + b * c - a / 2 }
+func twice(a) -> int { return add(a, a) }
+func fact(n) -> int { if n <= 1 { return 1 } return n * fact(n - 1) }
+func kw(a, b) -> int { return a - b }
+
+print(add(1, 2))
+print(add(1.9, 2.9))
+print(sub(3, 5))
+print(scale(1, 2))
+print(dyn(3, 4))
+print(neg(5))
+print(chain(6, 2, 3))
+print(twice(5))
+print(fact(5))
+print(kw(b = 1, a = 5))
+
+// 重定义：同名就地替换后，缓存必须作废，新函数体立刻生效
+func add(a, b) -> int { return a * b }
+print(add(3, 4))
+print(twice(5))

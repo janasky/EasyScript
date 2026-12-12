@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.45.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.46.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.45.0-win64.zip">下载 esc-0.45.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.46.0-win64.zip">下载 esc-0.46.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -319,8 +319,10 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
 
-        <div class="card"><span class="tag">并行</span><h4>0.45.0：thread 跑别的脚本</h4><p><span><code>int h = thread("worker.esc", "参数")</code> 起一个独立的 esc 进程，<code>threadWait(h)</code> 等退出码、<code>threadRunning(h)</code> 问还在跑没。为什么是进程不是 <code>std::thread</code>：解释器执行状态全在全局变量里（帧、生成器栈、词法状态），真开线程会互相踩，得把几十个全局改 <code>thread_local</code>，热路径每次访问多一层 TLS 查找。独立进程天然隔离、零性能损失，代价是每线程一份解释器内存。</span></p></div>
-        <div class="card"><span class="tag">工程</span><h4>0.45.0：2.3 万行拆成六个分片</h4><p><span>单文件 <code>esc.cpp</code> 按行无损切成 <code>esc/src/</code> 六片（基础 / 值 / 词法 / 语法 / 运行时 / CLI），入口仍是 6 行 <code>#include</code>，编译命令一个字没改；<code>tools/merge-esc.ps1</code> 随时合回单文件（<code>-Check</code> 校验行数），发布包里的 <code>esc.cpp</code> 仍是合并后的那一份。</span></p></div>
+        <div class="card"><span class="tag">性能</span><h4>0.46.0：函数调用也预编译了</h4><p><span>函数体只有一条 <code>return</code> 表达式（<code>func add(a, b) -&gt; int { return a + b }</code>）时，第一次调用就把函数体编成后缀指令缓存，之后直接用实参算：不建帧、不重放 token、不拷函数定义。带引用参数、默认值、闭包、静态量、<code>defer</code>、可变参、自定义 <code>operator</code> 重载的照旧走原路。函数调用 20 万次 2000 → 1105 ms（约 -45%），193 个用例校验值一位不变。</span></p></div>
+        <div class="card"><span class="tag">工程</span><h4>0.46.0：CI 回归补齐 + 发版走 API</h4><p><span>CLI 冒烟 31 项（<code>--check</code> / <code>--diagnose</code> / <code>--fmt</code> / <code>--lint</code> / <code>--pack</code> / <code>--bc</code> / <code>--errorlang</code> …）和 12 个固定种子 fuzz 样本都进了仓库，三个平台 CI 每次都跑；发版脚本 <code>tools/push-via-api.ps1</code> 按树对比走 GitHub 数据 API 推 master、建 tag、建 Release，Release 里现在还多一份 <code>esc-&lt;版本&gt;-macos-arm64</code>。</span></p></div>
+        <div class="card"><span class="tag">并行</span><h4>0.46.0：thread 跑别的脚本</h4><p><span><code>int h = thread("worker.esc", "参数")</code> 起一个独立的 esc 进程，<code>threadWait(h)</code> 等退出码、<code>threadRunning(h)</code> 问还在跑没。为什么是进程不是 <code>std::thread</code>：解释器执行状态全在全局变量里（帧、生成器栈、词法状态），真开线程会互相踩，得把几十个全局改 <code>thread_local</code>，热路径每次访问多一层 TLS 查找。独立进程天然隔离、零性能损失，代价是每线程一份解释器内存。</span></p></div>
+        <div class="card"><span class="tag">工程</span><h4>0.46.0：2.3 万行拆成六个分片</h4><p><span>单文件 <code>esc.cpp</code> 按行无损切成 <code>esc/src/</code> 六片（基础 / 值 / 词法 / 语法 / 运行时 / CLI），入口仍是 6 行 <code>#include</code>，编译命令一个字没改；<code>tools/merge-esc.ps1</code> 随时合回单文件（<code>-Check</code> 校验行数），发布包里的 <code>esc.cpp</code> 仍是合并后的那一份。</span></p></div>
         <div class="card"><span class="tag">性能</span><h4>0.44.0：循环体也预编译了</h4><p><span>循环体只有一条简单语句（<code>s = s + i % 7</code>、<code>arr.push(i)</code>）时，会编成一串后缀指令，每轮不再重走词法→语法→求值：累加循环 30 万轮 1343 → 154 ms（8.7×），数组 push 20 万 1045 → 58 ms（18×），六项校验值一位不变。</span></p></div>
         <div class="card"><span class="tag">内存</span><h4>0.44.0：环回收器</h4><p><span>数组/字典创建时登记，<code>gc()</code> 用「引用计数差 + 标记」找出只有环在互指的垃圾并清空，判活非常保守。20 万对互指数组峰值工作集 77 → 22.2 MB；同时还上了随机程序 fuzz 与 72% 行覆盖率门槛。</span></p></div>
         <div class="card"><span class="tag">编辑器</span><h4>0.44.0：自带语言服务器</h4><p><span><code>esc --lsp</code> 直接说 JSON-RPC（stdio）：初始化、文档同步、补全、悬停、诊断都有，诊断走「只解析不执行」。Neovim / Emacs / Sublime 指过去就能用，不必装 VS Code 扩展。</span></p></div>
@@ -509,11 +511,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>esc-0.45.0-win64.zip</h3>
+      <h3>esc-0.46.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.45.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.45.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.46.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.46.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

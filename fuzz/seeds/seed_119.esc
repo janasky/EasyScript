@@ -1,0 +1,39 @@
+int a = 2
+int b = 0 + 1
+array arr = {1, 2, 3}
+dict d = {}
+string s = "x"
+func f0(x) -> int { return x + 1 }
+func f1(x) -> int { return x * 2 }
+func f2(x) -> int { return x - 1 }
+a = min(a, b)
+if a != b {
+a = max(a, b)
+a = b * b
+} else {
+a = pow(a, 2)
+a = sqrt(abs(a))
+}
+if a > 0 && b > 0 {
+a = min(a, b)
+a = min(a, b)
+} else {
+a = abs(a - b)
+a = max(a, b)
+}
+if a < b {
+a = a - b
+a = b % 5
+} else {
+a = (a + b) * 2
+a = abs(a - b)
+}
+a = pow(a, 2)
+if a == b {
+a / 0
+a = a
+} else {
+a = int(a / 17)
+a = b * b
+}
+print(a, b, arr.len(), d.len(), s.len())

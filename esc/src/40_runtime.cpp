@@ -185,6 +185,161 @@ void Parser::execTokenBlock(const std::vector<Token> &toks)
     execTokenBlockFree(toks);
 }
 
+// ---------- 函数体「只有一个 return 表达式」的快路径 ----------
+// 函数调用一次要 bindFrame + 逐 token 走 execTokenBlock，`func add(a, b) { return a + b }`
+// 这种最常见的形态每调用一次都在重走一遍解析。这里把它的 body 预编译成后缀指令，
+// 调用时直接用实参算：不建帧、不进 token 循环。任何一条不满足就退回慢路径，语义不变。
+struct FastRetPlan
+{
+    bool ok = false;
+    TokenType retType = TOK_IDENT;   // 声明的返回类型，算完再按它转一次（和慢路径一致）
+    bool retAsBool = false;          // 返回类型写的是 bool
+    std::vector<FastPlanOp> ops;
+    std::vector<int> argIdx;         // ops 里每个「读变量」对应的实参下标，按出现顺序
+    std::vector<TokenType> argDecl;  // 对应实参的声明类型：进快路径前先按声明转，和建帧一致
+};
+
+static std::unordered_map<size_t, FastRetPlan> g_retPlans;   // fidx -> 计划（函数重定义时清空）
+
+static FastRetPlan analyzeReturnBody(const FuncDef &def)
+{
+    FastRetPlan plan;
+    if (def.varargs) return plan;
+    if (def.params.empty()) return plan;
+    if (!def.defers.empty() || !def.statics.empty()) return plan;
+    if (!def.captured.empty() || !def.capBox.empty()) return plan;
+    for (char b : def.byRef) if (b) return plan;                    // 引用参数要写回帧
+    for (bool hd : def.hasDefault) if (hd) return plan;             // 默认值要在帧里算
+    if (!def.hasDefault.empty() && def.hasDefault.size() != def.params.size()) return plan;
+    if (!def.retTypeName.empty() && def.retTypeName != "bool" &&
+        def.retTypeName != "int" && def.retTypeName != "float") return plan;
+    if (def.retType != TOK_IDENT && def.retType != TOK_VOID &&
+        def.retType != TOK_INT && def.retType != TOK_FLOAT) return plan;
+    for (auto &tn : def.paramTypeName)
+        if (!tn.empty() && tn != "int" && tn != "float" && tn != "number") return plan;
+
+    std::vector<const Token *> ts;
+    ts.reserve(def.body.size());
+    for (auto &t : def.body)
+        if (!fpSkipStruct(t)) ts.push_back(&t);
+    if (ts.size() < 4) return plan;
+    if (!(ts[0]->type == TOK_RETURN || (ts[0]->type == TOK_IDENT && ts[0]->strVal == "return"))) return plan;
+
+    size_t i = 1;
+    std::vector<FastPlanOp> ops;
+    if (!fpAddLevel(ts, i, ops)) return plan;
+    if (i != ts.size()) return plan;
+
+    std::vector<int> idx;
+    std::vector<TokenType> decls;
+    for (auto &o : ops)
+    {
+        if (o.kind != 0) continue;
+        int k = -1;
+        for (size_t j = 0; j < def.params.size(); j++)
+            if (def.params[j].second == o.name) { k = (int)j; break; }
+        if (k < 0) return plan;
+        idx.push_back(k);
+        std::string tn = (k < (int)def.paramTypeName.size()) ? def.paramTypeName[k] : std::string();
+        decls.push_back(tn == "int" ? TOK_INT : (tn == "float" ? TOK_FLOAT : TOK_IDENT));
+    }
+    // 用户若给 + - * / % 写过顶层 operator 重载（int/float 也可能被接管），快路径一律让位
+    for (auto &o : ops)
+    {
+        if (o.kind != 2) continue;
+        std::string sym = o.op == TOK_PLUS ? "+" : o.op == TOK_MINUS ? "-" :
+                          o.op == TOK_STAR ? "*" : o.op == TOK_SLASH ? "/" : "%";
+        if (g_userOps.find(sym + "#2") != g_userOps.end()) return plan;
+    }
+
+    plan.ok = true;
+    plan.ops = std::move(ops);
+    plan.argIdx = std::move(idx);
+    plan.argDecl = std::move(decls);
+    plan.retType = def.retType;
+    plan.retAsBool = (def.retTypeName == "bool");
+    return plan;
+}
+
+static const FastRetPlan &retPlanFor(size_t fidx, const FuncDef &def)
+{
+    auto it = g_retPlans.find(fidx);
+    if (it != g_retPlans.end()) return it->second;
+    return g_retPlans.emplace(fidx, analyzeReturnBody(def)).first->second;
+}
+
+// 直接用实参算结果；类型只认普通 int/float，其它一律失败让慢路径接手
+// 栈用定长数组（表达式深度不会过 8），不建帧、不分配 vector，单次调用只剩几条指令
+static bool evalFastRet(const FastRetPlan &plan, const std::vector<Variant> &args, Variant &out)
+{
+    if (!plan.ok) return false;
+    if (plan.ops.size() > 16) return false;
+    Variant st[16];
+    size_t sp = 0;
+    size_t ai = 0;
+    for (auto &o : plan.ops)
+    {
+        if (o.kind == 1) { st[sp++] = o.cst; continue; }
+        if (o.kind == 0)
+        {
+            if (ai >= plan.argIdx.size()) return false;
+            int k = plan.argIdx[ai++];
+            if (k < 0 || k >= (int)args.size()) return false;
+            const Variant &v = args[k];
+            if (v.tag != Variant::TAG_INT && v.tag != Variant::TAG_FLOAT) return false;
+            TokenType dt = (ai - 1 < plan.argDecl.size()) ? plan.argDecl[ai - 1] : TOK_IDENT;
+            if (dt == TOK_INT && v.tag != Variant::TAG_INT) st[sp++] = asIntSlot(v);
+            else if (dt == TOK_FLOAT && v.tag != Variant::TAG_FLOAT) st[sp++] = Variant(toDouble(v));
+            else st[sp++] = v;
+            continue;
+        }
+        if (sp < 2) return false;
+        Variant b = std::move(st[--sp]);
+        Variant a = std::move(st[--sp]);
+        // 除零/取模零要按原路径报错并中断，这里直接放手让慢路径去报（别在快路径里 perr 半截）
+        if ((o.op == TOK_SLASH || o.op == TOK_PERCENT) && toDouble(b) == 0.0) return false;
+        Variant r;
+        switch (o.op)
+        {
+            case TOK_PLUS:  r = opAdd(a, b); break;
+            case TOK_MINUS: r = opSub(a, b); break;
+            case TOK_STAR:  r = opMul(a, b); break;
+            case TOK_SLASH: r = opDiv(a, b); break;
+            default:        r = opMod(a, b); break;
+        }
+        st[sp++] = std::move(r);
+    }
+    if (sp != 1) return false;
+    if (st[0].tag != Variant::TAG_INT && st[0].tag != Variant::TAG_FLOAT) return false;
+    Variant r = std::move(st[0]);
+    if (plan.retType == TOK_INT || plan.retType == TOK_FLOAT || plan.retAsBool)
+        r = convByDecl(plan.retType == TOK_IDENT ? TOK_INT : plan.retType, r, false, plan.retAsBool);
+    out = std::move(r);
+    return true;
+}
+
+// 快路径自己记一次 profile（不建帧就没有 ProfTimer 的结点，这里补上同样的账）
+static inline void profAddFast(const std::string &k, long long t0)
+{
+    double total = (double)(profNowNs() - t0);
+    ProfEntry &e = g_prof[k];
+    e.calls++;
+    e.ns += total;
+    e.selfNs += total;
+    if (!g_profStack.empty()) g_profStack.back().childNs += total;
+}
+
+// 调用路径共用：命中就返回 true（结果已放进 out），否则 false 走原逻辑
+static bool tryFastReturn(size_t fidx, const FuncDef &def, std::vector<Variant> &args, Variant &out)
+{
+    const FastRetPlan &plan = retPlanFor(fidx, def);
+    if (!plan.ok) return false;
+    long long t0 = g_profMode ? profNowNs() : 0;
+    if (!evalFastRet(plan, args, out)) return false;
+    if (g_profMode) profAddFast(def.name, t0);
+    return true;
+}
+
 // ---------- 生成器 fiber ----------
 // 生成器函数体在它自己的 fiber 上跑：yield 时切回调用方，下次 next 再切回来。
 // C++ 调用栈由 fiber 自己保留，所以「停在 yield 处、下次接着跑」不用手工状态机。
@@ -1724,7 +1879,7 @@ void Parser::parseFunc()
     for (size_t i = 0; i < funcs.size(); i++)
         if (sameSig(funcs[i], fd)) { fdIdx = i; break; }
     if (fdIdx == funcs.size()) { funcs.push_back(fd); fdIdx = funcs.size() - 1; }
-    else funcs[fdIdx] = fd;
+    else { funcs[fdIdx] = fd; g_retPlans.erase(fdIdx); }   // 重定义：作废旧的 return 快路径计划
     noteExportName(plainName);
 
     // 函数体：只解析不执行，token 录下来，调用时重放
@@ -1753,6 +1908,7 @@ void Parser::parseFunc()
         if (t.type == TOK_IDENT && t.strVal == "yield") { fd.hasYield = true; break; }   // 生成器：调用时不执行
     if (g_nsDict) fd.modScope = g_nsDict;   // 命名空间里的函数：裸名能读到本命名空间的变量/enum
     funcs[fdIdx] = fd;   // 函数体录完，填回完整定义
+    g_retPlans.erase(fdIdx);   // body 换了，旧的 return 快路径计划作废
 }
 
 // 显式类型实参 first<int>(xs) / f<array<str>>(xs)：
@@ -2052,8 +2208,21 @@ bool Parser::tryCallFunc(Variant &out)
         return true;
     }
 
+    // 「只有一个 return 表达式」的函数：直接用实参算，不建帧、不逐 token 走
+    // 泛型专用实例存在 g_specInsts 里、地址不保证稳定，那种情况不走快路径
+    if (dfp == &funcs[fidx])
+    {
+        Variant fast;
+        if (tryFastReturn(fidx, def, args, fast))
+        {
+            g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
+            out = fast;
+            return true;
+        }
+    }
+
     std::vector<Var> fr = buildFrame(def, args, anyNamed ? &given : nullptr);
-    frames.push_back(fr);
+    frames.push_back(std::move(fr));
     frameLevel.push_back(false);   // 函数帧
 
     YieldScope __ys;   // 这个调用里的 yield 收集器
@@ -2246,10 +2415,22 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
 
     fidx = chooseOverload(funcs[fidx].name, args, fidx);
 
-    FuncDef def = funcs[fidx];
+    // 不拷贝整个 FuncDef（body 是 token 数组、每个 Token 带 string，拷一次就是几十次分配）
+    // funcs 是 deque 且只在定义函数时就地替换（不 erase），元素地址稳定，所以拿引用是安全的
+    const FuncDef &def = funcs[fidx];
+
+    // 「只有一个 return 表达式」的函数：直接用实参算，不建帧、不逐 token 走
+    {
+        Variant fast;
+        if (tryFastReturn(fidx, def, args, fast))
+        {
+            g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
+            return fast;
+        }
+    }
 
     std::vector<Var> fr = buildFrame(def, args, anyNamed ? &given : nullptr);
-    frames.push_back(fr);
+    frames.push_back(std::move(fr));
     frameLevel.push_back(false);
 
     YieldScope __ys;   // 函数值调用里的 yield 收集器
@@ -2326,9 +2507,22 @@ Variant Parser::invokeFuncValueArgs(const Variant &fv, std::vector<Variant> &arg
         return Variant(0LL);
     }
     fidx = chooseOverload(funcs[fidx].name, args, fidx);
-    FuncDef def = funcs[fidx];
+    // 不拷贝整个 FuncDef（body 是 token 数组、每个 Token 带 string，拷一次就是几十次分配）
+    // funcs 是 deque 且只在定义函数时就地替换（不 erase），元素地址稳定，所以拿引用是安全的
+    const FuncDef &def = funcs[fidx];
+
+    // 「只有一个 return 表达式」的函数：直接用实参算，不建帧、不逐 token 走
+    {
+        Variant fast;
+        if (tryFastReturn(fidx, def, args, fast))
+        {
+            g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
+            return fast;
+        }
+    }
+
     std::vector<Var> fr = buildFrame(def, args, nullptr);
-    frames.push_back(fr);
+    frames.push_back(std::move(fr));
     frameLevel.push_back(false);
 
     YieldScope __ys;
@@ -2610,10 +2804,12 @@ void Parser::parseDefFunc()
         for (int f = (int)frames.size() - 1; f >= 0; f--)
             for (auto &x : frames[f]) capOne(x);
         for (auto &x : scope) capOne(x);
-        // 同名旧定义先删掉，后定义覆盖前定义
+        // 同名旧定义就地替换（后定义覆盖前定义）。
+        // 用就地替换而不是 erase + push_back：deque 里元素地址不变，
+        // 调用路径拿的 FuncDef 引用才不会在「函数体里重定义函数」时悬空。
         for (size_t i = 0; i < funcs.size(); i++)
         {
-            if (funcs[i].name == fname) { funcs.erase(funcs.begin() + (long long)i); break; }
+            if (funcs[i].name == fname) { funcs[i] = fd; g_retPlans.erase(i); return; }
         }
     }
     funcs.push_back(fd);
@@ -4793,10 +4989,22 @@ Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool 
         return Variant(0LL);
     }
 
-    FuncDef def = funcs[fidx];
+    // 不拷贝整个 FuncDef（body 是 token 数组、每个 Token 带 string，拷一次就是几十次分配）
+    // funcs 是 deque 且只在定义函数时就地替换（不 erase），元素地址稳定，所以拿引用是安全的
+    const FuncDef &def = funcs[fidx];
+
+    // 「只有一个 return 表达式」的函数：直接用实参算，不建帧、不逐 token 走
+    {
+        Variant fast;
+        if (tryFastReturn(fidx, def, args, fast))
+        {
+            g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
+            return fast;
+        }
+    }
 
     std::vector<Var> fr = buildFrame(def, args);
-    frames.push_back(fr);
+    frames.push_back(std::move(fr));
     frameLevel.push_back(false);   // 函数帧
 
     FlowState savedFlow = g_flow;
@@ -7514,7 +7722,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.45.0";
+static const char *ESC_VERSION = "0.46.0";
 
 static void printUsage()
 {

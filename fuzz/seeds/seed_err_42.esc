@@ -1,0 +1,63 @@
+int a = 7
+int b = 0 + 1
+array arr = {1, 2, 3}
+dict d = {}
+string s = "x"
+func f0(x) -> int { return x + 1 }
+func f1(x) -> int { return x * 2 }
+func f2(x) -> int { return x - 1 }
+if a > b {
+a / 0
+a = a
+} else {
+a = b
+a = b
+}
+a = a * 2 + 1
+if a < 5 || b < 5 {
+if a > 0 && b > 0 {
+arr[6]
+a = abs(a - b)
+} else {
+a = pow(a, 2)
+a = (a + b) * 2
+}
+if b >= 14 {
+a = (a + b) * 2
+a = a + b
+} else {
+a = b * b
+a = b
+}
+} else {
+if a > 0 && b > 0 {
+int t696 = min(a, b)
+a = b
+} else {
+a = min(a, b)
+a = b
+}
+if a > 0 && b > 0 {
+a = b % 17
+d["missing3"]
+} else {
+a = (a + b) * 2
+a = a
+}
+}
+a / 0
+if a == b {
+a / 0
+d["missing2"]
+} else {
+a = a + b
+d["missing1"]
+}
+if a <= 1 {
+a = a
+a = a - b
+} else {
+a = sqrt(abs(a))
+int t512 = sqrt(abs(a))
+}
+print(a, b, arr.len(), d.len(), s.len())

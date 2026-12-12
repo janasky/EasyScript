@@ -2,6 +2,20 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.46.0 — 2026-12-12
+
+**函数调用快路径（20 万次 2024 → 1050 ms）+ CLI/fuzz 回归入库 + 发版链路自动化**
+
+- 函数调用快路径（第三档，针对「函数体只有一条 return 表达式」）：`func add(a, b) -> int { return a + b }` 这种最常见的写法，第一次调用时把函数体预编译成后缀指令缓存起来，之后每次调用直接用实参算——不建帧、不进 token 循环、不拷函数定义。形态校验卡得很死：只认 `return` 后面是「标识符/数字 用 `+ - * / %` 连起来」、标识符必须全是本函数的固定参数、参数与返回类型只允许 `int` / `float` / `bool` / 未声明；引用参数、默认值、闭包、静态量、defer、可变参、用户写过顶层 `operator` 重载、泛型专用实例，一律退回原路径。除零/取模零也退回原路径报错，不在快路径里报半截。退回只影响速度，不影响结果。
+- 顺带三处配套改动：调用点的 `FuncDef` 由拷贝改引用（`funcs` 是 deque、元素地址稳定）、`frames.push_back(std::move(fr))`、同名函数重定义由「erase + push_back」改成就地替换（引用不会悬空，快路径缓存同时作废）；快路径自己也补记一次 profile，`--profile` 的报告不缺被加速的函数。
+- 实测（本机 i5-1135G7，`bench/bench.esc`）：函数调用 20 万次 **2024 → 1050 ms（-48%）**，`fib(22)` 1073 → 1000 ms，整轮总耗时 3400 → 2450 ms（-28%）；193 个用例校验值全部不变。
+- 新增 `test/fastret.esc`：覆盖声明 `int` / `float` / `bool` 返回、带小数实参按声明截断、多运算符链、命名实参、重定义后缓存立即作废、内嵌调用与 `if` 形态必须退回慢路径且结果不变；负例 `test/fastret_error.esc` 验证快路径里的除零仍按原路径报错（`divide by zero` + 调用栈）。
+- CLI 冒烟入库：`cli/test-cli.ps1`（Windows）/ `cli/test-cli.sh`（Linux·macOS），31 项逐条点 `-v`、`--version`、`--help`、`--check`、`--diagnose`（含 `--run` 抓运行期错误）、`--fmt`（输出/`--verify` 两个退出码/`--write` 落地）、`--lint`、`--time`、`--profile`/`--prof`、`--trace`、`--errorlang`（空格与等号两种写法、非法值 rc=2）、`--stop-on-error`/`--continue-on-error`、`--pack`/`--bc`（生成物还要能跑）、`--add`/`--pkg` 缺参、交互模式管道输入。三个平台 CI 都跑。
+- fuzz 固定种子入库：`fuzz/seeds/` 下 12 个可复现样本（7 个正常跑通 + 5 个走报错路径），配 `fuzz/seeds.ps1` / `fuzz/seeds.sh`，判定与随机 fuzz 一致（退出码负=崩、超时=挂、含 `error:` 算正常）。三个平台 CI 都跑，回归可复现。
+- 发版脚本入库：`tools/push-via-api.ps1`——按「树对比」走 GitHub 数据 API 直接推 master（远端 blob 表 vs 本地 `git ls-tree`，只传差异 blob），再建 tag、建 Release、补资产，`-DryRun` 可预览。本机 git 直连 github.com 时通时不通，这条路绕开了它。
+- CI 新增 macOS 二进制：`release-binaries` 矩阵（ubuntu-latest 静态链接 → `esc-<ver>-linux-x64`，macos-latest → `esc-<ver>-macos-arm64`），推 `v*` tag 后自动编译并 `gh release upload`，Release 里从此有 Linux 与 macOS 两份二进制。
+- 版本号 0.46.0。
+
 ## 0.45.0 — 2026-12-12
 
 **thread()：每个「线程」一个独立解释器 + 源码拆分进 src/**
