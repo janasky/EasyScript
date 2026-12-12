@@ -12,7 +12,8 @@
     { "include": "#types" },
     { "include": "#builtins" },
     { "include": "#functions" },
-    { "include": "#operators" }
+    { "include": "#operators" },
+    { "include": "#variables" }
   ],
   "repository": {
     "comments": {
@@ -45,8 +46,8 @@
               "name": "meta.interpolation.esc",
               "begin": "\\$\\{",
               "end": "\\}",
-              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc" } },
-              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc" } },
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc punctuation.definition.template-expression.begin" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc punctuation.definition.template-expression.end" } },
               "patterns": [ { "include": "source.esc" } ]
             }
           ]
@@ -63,16 +64,16 @@
               "name": "meta.interpolation.esc",
               "begin": "\\$\\{",
               "end": "\\}",
-              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc" } },
-              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc" } },
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc punctuation.definition.template-expression.begin" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc punctuation.definition.template-expression.end" } },
               "patterns": [ { "include": "source.esc" } ]
             },
             {
               "name": "meta.interpolation.esc",
               "begin": "\\{",
               "end": "\\}",
-              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc" } },
-              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc" } },
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc punctuation.definition.template-expression.begin" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc punctuation.definition.template-expression.end" } },
               "patterns": [ { "include": "source.esc" } ]
             }
           ]
@@ -88,8 +89,8 @@
               "name": "meta.interpolation.esc",
               "begin": "\\$\\{",
               "end": "\\}",
-              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc" } },
-              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc" } },
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.esc punctuation.definition.template-expression.begin" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.esc punctuation.definition.template-expression.end" } },
               "patterns": [ { "include": "source.esc" } ]
             }
           ]
@@ -268,6 +269,11 @@
           "name": "punctuation.esc",
           "match": "[\\{\\}\\[\\]\\(\\),;:]"
         }
+      ]
+    },
+    "variables": {
+      "patterns": [
+        { "comment": "裸标识符：变量 / 参数（排在最后，关键字、类型、函数名先匹配）", "name": "variable.other.esc", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
       ]
     }
   }

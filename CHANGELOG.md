@@ -2,6 +2,15 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.42.2 — 2026-12-12
+
+**语法高亮：`${}` 插值现在看得出颜色**
+
+- 以前 `"${v}"` 里 `${`、`v`、`}` 和字符串一样全是同一种颜色：插值花括号只有自带 scope、主题不认，裸标识符在语法里根本没有规则，等于没着色。
+- 新增 `#variables`（裸标识符 → `variable.other.esc`，排在关键字 / 类型 / 函数名之后匹配，不会抢 `func`、`int`、`print` 这些）。插值里的 `v`、`a + 3`、`s.len()` 现在按变量 / 操作符 / 方法上色。
+- 插值花括号叠加 `punctuation.definition.template-expression.begin/end`（VS Code 主题普遍有这条规则），`${` 与 `}` 也会变色。
+- 用 vscode-textmate + oniguruma 真跑 tokenize 验证：`${` → `meta.interpolation.esc punctuation.section.interpolation.begin.esc punctuation.definition.template-expression.begin`，`v` → `variable.other.esc`，`}` → `...end`；`"0"` 这种普通字符串不含插值，不受影响。
+- 扩展 0.9.17 → 0.9.18。
 ## 0.42.1 — 2026-12-11
 
 **f-string 也认 `${}` 插值；VS Code 扩展的模块补全补上 pkg: 与兜底**
