@@ -1,0 +1,5 @@
+class Pt { int x = 1
+int y = 2 }
+Pt p = Pt()
+Pt q = p with {z = 1}
+print(q.x)
