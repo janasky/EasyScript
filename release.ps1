@@ -126,6 +126,11 @@ if (-not $DryRun) {
     Copy-Item '.\esc\esc.exe' (Join-Path $stage 'esc.exe')
     Copy-Item '.\README.md' $stage
     if (Test-Path '.\CHANGELOG.md') { Copy-Item '.\CHANGELOG.md' $stage }
+    # 许可与英文入口要随包分发（MIT 要求随副本带许可文本）
+    if (Test-Path '.\LICENSE') { Copy-Item '.\LICENSE' $stage }
+    if (Test-Path '.\README.en.md') { Copy-Item '.\README.en.md' $stage }
+    # 基准脚本跟着走：下载下来就能 `esc bench\bench.esc` 复现性能数字
+    if (Test-Path '.\bench') { Copy-Item '.\bench' (Join-Path $stage 'bench') -Recurse }
     if (Test-Path '.\lib') { Copy-Item '.\lib' $stage -Recurse }
     if (Test-Path '.\examples') { Copy-Item '.\examples' (Join-Path $stage 'examples') -Recurse }
     # code\ 是本地实验脚本目录（不进 git），不打进包里
