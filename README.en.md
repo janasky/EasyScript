@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.50.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.46.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -87,46 +87,6 @@ class Box<T> {
 import "math.esc" as m
 import codec
 print(m.sqrt(16.0))
-
-# comprehensions: optional `if` filter, two variables give index/key + value,
-# the source may be an array, a dict or a string (loop vars never leak outside)
-dict d = {"a": 1, "b": 2}
-print({k + "=" + str(v) for k, v in d})      # [a=1, b=2]
-print({x for x in 0..8 if x % 2 == 0})       # [0, 2, 4, 6]
-
-# non-destructive update: `with` returns a copy and leaves the original alone
-dict d2 = d with {"c": 3}
-class Pt { int x = 1 }
-Pt p = Pt()
-Pt q = p with {x = 9}                        # q.x is 9, p.x stays 1
-
-# safe navigation walks the whole chain: once a link is null, later .x / [i] / calls are skipped
-print(null?.a[0].b)                          # null
-
-# switch takes bare `when` arms, and multi-assign also accepts a parenthesised form
-print(switch (p.x) { when p.x > 5: "big" default: "small" })
-int u = 0
-int v = 0
-(u, v = 9) = {1}                             # u gets 1, v falls back to the default 9
-
-# pipelines take user functions, function values, or a builtin on the right
-print(5 |> sqrt)                             # 2.2360679775
-print(100 |> sqrt |> sqrt(2))                # chained
-print({1, 2, 3} |> len)                      # 3
-# if the left value has a method of that name, it is called as a method
-print({1, 2, 3} |> map(func(x) { return x * x }))   # [1, 4, 9]
-print({1, 2, 3} |> sum)                      # 6
-
-# `match` also works as a statement; `_` is the wildcard pattern, `case` is optional
-match 42 {
-    1: print("one")
-    0..=99: print("in range")
-    _: print("other")
-}
-print(match 3 { 1: "one"  3: "three"  _: "other" })
-# one arm may list several patterns, destructuring can be mixed in
-print(match {1, 2} { {a, b}, "zz": a + b, _: 0 })       # 3
-print(match 5 { 1, 2, 3..=5: "small", _: "big" })       # small
 ```
 
 Exceptions use `Error` subclasses with `try` / `catch` / `finally`; `throw`, `defer`,
