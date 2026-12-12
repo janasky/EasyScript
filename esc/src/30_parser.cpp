@@ -116,7 +116,7 @@ public:
     bool tryCallFunc(Variant &out);         // 调用用户定义的 func
     Variant invokeFuncValue(const Variant &fv, bool &ok);   // 函数值调用：g(1)（g 是 lambda / 函数名）
     Variant invokeFuncValueArgs(const Variant &fv, std::vector<Variant> &args, bool &ok);   // 同上，实参已备好（管道 |> 用）
-    Variant parsePostfix(Variant v, Variant *root = nullptr);   // 值后面接 [i] / .method(...)
+    Variant parsePostfix(Variant v, Variant *root = nullptr, bool safeInit = false);   // 值后面接 [i] / .method(...)
     Variant parseMethodCall(Variant *slot, Variant *root = nullptr); // 已吃掉 '.' 后面那串，按左值调用方法
     Variant *peekArgSlot();           // 当前实参若是单个变量（后面紧跟 , 或 )），返回它的槽
     bool namedAhead(std::string &pn); // 当前位置是「形参名 = 」的命名实参开头吗
@@ -2274,9 +2274,14 @@ Variant Parser::parseSwitchExpr()
             advance();
             hit = true;
         }
+        else if (current.type == TOK_IDENT && current.strVal == "when")
+        {
+            // 裸 when：不写 case，纯按条件选（等价 default + when 守卫）
+            hit = true;
+        }
         else
         {
-            perr("need case or default in switch expression\n");
+            perr("need case, default or when in switch expression\n");
             break;
         }
         if (current.type == TOK_IDENT && current.strVal == "when")
@@ -4452,7 +4457,7 @@ Variant Parser::parsePrimary()
                         }
                         advance();
                     }
-                    return parsePostfix(Variant::makeNull());
+                    return parsePostfix(Variant::makeNull(), nullptr, true);
                 }
                 current.type = TOK_LBRACK;
             }
@@ -4706,7 +4711,7 @@ Variant Parser::parsePrimary()
                 current = save2;
                 rollbackRecord();
 
-                if (!isCall) return parsePostfix(Variant::makeNull());
+                if (!isCall) return parsePostfix(Variant::makeNull(), nullptr, true);
 
                 Variant dummy(0LL);
                 advance();
@@ -4777,7 +4782,7 @@ Variant Parser::parsePrimary()
                     else perr("missing ) in ?. call\n");
                     g_exec = savedE;
                 }
-                return parsePostfix(Variant::makeNull());
+                return parsePostfix(Variant::makeNull(), nullptr, true);
             }
             advance();   // 吃掉 '.'
             if (current.type != TOK_IDENT)
@@ -4926,10 +4931,48 @@ Variant Parser::parsePrimary()
 }
 
 // 值后面接 [i] / .method(...)，可以连着写
-Variant Parser::parsePostfix(Variant v, Variant *root)
+Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
 {
+    // 安全链短路后把剩下的后缀统统吃掉：o?.a[0].b.c(x) / a?[i][j].k —— 一律 null，
+    // 下标表达式和实参一概不求值（和 ?. 对 null 的语义一致）
+    auto skipSafeTail = [&]() {
+        while (true)
+        {
+            if (current.type == TOK_DOT || current.type == TOK_SAFEDOT)
+            {
+                advance();
+                if (current.type != TOK_IDENT) return;
+                advance();
+                continue;
+            }
+            if (current.type != TOK_LPAREN && current.type != TOK_LBRACK &&
+                current.type != TOK_SAFELBRACK)
+                return;
+            int depth = 0;
+            advance();   // 吃掉开括号
+            while (current.type != TOK_EOF)
+            {
+                if (current.type == TOK_LBRACK || current.type == TOK_LPAREN || current.type == TOK_LBRACE) depth++;
+                else if (current.type == TOK_RBRACK || current.type == TOK_RPAREN || current.type == TOK_RBRACE)
+                {
+                    depth--;
+                    if (depth < 0) { advance(); break; }
+                }
+                advance();
+            }
+        }
+    };
+    bool safeChain = safeInit;   // 走过 ?. / ?[ 就是安全链，链中出 null 后面一律短路
     while (true)
     {
+        // 安全链中段炸出 null（o?.a.b 里 a 是 null）：后面 . [ ( 全不吃，直接给 null
+        if (safeChain && v.tag == Variant::TAG_NULL &&
+            (current.type == TOK_DOT || current.type == TOK_SAFEDOT || current.type == TOK_LBRACK ||
+             current.type == TOK_LPAREN || current.type == TOK_SAFELBRACK))
+        {
+            skipSafeTail();
+            return v;
+        }
         // 非破坏更新：p with { x = 9 }（对象）/ d with {"k": v}（字典）
         // 复制一份再改，原来的变量不动——「改一个字段、其余照旧」不用手写一堆赋值
         if (current.type == TOK_IDENT && current.strVal == "with" &&
@@ -5018,6 +5061,7 @@ Variant Parser::parsePostfix(Variant v, Variant *root)
         if (current.type == TOK_SAFELBRACK)
         {
             // a?[i]：a 是 null 就整个下标跳过，给 null；否则按普通下标走
+            safeChain = true;
             if (v.tag == Variant::TAG_NULL)
             {
                 int depth = 0;
@@ -5032,6 +5076,7 @@ Variant Parser::parsePostfix(Variant v, Variant *root)
                     }
                     advance();
                 }
+                skipSafeTail();   // a?[i][j].k 后面的后缀同样短路成 null
                 continue;
             }
             current.type = TOK_LBRACK;
@@ -5160,6 +5205,7 @@ Variant Parser::parsePostfix(Variant v, Variant *root)
         if (current.type == TOK_DOT || current.type == TOK_SAFEDOT)
         {
             bool safe = (current.type == TOK_SAFEDOT);
+            if (safe) safeChain = true;
             advance();
             if (current.type != TOK_IDENT)
             {
@@ -5185,6 +5231,8 @@ Variant Parser::parsePostfix(Variant v, Variant *root)
                     g_exec = savedE;
                 }
                 v = Variant::makeNull();
+                // 安全链一路短路：o?.a[0].b.c(x) 全是 null，下标和实参都不求值
+                skipSafeTail();
                 continue;
             }
             // 后面是 '(' 就是方法调用，否则当字段读（结构体字段 / 字典键）
@@ -6131,21 +6179,34 @@ Variant Parser::parseExpr(bool allowRange)
 // a, b = 1, 2 / a, b = b, a：多重赋值（先算完右边再统一写）
 bool Parser::tryMultiAssign()
 {
-    // 探测：IDENT (, IDENT)+ '='
+    // 探测：IDENT (, IDENT)+ '='    或者括号形式 '( IDENT , ... ) ='
     {
         Lexer::Snap snap = lex.snapshot();
         Token saveTok = current;
         markRecord();
-        int cnt = 0;
         bool ok = false;
-        while (current.type == TOK_IDENT)
+        if (current.type == TOK_LPAREN)
         {
-            cnt++;
+            // 表达式里没有逗号序列，'(' 后面 名字 ',' 只可能是多重赋值
             advance();
-            if (current.type == TOK_COMMA) { advance(); continue; }
-            break;
+            if (current.type == TOK_IDENT)
+            {
+                advance();
+                ok = (current.type == TOK_COMMA);
+            }
         }
-        ok = (cnt >= 2 && current.type == TOK_EQ);
+        else
+        {
+            int cnt = 0;
+            while (current.type == TOK_IDENT)
+            {
+                cnt++;
+                advance();
+                if (current.type == TOK_COMMA) { advance(); continue; }
+                break;
+            }
+            ok = (cnt >= 2 && current.type == TOK_EQ);
+        }
         lex.restore(snap);
         current = saveTok;
         rollbackRecord();
@@ -6153,12 +6214,52 @@ bool Parser::tryMultiAssign()
     }
 
     std::vector<std::string> names;
-    while (current.type == TOK_IDENT)
+    std::vector<Variant> defaults;   // 括号形式下每个名字可带默认值
+    std::vector<bool> hasDef;
+    bool parenForm = false;
+    if (current.type == TOK_LPAREN)
     {
+        parenForm = true;
+        advance();
+    }
+    while (true)
+    {
+        if (current.type != TOK_IDENT)
+        {
+            perr("multi-assign needs a variable name\n");
+            g_voidCall = true;
+            return true;
+        }
         names.push_back(current.strVal);
         advance();
+        Variant dv = Variant::makeNull();
+        bool hd = false;
+        if (parenForm && current.type == TOK_EQ)
+        {
+            advance();
+            dv = parseExpr(false);
+            hd = true;
+        }
+        defaults.push_back(dv);
+        hasDef.push_back(hd);
         if (current.type == TOK_COMMA) { advance(); continue; }
         break;
+    }
+    if (parenForm)
+    {
+        if (current.type != TOK_RPAREN)
+        {
+            perr("multi-assign needs ')' before '='\n");
+            g_voidCall = true;
+            return true;
+        }
+        advance();
+    }
+    if (current.type != TOK_EQ)
+    {
+        perr("multi-assign needs '='\n");
+        g_voidCall = true;
+        return true;
     }
     advance();   // 吃掉 =
 
@@ -6176,13 +6277,23 @@ bool Parser::tryMultiAssign()
     if (names.size() > 1 && vals.size() == 1 && vals[0].tag == Variant::TAG_ARRAY)
     {
         ArrayT &da = arrOf(vals[0]);
-        if (da.size() < names.size())
+        for (size_t k = 0; k < names.size(); k++)
         {
+            if (k < da.size())
+            {
+                finalVals.push_back(da[k]);
+                continue;
+            }
+            // 元素不够：有默认值的用默认值，没默认值的照原样报错
+            if (k < hasDef.size() && hasDef[k])
+            {
+                finalVals.push_back(defaults[k]);
+                continue;
+            }
             perr("multi-assign needs %d values, got %d\n", (int)names.size(), (int)da.size());
             g_voidCall = true;
             return true;
         }
-        for (size_t k = 0; k < names.size(); k++) finalVals.push_back(da[k]);
     }
     else
     {

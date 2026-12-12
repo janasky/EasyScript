@@ -2,6 +2,17 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.48.0 — 2026-12-12
+
+**语法糖第二轮：switch 裸 when、括号多重赋值与默认值、`?.` 链短路**
+
+- `switch` 支持裸 `when`：表达式和语句两版都能写 `switch (n) { when n > 5: "big" default: "small" }`，按顺序取第一个成立的分支，等价于原来的 `case` 全匹配再挂守卫。错误提示改成 `need case, default or when in switch expression`，中英文串都补齐。
+- 多重赋值支持括号形式 `(a, b) = t`（原来只认 `a, b = t`），并支持逐名字默认值：`(a, b = 9) = {1}` 得到 `a=1`、`b=9`；元素不够又没默认值时仍报 `multi-assign needs 2 values, got 1`。探测只在语句开头、`(` 后面紧跟「名字 + 逗号」才认，普通括号表达式不受影响。
+- 安全导航全链短路：`null?.a[0]`、`nd?["k"][0]`、`o?.a.b.c(1)` 以前遇到链中 null 会报 `value is not an array, dict or string`，现在一路给 null，下标表达式与实参一概不求值。实现上给 `parsePostfix` 加了 `safeInit` 参数——变量路径上 `?.` / `?[` 的 null 快路自己返回 `parsePostfix(null)`，之前「已进入安全链」这个状态在函数之间丢掉了。
+- 新增 `test/sugar2.esc`（14 行：switch 裸 when 的表达式与语句、括号赋值、默认值补齐、`?.` 与 `?[` 两种链短路、`null?.` 与变量 null 两条路径）+ 基线 `test/baseline/sugar2.txt`；负例 `test/sugar2_error.esc` 验证「元素不够」和普通 `null[0]`（非安全链）仍然报错。
+- 回归：用例 197/197（负例 48），CLI 31/31，fuzz 种子 12 个 0 失败，格式器 245 文件非幂等 0，IR 8/8，LSP 10/10，单文件合并 23861 行 829 KB；bench 校验值全对（`899997 / 200000 / 200000 / 20000 / 2000 / 17711`），函数调用 1156–1332 ms、`fib(22)` 981–1015 ms，与 0.47.0 同量级。
+- 版本号 0.48.0。
+
 ## 0.47.0 — 2026-12-12
 
 **语法糖：推导式补过滤与双变量、`with` 非破坏更新**

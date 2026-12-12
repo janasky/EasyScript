@@ -1182,10 +1182,31 @@ void Parser::parseSwitch()
             // 兜底：一个 case 都没命中才进 default（fallthrough 掉进来的另说）
             if (!broken && !anyHit) matched = true;
         }
+        else if (current.type == TOK_IDENT && current.strVal == "when")
+        {
+            // 裸 when：不写 case，纯按条件选（等价 default + 守卫）
+            advance();
+            bool savedNW = g_exec;
+            g_exec = outer && !broken;
+            Variant gvN = parseExpr();
+            g_exec = savedNW;
+            if (current.type != TOK_COLON)
+            {
+                perr("need ':' after when\n");
+                break;
+            }
+            advance();
+            if (!broken && isTruthy(gvN))
+            {
+                matched = true;
+                anyHit = true;
+            }
+        }
 
         // ---------- 语句体 ----------
         while (current.type != TOK_RBRACE && current.type != TOK_CASE &&
                current.type != TOK_DEFAULT && current.type != TOK_ELSE &&
+               !(current.type == TOK_IDENT && current.strVal == "when") &&
                current.type != TOK_EOF)
         {
             if (current.type == TOK_NEWLINE || current.type == TOK_SEMI)
@@ -4900,7 +4921,8 @@ void Parser::parseStmt()
         rollbackRecord();
     }
 
-    if (current.type == TOK_IDENT)
+    // 多重赋值：a, b = 1, 2 与括号形式 (a, b) = t / (a, b = 9) = t
+    if (current.type == TOK_IDENT || current.type == TOK_LPAREN)
     {
         Lexer::Snap snap = lex.snapshot();
         Token saveTok = current;
@@ -7722,7 +7744,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.47.0";
+static const char *ESC_VERSION = "0.48.0";
 
 static void printUsage()
 {
