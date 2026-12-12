@@ -323,6 +323,12 @@ function labelsAt(lines, line, ch, file) {
   ok(ls.indexOf('abs') >= 0 && ls.indexOf('PI') >= 0, '裸 math. 兜底到 lib/math: ' + ls.slice(0, 6).join(','));
 }
 
+// 5.5d 名字对得上但文件解析不到：不静默，给一条说明
+{
+  const ls = labelsAt(['import "no/such.esc" as nope', 'nope.'], 1, 5);
+  ok(ls.length === 1 && /找不到模块文件/.test(ls[0]), '解析失败给说明: ' + ls.join(','));
+}
+
 // 5.6 认不出的 owner 不弹关键字（免得打岔）
 {
   const ls = labelsAt(['foo.'], 0, 4);

@@ -997,6 +997,15 @@ function plainItem(s, fromLabel) {
   return it;
 }
 
+// X. 后面一条都出不来时，给一条说明，免得用户只看到「没有建议」猜原因
+function noteItem(text) {
+  const it = new vscode.CompletionItem(text, vscode.CompletionItemKind.Text);
+  it.detail = 'EasyScript 补全';
+  it.documentation = new vscode.MarkdownString(text);
+  it.sortText = '\uffff';
+  return it;
+}
+
 // ---------------- 激活 ----------------
 function activate(context) {
   diagCol = vscode.languages.createDiagnosticCollection('esc');
@@ -1065,13 +1074,14 @@ function activate(context) {
           } else {
             // 模块命名空间：import ... as 别名，或者裸 import 时按文件名当命名空间
             const mods = [];
+            const tried = [];   // 名字对得上、但文件没解析到的 import，最后用来给提示
             for (let i = 0; i < doc.lineCount; i++) {
               const imp = parseImportLine(doc.lineAt(i).text);
               if (!imp) continue;
               const nm = imp.alias || moduleNameOf(imp.raw);
               if (nm !== owner) continue;
               const file = resolveImportFile(doc, imp.raw);
-              if (!file) continue;
+              if (!file) { tried.push(imp.raw); continue; }
               mods.push({ file, list: moduleExports(file) });
             }
             for (const s of namespaceMembers(doc, owner)) mods.push({ file: '', list: [Object.assign({}, s, { detail: s.detail, extra: 'namespace ' + owner })] });
@@ -1089,6 +1099,11 @@ function activate(context) {
                 seen.add(s.name);
                 items.push(plainItem(s, m.file ? path.basename(m.file) : (s.extra || '')));
               }
+            }
+            // 一条都没有时别静默：说明是哪种原因
+            if (!items.length) {
+              if (tried.length) items.push(noteItem('找不到模块文件 ' + tried.slice(0, 3).join('、') + '（检查 import 路径，或把文件放到工作区的 lib/ 下）'));
+              else if (LIB_MODULES.indexOf(owner) >= 0) items.push(noteItem('没找到 lib/' + owner + '.esc（这个扩展正在运行，但工作区里没有这个库文件）'));
             }
             return items;
           }
