@@ -15,3 +15,8 @@ installer/stage/
 installer/setup/build/
 installer/EasyScript.wxs
 installer/setup/esc_ver.h
+
+# 随机程序生成物
+fuzz/sample.esc
+fuzz/cases/
+fuzz/fail/

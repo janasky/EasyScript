@@ -1,3 +1,6 @@
 # .sh 必须 LF：Windows 上 core.autocrlf 会把它们转成 CRLF，Linux/macOS 上 bash 直接执行会报 $'\r'
 *.sh text eol=lf
 *.ps1 text eol=crlf
+# 基线文件按字节比对，必须是 LF（Windows 上 autocrlf 会改成 CRLF，Linux diff 就红）
+test/baseline/*.txt text eol=lf
+test/baseline/*.esc text eol=lf

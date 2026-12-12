@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.43.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.44.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -120,24 +120,28 @@ storage or mirrors.
 
 `bench/bench.esc`, same machine (i5-1135G7, Windows), median of 3 runs:
 
-| Benchmark | 0.42.5 | 0.43.0 |
-|---|---|---|
-| 300k loop iterations with `i % 7` | 2573 ms | 1343 ms |
-| 200k function calls | 2728 ms | 1891 ms |
-| 200k array pushes | 1879 ms | 1045 ms |
-| 20k dict writes | 214 ms | 117 ms |
-| 2k string concatenations | 22 ms | 11 ms |
-| recursive `fib(22)` | 1242 ms | 1003 ms |
-| 300k **empty** loop iterations | 1111 ms | 17 ms |
+| Benchmark | 0.42.5 | 0.43.0 | 0.44.0 |
+|---|---|---|---|
+| 300k loop iterations with `i % 7` | 2573 ms | 1343 ms | 154 ms |
+| 200k function calls | 2728 ms | 1891 ms | 1953 ms |
+| 200k array pushes | 1879 ms | 1045 ms | 58 ms |
+| 20k dict writes | 214 ms | 117 ms | 125 ms |
+| 2k string concatenations | 22 ms | 11 ms | 10 ms |
+| recursive `fib(22)` | 1242 ms | 1003 ms | 1020 ms |
+| 300k **empty** loop iterations | 1111 ms | 17 ms | 15 ms |
 
 0.43.0 added a fast path for the standard counting loop: once `for` recognizes
 `IDENT (< <= > >= == !=) (number|variable)` plus `IDENT++` / `IDENT--`, it reads and writes the
 variable directly instead of re-lexing and re-parsing the condition and step every iteration.
-Anything else (or a value that is not a plain int/float) falls back to the original path, so
-semantics are unchanged — the full 189-case suite passes. Details and history: `bench/REPORT.md`.
 
-What is still slow: statements *inside* the loop body are still re-parsed each iteration. Getting
-another step faster needs an AST cache for statements/expressions.
+0.44.0 finished the other half: a loop body that is just `IDENT = IDENT/number` chained with
+`+ - * / %`, or `IDENT.push(expr)`, is pre-compiled into a small postfix program, so the body
+stops going through lexer → parser → evaluator too. Anything else (or a value that is not a
+plain int/float) falls back to the original path for that iteration, so semantics are unchanged —
+the full 190-case suite passes on Windows and Linux.
+
+What is still slow: function calls and recursion (200k calls ≈ 2 s, `fib(22)` ≈ 1 s).
+Another step faster means changing frame allocation and variable lookup.
 
 ## Editor support
 
@@ -147,12 +151,18 @@ getters, module aliases, operators), formatting, breakpoint debugging, go-to-def
 Not published to the Marketplace — build the `.vsix` with `pack.ps1` and install it with
 `code --install-extension`.
 
+Since 0.44.0 the interpreter also speaks LSP itself: `esc --lsp` runs a stdio JSON-RPC server
+with initialize, document sync, completion, hover and diagnostics (diagnostics reuse the
+parse-only path). Any LSP-capable editor (Neovim, Emacs, Sublime…) can point at it directly.
+
 ## Known limitations
 
-- Memory is reference-counted and **cycles are not collected**: two objects pointing at each
-  other, or a field pointing back to its own object, will never be freed. Measured: 200k pairs of
-  mutually referencing dicts peak at 144.7 MB while the same count without cycles peaks at
-  3.8 MB. Break the cycle manually (`a = null`).
+- Memory is reference-counted, plus a **cycle collector**: arrays and dicts are registered at
+  creation, and `gc()` walks them with a "refcount minus internal references" trial deletion,
+  clearing only cycles nothing outside points to (very conservative about keeping things alive).
+  Measured: 200k pairs of mutually referencing arrays peak at 22.2 MB working set (77 MB without
+  collection). Cycles inside object fields (class instances are stored by value) are not collected —
+  break those manually (`a = null`).
 - Single-threaded: no `thread` / `async` / locks. Run multiple `esc` processes for parallelism.
 - Generics are inferred and monomorphized at runtime per call site, not a compile-time type system.
 - `yield` uses a Win32 fiber with a 1 MB stack, so deep recursion inside a generator dies sooner

@@ -59,6 +59,18 @@ jobs:
           ./fmt_check.ps1
           if ($LASTEXITCODE -ne 0) { throw "格式化器非幂等，或格式化后有用例没过" }
 
+      - name: 随机程序 fuzz（40 个，只看崩不崩 / 挂不挂）
+        shell: pwsh
+        run: |
+          ./fuzz/run.ps1 -Count 40 -TimeoutSec 3
+          if ($LASTEXITCODE -ne 0) { throw "有随机程序崩了或挂死了，看 fuzz/fail/" }
+
+      - name: LSP 冒烟（stdio JSON-RPC）
+        shell: pwsh
+        run: |
+          ./lsp/test-lsp.ps1
+          if ($LASTEXITCODE -ne 0) { throw "LSP 冒烟没过" }
+
       - name: 性能护栏（标准循环 30 万轮空转）
         shell: pwsh
         run: |
@@ -100,6 +112,12 @@ jobs:
       - name: 格式化器自检（幂等 + 格式化副本跑用例）
         run: bash fmt_check.sh
 
+      - name: 随机程序 fuzz（60 个，只看崩不崩 / 挂不挂）
+        run: bash fuzz/run.sh
+
+      - name: LSP 冒烟（stdio JSON-RPC）
+        run: ESC=./esc/esc bash lsp/test-lsp.sh
+
       - name: 性能护栏（标准循环 30 万轮空转）
         run: |
           out=$(./esc/esc --time bench/loop.esc)
@@ -135,6 +153,9 @@ jobs:
       - name: IR 往返自检（源码 / 字节码 / 打包 exe）
         run: bash esc/test_ir.sh
 
+      - name: LSP 冒烟（stdio JSON-RPC）
+        run: ESC=./esc/esc bash lsp/test-lsp.sh
+
       - name: 性能护栏（标准循环 30 万轮空转）
         run: |
           out=$(./esc/esc --time bench/loop.esc)
@@ -153,3 +174,38 @@ jobs:
         with:
           name: esc-macos-arm64
           path: esc/esc
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 带覆盖率编译（-O0 --coverage）
+        run: |
+          g++ esc/esc.cpp -o esc/esc -std=c++17 -O0 --coverage -pthread
+          ./esc/esc -v
+
+      - name: 跑全量用例 + 一批 fuzz（喂覆盖率样本）
+        run: |
+          bash run_all.sh
+          ESC="$PWD/esc/esc" COUNT=30 TMO=3 bash fuzz/run.sh || true
+
+      - name: gcov 摘要（行覆盖率门槛 72%）
+        run: |
+          gcno=$(ls esc/*.gcno | head -1)
+          gcov -b -c "$gcno" > cov.txt 2>&1 || true
+          head -20 cov.txt
+          line=$(grep -m1 'Lines executed' cov.txt || true)
+          echo "覆盖率：$line" >> "$GITHUB_STEP_SUMMARY"
+          pct=$(printf '%s' "$line" | sed -n 's/.*Lines executed:\([0-9.]*\)%.*/\1/p')
+          if [ -z "$pct" ]; then echo "拿不到行覆盖率"; exit 1; fi
+          awk -v p="$pct" 'BEGIN{ if (p+0 < 72) { printf "行覆盖率 %.2f%% 低于 72%% 门槛\n", p+0; exit 1 } }'
+
+      - name: 上传覆盖率报告
+        uses: actions/upload-artifact@v4
+        with:
+          name: esc-coverage
+          path: |
+            cov.txt
+            esc.cpp.gcov
+          if-no-files-found: warn

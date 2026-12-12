@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.43.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.44.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.43.0-win64.zip">下载 esc-0.43.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.44.0-win64.zip">下载 esc-0.44.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -319,6 +319,9 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
 
+        <div class="card"><span class="tag">性能</span><h4>0.44.0：循环体也预编译了</h4><p><span>循环体只有一条简单语句（<code>s = s + i % 7</code>、<code>arr.push(i)</code>）时，会编成一串后缀指令，每轮不再重走词法→语法→求值：累加循环 30 万轮 1343 → 154 ms（8.7×），数组 push 20 万 1045 → 58 ms（18×），六项校验值一位不变。</span></p></div>
+        <div class="card"><span class="tag">内存</span><h4>0.44.0：环回收器</h4><p><span>数组/字典创建时登记，<code>gc()</code> 用「引用计数差 + 标记」找出只有环在互指的垃圾并清空，判活非常保守。20 万对互指数组峰值工作集 77 → 22.2 MB；同时还上了随机程序 fuzz 与 72% 行覆盖率门槛。</span></p></div>
+        <div class="card"><span class="tag">编辑器</span><h4>0.44.0：自带语言服务器</h4><p><span><code>esc --lsp</code> 直接说 JSON-RPC（stdio）：初始化、文档同步、补全、悬停、诊断都有，诊断走「只解析不执行」。Neovim / Emacs / Sublime 指过去就能用，不必装 VS Code 扩展。</span></p></div>
         <div class="card"><span class="tag">性能</span><h4>0.43.0：for 快路径 + 报错去重</h4><p><span>标准计数循环（<code>i &lt; n</code> 配 <code>i++</code>）不再每轮重解析条件和步进，直接读写变量：空转 30 万轮 1111 → 17 ms（约 65×），整套 bench 快 1.2–2×（循环 2573 → 1343 ms、函数调用 2728 → 1891 ms、数组 push 1879 → 1045 ms），189 个用例和校验值全部不变；形态认不出就整轮退回原路径。报错同一位置同一消息只打一遍——循环里写错一行从喷 46 MB 变成 5 行。同时补上 <code>esc --pkg search</code> 包索引与 MIT LICENSE。</span></p></div>
         <div class="card"><span class="tag">安装</span><h4>0.43.0：Windows 安装包</h4><p><span><code>EasyScript-setup.exe</code> 一页向导、内嵌 msi，勾选就顺手把 VS Code 扩展也装上；<code>install-EasyScript.msi</code> 适合批量分发。两者都装到 <code>%LOCALAPPDATA%\EasyScript</code>，用户级不弹 UAC，自动追加 PATH 并关联 <code>.esc</code>；静默安装 <code>/S</code>，<code>msiexec /x</code> 卸载后目录、PATH、关联全部回滚。</span></p></div>
     <div class="card"><span class="tag">库</span><h4>0.42.4：import 自动找 lib</h4><p><span>裸名 <code>import codec</code> 依次搜「当前目录 → 脚本目录往上三级 → exe 目录及上一级 → <code>$ESC_LIB</code> → <code>~/.esc/</code>」，每层都试 <code>lib/</code>。把私有库放进 <code>~/.esc/lib/</code> 后，任何脚本都能直接 import；VS Code 补全按同一套规则找文件，工作区不在仓库根时也照常列出成员。</span></p></div>
@@ -504,11 +507,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>esc-0.43.0-win64.zip</h3>
+      <h3>esc-0.44.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.43.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.43.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.44.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.44.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

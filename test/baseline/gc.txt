@@ -1,0 +1,9 @@
+a[0].len() = 2
+a[0][0].len() = 1
+live = 3
+after gc a[0].len() = 2
+after gc b[1] = 7
+pairs = 5000
+live after = 3
+dict live = 5
+d1.other.len() = 1

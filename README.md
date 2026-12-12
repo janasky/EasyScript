@@ -3,7 +3,7 @@
 一个用 C++17 写的脚本语言。整个解释器就是 `esc/esc.cpp` 一个文件，不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.43.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.44.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -48,7 +48,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.43.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）；macOS 用 CI artifact（`esc-macos-arm64`，在 Actions 页面下载），或者自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.44.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）；macOS 用 CI artifact（`esc-macos-arm64`，在 Actions 页面下载），或者自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -61,6 +61,7 @@ Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.43.0
 | `esc --check <脚本.esc>` | 只做语法检查（括号、关键字、结构），不执行，也不查未定义变量；`import` 的模块会一起查 |
 | `esc --diagnose --run <脚本.esc>` | 在只查语法的基础上真跑一遍，把运行期错误（除零、越界、类型不符）也收进 JSON；试跑不写盘、不开窗、不读输入，语句预算 + 3 秒上限兜住死循环 |
 | `esc --diagnose <脚本.esc>` | 同上，但把问题打成一行 JSON：`{"file":"...","diags":[{"line":2,"col":12,"msg":"print missing )"}]}`，给编辑器扩展做 Problems 用（有问题时退出码 1） |
+| `esc --lsp` | 以语言服务器方式跑（stdio 上 JSON-RPC）：`initialize` / 文档同步 / `textDocument/completion` / `textDocument/hover`，诊断复用「只解析不执行」这条路径；给 VS Code 之外的编辑器用 |
 | `esc --lint <脚本.esc>` | 按行查风格问题：TAB 缩进、行尾空白、`else if`、超长行、BOM、CRLF，以及缩进块没加深 / 缩进不是 4 的倍数 |
 | `esc --fmt <脚本.esc>` | 格式化后打印；加 `--write` 原地重写（TAB→4 空格、去行尾空白、压空行、统一 LF、逗号与运算符两侧空格、`{}` 与冒号缩进块一起按层级重排，详见下文） |
 | `esc --pack <脚本.esc> [输出.exe]` | **打包成独立 exe，不需要编译器**：复制解释器自己 + 尾部追加字节码，毫秒级出包，拷到没装 lib、没装 g++ 的机器也能跑 |
@@ -2814,7 +2815,8 @@ esc\esc.exe bench\bench.esc
 
 六项基准（循环、函数调用、数组 push、字典写入、字符串拼接、递归 fib），打印毫秒。
 改解释器前后各跑一次对比同一行即可。本机（i5-1135G7）的最近一次记录在 `bench\REPORT.md`：
-一次简单循环迭代约 3.4 µs、函数调用约 5 µs，空闲机器上波动 ±30%。
+0.44.0 起循环体只有一条简单语句时会预编译成后缀指令，简单循环迭代从 3.4 µs 降到约 0.5 µs
+（30 万轮 1343 → 154 ms），数组 push 20 万 1045 → 47 ms；剩下的主要开销在函数调用与递归。
 
 ## VS Code 扩展
 
@@ -2837,6 +2839,10 @@ esc\esc.exe bench\bench.esc
 - **跳转定义 / 悬停**：`F12` 在当前文件和 workspace 里其它 `.esc` 里按名字找定义，悬停显示定义那一行。
 - **文档大纲**：大纲面板列出全部符号。
 - **文件图标**（0.5.0）：`.esc` 是蓝底白 E 的方块，另配了代码 / 文本 / 配置 / 网页 / 图片 / 脚本几类常见扩展名和文件夹图标。启用方式：命令面板 → `文件图标主题` → 选 `EasyScript Icons`，或者设置里 `"workbench.iconTheme": "esc-icons"`。
+
+- **语言服务器（0.44.0 起）**：解释器自带 `esc --lsp`，走标准 JSON-RPC（stdio），
+  支持初始化、文档同步、补全、悬停，诊断用「只解析不执行」；Neovim / Emacs / Sublime 这类
+  支持 LSP 的编辑器直接指过去就能用，不依赖这个 vsix。VS Code 里仍推荐用扩展（补全更细）。
 
 解释器路径默认先找 `<工作区>/esc/esc.exe`，再退回 PATH 里的 `esc`；也可以在设置里填 `esc.executable`。
 
@@ -2875,9 +2881,10 @@ code --install-extension vscode-esc\esc-0.9.7.vsix
 - 多继承只是「字段摊平 + 方法先左后右查找」，没有虚继承：两个父类有同名字段时子类只保留一份。
 - 中文路径全面可用（argv、`readDir`、`exists`、`import`，以及 `--build` 拼给 g++ 的命令行
   都会先转成 ANSI）。
-- 内存用引用计数回收，**不处理循环引用**：两个对象互相指着（`a.b = b` 且 `b.a = a`）、
-  或者类实例的字段指回自己，这一圈都不会被释放。实测 20 万对互指的 dict 峰值 144.7 MB，
-  同规模但不互指的只有 3.8 MB。要回收就在代码里手动断开（`a = null`）。
+- 内存用引用计数回收，外加一个「环回收器」：数组/字典创建时登记，`gc()` 会走一遍
+  「引用计数差 + 标记」——只有确定没有任何外部引用的环才会被清空，判活非常保守。
+  实测 20 万对互指数组峰值工作集 77 → 22.2 MB。类实例（`ObjT` 按值存储）字段里的环不参与回收，
+  这类写在代码里手动断开（`a = null`）最稳。
 - 单线程：没有 `thread` / `async` / 锁。要并行就开多个 `esc` 进程。
 
 ## 许可

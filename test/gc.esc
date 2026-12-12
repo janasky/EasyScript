@@ -1,0 +1,31 @@
+# 循环引用回收：互指的两个数组，gc() 后对象必须还在（有人持有），只是不再泄漏
+array a = {}
+array b = {}
+a.push(b)
+b.push(a)
+b.push(7)
+print("a[0].len() =", a[0].len())
+print("a[0][0].len() =", a[0][0].len())
+print("live =", gc())
+print("after gc a[0].len() =", a[0].len())
+print("after gc b[1] =", b[1])
+
+# 大量没人持有的互指环：回收后再看存活容器数，不该跟着涨
+int total = 0
+for i = 0, i < 5000, i++ {
+    array x = {}
+    array y = {}
+    x.push(y)
+    y.push(x)
+    total = total + 1
+}
+print("pairs =", total)
+print("live after =", gc())
+
+# 字典互指同样能收
+dict d1 = {}
+dict d2 = {}
+d1["other"] = d2
+d2["other"] = d1
+print("dict live =", gc())
+print("d1.other.len() =", d1["other"].len())

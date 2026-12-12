@@ -1207,6 +1207,37 @@ struct BigInt
         return sub(neg(a), fromLL(1));
     }
 };
+// ---- 引用环回收（trial deletion）--------------------------------------
+// 数组/字典是 shared_ptr 的引用语义，两个容器互 push 就成环，引用计数永远
+// 归不了零。所有容器创建时登记到池里；gc 时用「use_count - 池内引用数」判断
+// 还有没有池外持有（变量表、C++ 栈上的临时 Variant、生成器栈、指针 holder
+// 都算池外持有），只有完全没有池外持有的那批才是环垃圾，清空即断开。
+// 判活非常保守：只要可能还有人用，就一律保留。
+struct GcPoolEntry
+{
+    std::weak_ptr<void> w;
+    int kind = 1;              // 1 = ArrayT，2 = DictT
+};
+
+std::vector<GcPoolEntry> &gcPool();
+void gcCollect();
+void gcMaybeCollect();
+
+extern long long g_gcAllocCount;
+extern long long g_gcThreshold;
+extern long long g_gcLiveCount;      // 上一次 gc 之后判定存活的容器数
+
+template <class T>
+inline void gcReg(const std::shared_ptr<T> &sp, int kind)
+{
+    GcPoolEntry e;
+    e.w = std::shared_ptr<void>(sp);
+    e.kind = kind;
+    gcPool().push_back(e);
+    g_gcAllocCount++;
+    gcMaybeCollect();
+}
+
 struct GenState;   // 生成器状态（惰性 yield），定义在 frames 之后
 using ArrayT = std::vector<Variant>;
 
@@ -1254,8 +1285,18 @@ struct Variant {
     Variant(double v) : data(v), tag(TAG_FLOAT) {}
     Variant(char v) : data(std::string(1, v)), tag(TAG_CHR) {}   // chr 存「一个字符」
     Variant(std::string v) : data(v), tag(TAG_STR) {}
-    Variant(ArrayT v) : data(std::make_shared<ArrayT>(std::move(v))), tag(TAG_ARRAY) {}
-    Variant(DictT v) : data(std::make_shared<DictT>(std::move(v))), tag(TAG_DICT) {}
+    Variant(ArrayT v) : data(std::monostate{}), tag(TAG_ARRAY)
+    {
+        std::shared_ptr<ArrayT> sp = std::make_shared<ArrayT>(std::move(v));
+        data = sp;
+        gcReg(sp, 1);
+    }
+    Variant(DictT v) : data(std::monostate{}), tag(TAG_DICT)
+    {
+        std::shared_ptr<DictT> sp = std::make_shared<DictT>(std::move(v));
+        data = sp;
+        gcReg(sp, 2);
+    }
     Variant(PtrT v) : data(std::move(v)), tag(TAG_PTR) {}
     Variant(ObjT v) : data(std::move(v)), tag(TAG_OBJ) {}
     Variant(std::shared_ptr<GenState> v) : data(std::move(v)), tag(TAG_GEN) {}   // 生成器（惰性 yield）
@@ -1357,6 +1398,134 @@ inline void DictT::clear()
 {
     order.clear();
     std::map<std::string, Variant>::clear();
+}
+
+// ---- 引用环回收的实现 -------------------------------------------------
+std::vector<GcPoolEntry> &gcPool()
+{
+    static std::vector<GcPoolEntry> pool;
+    return pool;
+}
+long long g_gcAllocCount = 0;
+long long g_gcThreshold = 1 << 16;
+long long g_gcLiveCount = 0;
+
+// 一个 Variant 里直接握着哪些容器（只取裸指针，绝不拷贝 shared_ptr）
+static void gcChildPtrs(const Variant &v, std::vector<const void *> &out)
+{
+    if (v.tag == Variant::TAG_ARRAY)
+        out.push_back(std::get<std::shared_ptr<ArrayT>>(v.data).get());
+    else if (v.tag == Variant::TAG_DICT)
+        out.push_back(std::get<std::shared_ptr<DictT>>(v.data).get());
+    else if (v.tag == Variant::TAG_PTR)
+    {
+        const PtrT &p = std::get<PtrT>(v.data);
+        if (p.holder) gcChildPtrs(*p.holder, out);
+    }
+}
+
+void gcCollect()
+{
+    auto &pool = gcPool();
+    size_t w = 0;
+    for (size_t i = 0; i < pool.size(); i++)
+        if (!pool[i].w.expired())
+        {
+            if (w != i) pool[w] = pool[i];
+            w++;
+        }
+    pool.resize(w);
+    if (pool.empty())
+    {
+        g_gcAllocCount = 0;
+        g_gcThreshold = 1 << 16;
+        return;
+    }
+
+    std::vector<std::shared_ptr<void>> holds(pool.size());
+    std::unordered_map<const void *, size_t> idx;
+    idx.reserve(pool.size() * 2);
+    std::vector<long long> ext(pool.size());
+    for (size_t i = 0; i < pool.size(); i++)
+    {
+        holds[i] = pool[i].w.lock();
+        idx[holds[i].get()] = i;
+        ext[i] = (long long)holds[i].use_count() - 1;   // 减掉 holds 自己这一份
+    }
+
+    std::vector<const void *> kids;
+    for (size_t i = 0; i < pool.size(); i++)
+    {
+        kids.clear();
+        if (pool[i].kind == 1)
+        {
+            ArrayT &a = *static_cast<ArrayT *>(holds[i].get());
+            for (auto &x : a) gcChildPtrs(x, kids);
+        }
+        else
+        {
+            DictT &d = *static_cast<DictT *>(holds[i].get());
+            for (auto &kv : d) gcChildPtrs(kv.second, kids);
+        }
+        for (auto *k : kids)
+        {
+            auto it = idx.find(k);
+            if (it != idx.end()) ext[it->second]--;
+        }
+    }
+
+    std::vector<char> live(pool.size(), 0);
+    std::vector<size_t> stk;
+    for (size_t i = 0; i < pool.size(); i++)
+        if (ext[i] > 0)
+        {
+            live[i] = 1;
+            stk.push_back(i);
+        }
+    while (!stk.empty())
+    {
+        size_t i = stk.back();
+        stk.pop_back();
+        kids.clear();
+        if (pool[i].kind == 1)
+        {
+            ArrayT &a = *static_cast<ArrayT *>(holds[i].get());
+            for (auto &x : a) gcChildPtrs(x, kids);
+        }
+        else
+        {
+            DictT &d = *static_cast<DictT *>(holds[i].get());
+            for (auto &kv : d) gcChildPtrs(kv.second, kids);
+        }
+        for (auto *k : kids)
+        {
+            auto it = idx.find(k);
+            if (it != idx.end() && !live[it->second])
+            {
+                live[it->second] = 1;
+                stk.push_back(it->second);
+            }
+        }
+    }
+
+    long long freed = 0;
+    long long alive = 0;
+    for (size_t i = 0; i < pool.size(); i++)
+        if (!live[i])
+        {
+            freed++;
+            if (pool[i].kind == 1) static_cast<ArrayT *>(holds[i].get())->clear();
+            else static_cast<DictT *>(holds[i].get())->clear();
+        }
+        else alive++;
+    g_gcLiveCount = alive;
+    g_gcAllocCount = 0;
+    g_gcThreshold = std::max<long long>(alive * 2, 4096);
+}
+
+void gcMaybeCollect()
+{
+    if (g_gcAllocCount >= g_gcThreshold) gcCollect();
 }
 
 // 按插入顺序拿键；order 里可能残留已被 map 丢掉的键（理论上不会），顺手跳过
@@ -5516,7 +5685,8 @@ bool isBuiltinName(const std::string &n)
            n == "range" || n == "enumerate" || n == "zip" || n == "sorted" || n == "sum" ||
            n == "rand" || n == "randInt" || n == "lastError" || n == "stackTrace" ||
            n == "reMatch" || n == "reFullMatch" || n == "reFind" || n == "reFindAll" ||
-           n == "reReplace" || n == "reReplaceFirst" || n == "reSplit" || n == "reGroups";
+           n == "reReplace" || n == "reReplaceFirst" || n == "reSplit" || n == "reGroups" ||
+           n == "gc";
 }
 
 // str / int / float / chr 在语法里是关键字，但别名解析后要能当函数调，单独列出来
@@ -7149,6 +7319,11 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         if (!g_exec) { if (g_checkMode) runFileInCurrentScope(path); return Variant(0LL); }
         runFileInCurrentScope(path);
         return Variant(0LL);
+    }
+    if (fn == "gc")
+    {
+        gcCollect();
+        return Variant(g_gcLiveCount);   // 回收后判定存活的容器数
     }
     if (fn == "len")
     {
@@ -14076,6 +14251,199 @@ void execTokenBlockFree(const std::vector<Token> &toks)
     if (p.current.type == TOK_RBRACE) p.advance();
 }
 
+// ---------------------------------------------------------------
+// 循环体「一条简单语句」的预编译执行
+//   慢路径每轮把 body 的 token 重新走一遍 词法→语法→求值，一条
+//   `s = s + i % 7` 就是 4.5µs。这里在进循环前把这种语句编译成
+//   一串后缀（RPN」）操作，之后每轮只做「读变量 → opAdd/opMul → 写回」。
+//   只认三类形态，认不出或多于一条语句就整块退回原路径：
+//     1) IDENT = 由 IDENT / 数字 用 + - * / % 连起来的表达式
+//     2) IDENT.push(由数字 / IDENT 组成的单值表达式)
+//   判定「能不能直接写回」也严格：新值与目标原值的类型必须一致且都是
+//   普通 int/float，否则当轮退回慢路径（慢路径会做声明类型检查）。
+// ---------------------------------------------------------------
+struct FastPlanOp
+{
+    int kind = 0;          // 0=读变量 1=常量 2=运算符
+    std::string name;      // kind 0
+    Variant cst;           // kind 1
+    TokenType op = TOK_PLUS;   // kind 2
+};
+
+struct FastBodyPlan
+{
+    bool ok = false;
+    int kind = 0;                    // 1 = IDENT = expr；2 = IDENT.push(expr)
+    std::string target;
+    std::vector<FastPlanOp> ops;
+};
+
+static bool fpSkipStruct(const Token &t)
+{
+    return t.type == TOK_NEWLINE || t.type == TOK_SEMI || t.type == TOK_INDENT ||
+           t.type == TOK_DEDENT || t.type == TOK_LBRACE || t.type == TOK_RBRACE;
+}
+
+static bool fpAtom(const std::vector<const Token *> &ts, size_t &i, std::vector<FastPlanOp> &out)
+{
+    if (i >= ts.size()) return false;
+    const Token &t = *ts[i];
+    if (t.type == TOK_IDENT)
+    {
+        FastPlanOp o;
+        o.kind = 0;
+        o.name = t.strVal;
+        out.push_back(o);
+        i++;
+        return true;
+    }
+    if (t.type == TOK_NUMBER)
+    {
+        FastPlanOp o;
+        o.kind = 1;
+        o.cst = t.hasInt ? Variant(t.intVal) : Variant(t.numberVal);
+        out.push_back(o);
+        i++;
+        return true;
+    }
+    return false;
+}
+
+static bool fpMulLevel(const std::vector<const Token *> &ts, size_t &i, std::vector<FastPlanOp> &out)
+{
+    if (!fpAtom(ts, i, out)) return false;
+    while (i < ts.size())
+    {
+        TokenType op = ts[i]->type;
+        if (op != TOK_STAR && op != TOK_SLASH && op != TOK_PERCENT) break;
+        i++;
+        if (!fpAtom(ts, i, out)) return false;
+        FastPlanOp o;
+        o.kind = 2;
+        o.op = op;
+        out.push_back(o);
+    }
+    return true;
+}
+
+static bool fpAddLevel(const std::vector<const Token *> &ts, size_t &i, std::vector<FastPlanOp> &out)
+{
+    if (!fpMulLevel(ts, i, out)) return false;
+    while (i < ts.size())
+    {
+        TokenType op = ts[i]->type;
+        if (op != TOK_PLUS && op != TOK_MINUS) break;
+        i++;
+        if (!fpMulLevel(ts, i, out)) return false;
+        FastPlanOp o;
+        o.kind = 2;
+        o.op = op;
+        out.push_back(o);
+    }
+    return true;
+}
+
+static FastBodyPlan analyzeFastBody(const std::vector<Token> &toks)
+{
+    FastBodyPlan plan;
+    std::vector<const Token *> ts;
+    ts.reserve(toks.size());
+    for (auto &t : toks)
+        if (!fpSkipStruct(t)) ts.push_back(&t);
+    if (ts.size() < 3) return plan;
+
+    // 形态二：NAME . push ( expr )
+    if (ts.size() >= 6 && ts[0]->type == TOK_IDENT && ts[1]->type == TOK_DOT &&
+        ts[2]->type == TOK_IDENT && ts[2]->strVal == "push" && ts[3]->type == TOK_LPAREN)
+    {
+        size_t i = 4;
+        std::vector<FastPlanOp> ops;
+        if (!fpAddLevel(ts, i, ops)) return plan;
+        if (i + 1 != ts.size() || ts[i]->type != TOK_RPAREN) return plan;
+        plan.ok = true;
+        plan.kind = 2;
+        plan.target = ts[0]->strVal;
+        plan.ops = std::move(ops);
+        return plan;
+    }
+
+    // 形态一：NAME = expr
+    if (ts[1]->type != TOK_EQ) return plan;
+    size_t i = 2;
+    std::vector<FastPlanOp> ops;
+    if (!fpAddLevel(ts, i, ops)) return plan;
+    if (i != ts.size()) return plan;     // 后面还有 token（多条语句 / 多余符号）就不认
+    plan.ok = true;
+    plan.kind = 1;
+    plan.target = ts[0]->strVal;
+    plan.ops = std::move(ops);
+    return plan;
+}
+
+// 按后缀指令求值；失败返回 false（调用方退回慢路径）
+static bool evalFastOps(const std::vector<FastPlanOp> &ops, std::vector<Variant> &st)
+{
+    st.clear();
+    st.reserve(ops.size());
+    for (auto &o : ops)
+    {
+        if (o.kind == 1)
+        {
+            st.push_back(o.cst);
+            continue;
+        }
+        if (o.kind == 0)
+        {
+            Var *e = findVarEntry(o.name);
+            if (!e) return false;
+            st.push_back(varValue(*e));
+            continue;
+        }
+        if (st.size() < 2) return false;
+        Variant b = std::move(st.back());
+        st.pop_back();
+        Variant a = std::move(st.back());
+        st.pop_back();
+        Variant r;
+        switch (o.op)
+        {
+            case TOK_PLUS:    r = opAdd(a, b); break;
+            case TOK_MINUS:   r = opSub(a, b); break;
+            case TOK_STAR:    r = opMul(a, b); break;
+            case TOK_SLASH:   r = opDiv(a, b); break;
+            default:          r = opMod(a, b); break;
+        }
+        st.push_back(std::move(r));
+    }
+    return st.size() == 1;
+}
+
+static bool execFastBody(const FastBodyPlan &plan)
+{
+    if (!plan.ok) return false;
+    std::vector<Variant> st;
+    if (!evalFastOps(plan.ops, st)) return false;
+
+    Var *e = findVarEntry(plan.target);
+    if (!e || e->isConst) return false;
+
+    if (plan.kind == 2)
+    {
+        Variant *slot = varSlot(*e);
+        if (slot->tag != Variant::TAG_ARRAY) return false;
+        arrOf(*slot).push_back(std::move(st[0]));
+        return true;
+    }
+
+    // 赋值：只有「新值与旧值同类、且都是普通 int/float」才直接写回，
+    // 其余（跨类型、big、decimal、对象…）交给慢路径做声明类型检查
+    Variant *slot = varSlot(*e);
+    if (slot->tag != st[0].tag) return false;
+    if (slot->tag != Variant::TAG_INT && slot->tag != Variant::TAG_FLOAT) return false;
+    *slot = std::move(st[0]);
+    return true;
+}
+
 void Parser::execTokenBlock(const std::vector<Token> &toks)
 {
     execTokenBlockFree(toks);
@@ -16977,6 +17345,10 @@ void Parser::parseFor()
     bodyLex.replayMode = true;
     bodyLex.replaySrc = &bodyToks;
 
+    // 循环体只有一条简单语句时，进循环前编译成后缀指令，每轮直接求值
+    FastBodyPlan fBody = analyzeFastBody(bodyToks);
+    int fBodyCrashes = 0;
+
     // ---- 标准计数循环快路径 ---------------------------------------------------
     // 每轮把条件 "i < n" 和步进 "i++" 重新走一遍词法→语法→求值链，是空循环
     // 3.7µs/轮（30 万轮 1.1s）的主因。这里只认最简单、确定无副作用的形式：
@@ -17102,8 +17474,14 @@ void Parser::parseFor()
         }
 
         refreshLoopBox(name);
-        bodyLex.replayIdx = 0;
-        execTokenBlockWith(bodyLex);
+        if (fBody.ok && execFastBody(fBody)) { /* 快路径已执行 */ }
+        else
+        {
+            fBodyCrashes++;
+            if (fBodyCrashes > 3) fBody.ok = false;   // 中间形态变了，就别再试了
+            bodyLex.replayIdx = 0;
+            execTokenBlockWith(bodyLex);
+        }
         if (g_flow == FLOW_RETURN) break;
         if (g_flow == FLOW_BREAK)
         {
@@ -21400,7 +21778,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.43.0";
+static const char *ESC_VERSION = "0.44.0";
 
 static void printUsage()
 {
@@ -21538,6 +21916,775 @@ static void replExec(const std::string &code)
     p.parseProgram();
 }
 
+// ===================== 语言服务器（esc --lsp） =====================
+// 极简 JSON-RPC over stdio：initialize / 文档同步 / completion / hover，
+// 诊断直接起一个自己的 --diagnose 子进程来做，保证和命令行报的错一模一样。
+// 一个进程只服务一个编辑器窗口，吃不掉 UI 线程，也不需要额外依赖。
+namespace lsp
+{
+struct JVal;
+using JP = std::shared_ptr<JVal>;
+
+struct JVal
+{
+    int kind = 0;                 // 0 null 1 bool 2 num 3 str 4 arr 5 obj
+    bool b = false;
+    double n = 0;
+    std::string s;
+    std::vector<JP> arr;
+    std::vector<std::pair<std::string, JP>> obj;
+
+    JP get(const std::string &k) const
+    {
+        if (kind != 5) return JP();
+        for (auto &kv : obj)
+            if (kv.first == k) return kv.second;
+        return JP();
+    }
+};
+
+static unsigned hexv(char c)
+{
+    if (c >= '0' && c <= '9') return (unsigned)(c - '0');
+    if (c >= 'a' && c <= 'f') return (unsigned)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (unsigned)(c - 'A' + 10);
+    return 0;
+}
+
+static void utf8Of(unsigned cp, std::string &out)
+{
+    if (cp < 0x80) { out += (char)cp; return; }
+    if (cp < 0x800)
+    {
+        out += (char)(0xC0 | (cp >> 6));
+        out += (char)(0x80 | (cp & 0x3F));
+        return;
+    }
+    if (cp < 0x10000)
+    {
+        out += (char)(0xE0 | (cp >> 12));
+        out += (char)(0x80 | ((cp >> 6) & 0x3F));
+        out += (char)(0x80 | (cp & 0x3F));
+        return;
+    }
+    out += (char)(0xF0 | (cp >> 18));
+    out += (char)(0x80 | ((cp >> 12) & 0x3F));
+    out += (char)(0x80 | ((cp >> 6) & 0x3F));
+    out += (char)(0x80 | (cp & 0x3F));
+}
+
+struct Parser
+{
+    const std::string &t;
+    size_t i = 0;
+    explicit Parser(const std::string &src) : t(src) {}
+
+    void ws()
+    {
+        while (i < t.size() && (t[i] == ' ' || t[i] == '\t' || t[i] == '\r' || t[i] == '\n')) i++;
+    }
+
+    std::string str()
+    {
+        std::string out;
+        if (i >= t.size() || t[i] != '"') return out;
+        i++;
+        while (i < t.size())
+        {
+            char c = t[i];
+            if (c == '"') { i++; break; }
+            if (c == '\\')
+            {
+                i++;
+                if (i >= t.size()) break;
+                char e = t[i++];
+                switch (e)
+                {
+                    case 'n': out += '\n'; break;
+                    case 't': out += '\t'; break;
+                    case 'r': out += '\r'; break;
+                    case 'b': out += '\b'; break;
+                    case 'f': out += '\f'; break;
+                    case 'u':
+                    {
+                        unsigned cp = 0;
+                        for (int k = 0; k < 4 && i < t.size(); k++) cp = cp * 16 + hexv(t[i++]);
+                        // 代理对：合起来再输出
+                        if (cp >= 0xD800 && cp <= 0xDBFF && i + 5 < t.size() && t[i] == '\\' && t[i + 1] == 'u')
+                        {
+                            i += 2;
+                            unsigned lo = 0;
+                            for (int k = 0; k < 4 && i < t.size(); k++) lo = lo * 16 + hexv(t[i++]);
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        }
+                        if (cp < 0xD800 || cp > 0xDFFF) utf8Of(cp, out);
+                        break;
+                    }
+                    default: out += e; break;
+                }
+                continue;
+            }
+            out += c;
+            i++;
+        }
+        return out;
+    }
+
+    JP val()
+    {
+        ws();
+        JP v = std::make_shared<JVal>();
+        if (i >= t.size()) return v;
+        char c = t[i];
+        if (c == '{')
+        {
+            v->kind = 5;
+            i++;
+            ws();
+            if (i < t.size() && t[i] == '}') { i++; return v; }
+            while (i < t.size())
+            {
+                ws();
+                if (i >= t.size() || t[i] != '"') break;
+                std::string k = str();
+                ws();
+                if (i < t.size() && t[i] == ':') i++;
+                v->obj.emplace_back(k, val());
+                ws();
+                if (i < t.size() && t[i] == ',') { i++; continue; }
+                if (i < t.size() && t[i] == '}') i++;
+                break;
+            }
+            return v;
+        }
+        if (c == '[')
+        {
+            v->kind = 4;
+            i++;
+            ws();
+            if (i < t.size() && t[i] == ']') { i++; return v; }
+            while (i < t.size())
+            {
+                v->arr.push_back(val());
+                ws();
+                if (i < t.size() && t[i] == ',') { i++; continue; }
+                if (i < t.size() && t[i] == ']') i++;
+                break;
+            }
+            return v;
+        }
+        if (c == '"') { v->kind = 3; v->s = str(); return v; }
+        if (c == 't') { v->kind = 1; v->b = true; i += 4; return v; }
+        if (c == 'f') { v->kind = 1; v->b = false; i += 5; return v; }
+        if (c == 'n') { v->kind = 0; i += 4; return v; }
+        size_t st = i;
+        while (i < t.size() && (isdigit((unsigned char)t[i]) || t[i] == '-' || t[i] == '+' ||
+                                t[i] == '.' || t[i] == 'e' || t[i] == 'E')) i++;
+        v->kind = 2;
+        v->n = atof(t.substr(st, i - st).c_str());
+        return v;
+    }
+};
+
+static std::string esc(const std::string &s)
+{
+    std::string o;
+    o.reserve(s.size() + 8);
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        switch (c)
+        {
+            case '"':  o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20) { char buf[8]; snprintf(buf, sizeof buf, "\\u%04x", c); o += buf; }
+                else o += (char)c;
+        }
+    }
+    return o;
+}
+
+// ---- 文档里能认出来的符号（够补全/hover 用，不做完整语义分析）----
+struct Sym
+{
+    std::string name;
+    std::string kind;         // func / class / struct / var / import
+    std::string detail;       // 签名或类型
+    int line = 0;             // 0 基
+};
+
+struct DocInfo
+{
+    std::vector<Sym> vars;
+    std::vector<Sym> funcs;
+    std::vector<Sym> types;
+    std::vector<Sym> imports;
+    std::map<std::string, std::vector<Sym>> members;   // 类名 → 成员
+};
+
+static bool isIdChar(char c) { return isalnum((unsigned char)c) || c == '_'; }
+
+static bool isTypeWord(const std::string &w)
+{
+    static const char *k[] = {"int", "float", "bool", "str", "string", "chr", "array", "dict",
+                              "ptr", "void", "funcref", "let", "var", "const", "decimal", "bigint", nullptr};
+    for (int i = 0; k[i]; i++)
+        if (w == k[i]) return true;
+    return false;
+}
+
+// 从 pos 起跳空白
+static void skipSp(const std::string &s, size_t &p)
+{
+    while (p < s.size() && (s[p] == ' ' || s[p] == '\t')) p++;
+}
+
+static std::string takeId(const std::string &s, size_t &p)
+{
+    size_t st = p;
+    while (p < s.size() && isIdChar(s[p])) p++;
+    return s.substr(st, p - st);
+}
+
+// 找这一行里「类型 名字」的名字与类型（粗略但够用）
+static DocInfo scan(const std::string &text)
+{
+    DocInfo d;
+    std::vector<std::string> lines;
+    {
+        std::string cur;
+        for (size_t i = 0; i < text.size(); i++)
+        {
+            if (text[i] == '\n') { lines.push_back(cur); cur.clear(); }
+            else if (text[i] != '\r') cur += text[i];
+        }
+        lines.push_back(cur);
+    }
+
+    std::string cls;                 // 当前所在类
+    int depth = 0;
+    for (size_t ln = 0; ln < lines.size(); ln++)
+    {
+        const std::string &raw = lines[ln];
+        // 去掉注释
+        std::string line;
+        for (size_t i = 0; i < raw.size(); i++)
+        {
+            if (raw[i] == '#') break;
+            line += raw[i];
+        }
+        size_t p = 0;
+        skipSp(line, p);
+        if (p >= line.size()) continue;
+
+        // 花括号深度：用来判断是否还在类体里
+        int braces = 0;
+        for (char c : line) { if (c == '{') braces++; else if (c == '}') braces--; }
+
+        std::string w1 = takeId(line, p);
+        skipSp(line, p);
+        std::string w2, w3;
+        if (w1 == "func")
+        {
+            std::string name = takeId(line, p);
+            if (!name.empty())
+            {
+                // 签名：从名字往后到 { 或行尾
+                size_t q = p;
+                while (q < line.size() && line[q] != '{') q++;
+                std::string sig = line.substr(p, q - p);
+                while (sig.size() && sig.back() == ' ') sig.pop_back();
+                Sym s;
+                s.name = name;
+                s.kind = "func";
+                s.detail = "func " + name + sig;
+                s.line = (int)ln;
+                if (cls.empty()) d.funcs.push_back(s);
+                else d.members[cls].push_back(s);
+            }
+        }
+        else if (w1 == "class" || w1 == "struct" || w1 == "interface" || w1 == "enum" || w1 == "abstract")
+        {
+            size_t q = p;
+            std::string kw = w1;
+            if (w1 == "abstract")
+            {
+                kw = "class";
+                skipSp(line, q);
+                std::string nx = takeId(line, q);
+                if (nx != "class" && nx != "struct") nx.clear();
+            }
+            std::string name = takeId(line, q);
+            if (!name.empty())
+            {
+                Sym s;
+                s.name = name;
+                s.kind = (kw == "struct") ? "struct" : "class";
+                s.detail = s.kind + " " + name;
+                s.line = (int)ln;
+                d.types.push_back(s);
+                cls = name;
+                depth = braces;          // 本行的 { 已计入
+            }
+        }
+        else if (w1 == "import")
+        {
+            std::string mod = takeId(line, p);   // import lib/xxx.esc 这种取不到全路径，取文件名主干
+            Sym s;
+            s.name = mod;
+            s.kind = "import";
+            s.detail = "import " + line.substr(line.find("import") + 6);
+            s.line = (int)ln;
+            d.imports.push_back(s);
+        }
+        else
+        {
+            // 变量：类型 名字（类型可能是已知类名）
+            std::string t2 = takeId(line, p);
+            if (!t2.empty())
+            {
+                skipSp(line, p);
+                // 跳过泛型 array<int>
+                if (p < line.size() && line[p] == '<')
+                {
+                    int dep = 0;
+                    while (p < line.size())
+                    {
+                        if (line[p] == '<') dep++;
+                        else if (line[p] == '>') { dep--; if (dep == 0) { p++; break; } }
+                        p++;
+                    }
+                    skipSp(line, p);
+                }
+                std::string name = takeId(line, p);
+                if (!name.empty() && (isTypeWord(w1) || w1 == t2))
+                {
+                    Sym s;
+                    s.name = name;
+                    s.kind = "var";
+                    s.detail = w1 + " " + name;
+                    s.line = (int)ln;
+                    if (cls.empty()) d.vars.push_back(s);
+                    else d.members[cls].push_back(s);
+                }
+            }
+        }
+        depth += braces;
+        if (depth <= 0 && !cls.empty())
+        {
+            depth = 0;
+            cls.clear();
+        }
+    }
+    return d;
+}
+
+// 光标所在前缀：返回本行到 cursor 的文本
+static std::string linePrefix(const std::string &text, int line, int ch)
+{
+    size_t pos = 0;
+    int cur = 0;
+    while (pos < text.size() && cur < line)
+    {
+        if (text[pos] == '\n') cur++;
+        pos++;
+    }
+    std::string out;
+    int n = 0;
+    while (pos < text.size() && text[pos] != '\n' && n < ch)
+    {
+        out += text[pos];
+        pos++;
+        n++;
+    }
+    return out;
+}
+
+static const std::vector<std::string> &keywordList()
+{
+    static const std::vector<std::string> k = {
+        "func", "return", "if", "elif", "else", "while", "do", "for", "foreach", "in", "step",
+        "break", "continue", "switch", "case", "default", "fallthrough", "match", "when", "yield", "pass",
+        "try", "catch", "finally", "throw", "defer",
+        "let", "var", "int", "float", "bool", "str", "string", "chr", "array", "dict", "ptr", "void",
+        "const", "funcref", "class", "struct", "enum", "interface", "abstract", "private", "protected",
+        "public", "static", "override", "super", "this", "init", "get", "set", "extends",
+        "namespace", "import", "as", "using", "replace", "global", "export", "operator", "input",
+        "null", "true", "false", "and", "or", "not", "is"};
+    return k;
+}
+
+static const std::vector<std::string> &builtinList()
+{
+    static const std::vector<std::string> b = {
+        "abs", "appendFile", "assert", "ceil", "chr", "cwd", "enumerate", "errorInfo", "exists", "exit",
+        "fileSize", "find", "float", "floor", "format", "gc", "getenv", "import", "int", "isDir",
+        "isFile", "join", "lastError", "len", "lower", "makeTime", "max", "min", "mkdir", "now", "nowMs",
+        "ord", "panic", "pow", "print", "rand", "randInt", "range", "readDir", "readText", "reFind",
+        "reFindAll", "reFullMatch", "reGroups", "reMatch", "removeFile", "renameFile", "replace",
+        "reReplace", "reReplaceFirst", "reSplit", "round", "sleep", "sorted", "split", "sqrt",
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot",
+        "ln", "log", "log2", "log10", "exp", "cbrt",
+        "factorial", "fac", "gcd", "decimal", "dec", "limit", "lcm", "comb", "binom", "perm",
+        "isPrime", "nextPrime", "stackTrace", "str", "substr", "timeParts", "trim", "type", "typeof",
+        "upper", "writeFile", "zip"};
+    return b;
+}
+
+static const std::vector<std::string> &methodList(const std::string &type)
+{
+    static const std::vector<std::string> arr = {
+        "push(v)", "pop()", "insert(i, v)", "remove(i)", "sort(cmp?)", "rsort()", "reverse()",
+        "clear()", "len()", "size()", "count(v?)", "contains(v)", "index(v)", "indexOf(v)",
+        "slice(st, en?)", "concat(x)", "join(sep)", "sum()", "min()", "max()", "first()", "last()",
+        "clone()", "unique()", "find(v|fn)", "findIndex(v|fn)", "every(fn)", "some(fn)",
+        "sorted(cmp?)", "rsorted(cmp?)", "reversed()", "map(fn)", "filter(fn)", "each(fn)",
+        "forEach(fn)", "reduce(fn, init?)", "avg()", "maxBy(fn)", "minBy(fn)", "flat(d?)",
+        "flatMap(fn)", "chunk(n)", "fill(v)", "shuffle()", "removeIf(fn)", "splice(i, n)",
+        "findLast(fn)", "findLastIndex(fn)", "groupBy(fn)", "length"};
+    static const std::vector<std::string> strm = {
+        "len()", "size()", "upper()", "lower()", "toUpper()", "toLower()", "trim()", "ltrim()",
+        "rtrim()", "trimLeft()", "trimRight()", "contains(x)", "has(x)", "find(x)", "index(x)",
+        "indexOf(x)", "reverse()", "startsWith(x)", "endsWith(x)", "replace(a, b)", "replaceAll(a, b)",
+        "repeat(n)", "substr(st, n?)", "slice(st, en?)", "substring(st, en?)", "at(i)", "charAt(i)",
+        "char(i)", "split(sep)", "chars()", "lines()", "splitLines()", "count(x?)", "toInt()",
+        "toFloat()", "padLeft(n, s)", "padStart(n, s)", "padRight(n, s)", "padEnd(n, s)",
+        "capitalize()", "title()", "byteLen()", "charCodeAt(i)", "codePointAt(i)", "ord(i)", "length"};
+    static const std::vector<std::string> dictm = {
+        "len()", "size()", "count()", "keys()", "values()", "items()", "has(k)", "contains(k)",
+        "get(k, def?)", "set(k, v)", "remove(k)", "delete(k)", "clear()", "merge(d)", "map(fn)",
+        "filter(fn)", "forEach(fn)", "each(fn)", "invert()", "pick(keys)", "omit(keys)", "clone()",
+        "name(v)", "keyOf(v)", "value(k)", "length"};
+    static const std::vector<std::string> empty;
+    if (type == "array") return arr;
+    if (type == "string" || type == "str") return strm;
+    if (type == "dict") return dictm;
+    return empty;
+}
+
+// 生成一条补全项 JSON
+static std::string item(const std::string &label, int kind, const std::string &detail)
+{
+    std::string o = "{\"label\":\"" + esc(label) + "\",\"kind\":" + std::to_string(kind) +
+                    ",\"insertText\":\"" + esc(label) + "\"";
+    if (!detail.empty()) o += ",\"detail\":\"" + esc(detail) + "\"";
+    o += "}";
+    return o;
+}
+
+static std::string completion(const std::string &text, int line, int ch)
+{
+    DocInfo d = scan(text);
+    std::string pre = linePrefix(text, line, ch);
+    // 去掉行尾空白
+    std::vector<std::string> items;
+    bool afterDot = false;
+    {
+        size_t p = pre.size();
+        while (p > 0 && (pre[p - 1] == ' ' || pre[p - 1] == '\t')) p--;
+        if (p > 0 && pre[p - 1] == '.')
+        {
+            afterDot = true;
+            p--;
+            size_t e = p;
+            while (p > 0 && isIdChar(pre[p - 1])) p--;
+            std::string recv = pre.substr(p, e - p);
+            // 接收者的类型：变量表里查，查不到就当未知
+            std::string typ;
+            for (auto &v : d.vars)
+                if (v.name == recv)
+                {
+                    size_t sp = v.detail.find(' ');
+                    typ = v.detail.substr(0, sp);
+                    break;
+                }
+            if (typ == "array" || typ == "string" || typ == "str" || typ == "dict")
+            {
+                for (auto &m : methodList(typ)) items.push_back(item(m.substr(0, m.find('(')), 2, "func " + m));
+            }
+            else
+            {
+                // 类成员优先，类不认识就给所有类的成员 + 三种容器方法
+                if (!typ.empty() && d.members.count(typ))
+                    for (auto &m : d.members[typ]) items.push_back(item(m.name, m.kind == "func" ? 2 : 5, m.detail));
+                else
+                {
+                    for (auto &kv : d.members)
+                        for (auto &m : kv.second) items.push_back(item(m.name, m.kind == "func" ? 2 : 5, m.detail));
+                    for (auto &t : {"array", "string", "dict"})
+                        for (auto &m : methodList(t)) items.push_back(item(m.substr(0, m.find('(')), 2, "func " + m));
+                }
+            }
+        }
+    }
+    if (!afterDot)
+    {
+        for (auto &v : d.vars) items.push_back(item(v.name, 6, v.detail));
+        for (auto &f : d.funcs) items.push_back(item(f.name, 3, f.detail));
+        for (auto &t : d.types) items.push_back(item(t.name, 7, t.detail));
+        for (auto &i : d.imports) items.push_back(item(i.name, 9, i.detail));
+        for (auto &b : builtinList()) items.push_back(item(b, 3, "builtin"));
+        for (auto &k : keywordList()) items.push_back(item(k, 14, "keyword"));
+    }
+    std::string out = "[";
+    for (size_t i = 0; i < items.size(); i++)
+    {
+        if (i) out += ",";
+        out += items[i];
+    }
+    out += "]";
+    return out;
+}
+
+// 取第 line 行的整行文本（0 基）
+static std::string lineText(const std::string &text, int line)
+{
+    size_t pos = 0;
+    int cur = 0;
+    while (pos < text.size() && cur < line)
+    {
+        if (text[pos] == '\n') cur++;
+        pos++;
+    }
+    size_t e = pos;
+    while (e < text.size() && text[e] != '\n' && text[e] != '\r') e++;
+    std::string s = text.substr(pos, e - pos);
+    return s;
+}
+
+static std::string hover(const std::string &text, int line, int ch)
+{
+    DocInfo d = scan(text);
+    std::string full = lineText(text, line);
+    size_t p = (size_t)(ch < 0 ? 0 : ch);
+    if (p > full.size()) p = full.size();
+    size_t e = p;
+    while (p > 0 && isIdChar(full[p - 1])) p--;
+    while (e < full.size() && isIdChar(full[e])) e++;
+    std::string word = full.substr(p, e - p);
+    if (word.empty()) return "null";
+    std::string found;
+    for (auto &f : d.funcs) if (f.name == word) { found = f.detail; break; }
+    if (found.empty())
+        for (auto &t : d.types) if (t.name == word) { found = t.detail; break; }
+    if (found.empty())
+        for (auto &v : d.vars) if (v.name == word) { found = v.detail; break; }
+    if (found.empty())
+        for (auto &b : builtinList()) if (b == word) { found = "builtin " + word; break; }
+    if (found.empty()) return "null";
+    std::string md = "```esc\n" + found + "\n```";
+    return "{\"contents\":{\"kind\":\"markdown\",\"value\":\"" + esc(md) + "\"}}";
+}
+
+static std::string exePath(const std::string &argv0)
+{
+#ifdef _WIN32
+    char buf[MAX_PATH];
+    DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    if (n > 0) return std::string(buf, n);
+#endif
+    return argv0;
+}
+
+static std::string tmpPath()
+{
+    const char *t = getenv("TEMP");
+    if (!t) t = getenv("TMPDIR");
+    if (!t) t = "/tmp";
+    return std::string(t) + "/esc_lsp_diag.esc";
+}
+
+// 诊断直接在进程内跑一遍「只解析不执行」（和 --check 同一套 g_exec=false 路径），
+// 比起子进程快，也不用担心管道/路径；跑完把全局状态原样恢复。
+static std::string diagnostics(const std::string &exe, const std::string &text)
+{
+    (void)exe;
+    bool se = g_exec, sc = g_checkMode, ss = g_stopOnError, sj = g_diagJson;
+    auto sd = g_diags;
+    auto sk = g_errSeenKeys;
+    int sErr = g_errorCount, sDup = g_errDupHidden, sOvf = g_errOverflow;
+
+    g_diags.clear();
+    g_errSeenKeys.clear();
+    g_errDupHidden = 0;
+    g_errOverflow = 0;
+    g_errorCount = 0;
+    g_exec = false;
+    g_checkMode = true;
+    g_stopOnError = false;
+    g_diagJson = true;
+
+    try
+    {
+        ::Lexer lex(text);
+        ::Parser p(lex);
+        p.parseProgram();
+    }
+    catch (...)
+    {
+    }
+
+    std::string out = "[";
+    bool first = true;
+    for (auto &d : g_diags)
+    {
+        int L = d.line - 1, C = d.col - 1;
+        if (L < 0) L = 0;
+        if (C < 0) C = 0;
+        if (!first) out += ",";
+        first = false;
+        out += "{\"range\":{\"start\":{\"line\":" + std::to_string(L) + ",\"character\":" + std::to_string(C) +
+               "},\"end\":{\"line\":" + std::to_string(L) + ",\"character\":" + std::to_string(C + 1) +
+               "}},\"severity\":1,\"source\":\"esc\",\"message\":\"" + esc(d.msg) + "\"}";
+    }
+    out += "]";
+
+    g_exec = se;
+    g_checkMode = sc;
+    g_stopOnError = ss;
+    g_diagJson = sj;
+    g_diags = sd;
+    g_errSeenKeys = sk;
+    g_errorCount = sErr;
+    g_errDupHidden = sDup;
+    g_errOverflow = sOvf;
+    return out;
+}
+}   // namespace lsp
+
+// ---- LSP 主循环（消息收发全从这里走）----
+static int lspRun(int argc, char **argv)
+{
+    std::string exe = lsp::exePath(argc > 0 ? argv[0] : "esc");
+    std::map<std::string, std::string> docs;
+
+    std::cout.setf(std::ios::unitbuf);   // 每条消息立刻刷出去，编辑器才不会等
+
+    while (true)
+    {
+        size_t len = 0;
+        bool any = false;
+        std::string line;
+        bool eof = false;
+        while (true)
+        {
+            int c = std::cin.get();
+            if (c == EOF) { eof = true; break; }
+            if (c == '\n')
+            {
+                std::string l = line;
+                if (!l.empty() && l.back() == '\r') l.pop_back();
+                if (l.empty()) break;
+                if (l.size() > 15 && l.compare(0, 15, "Content-Length:") == 0) len = (size_t)atoll(l.c_str() + 15);
+                any = true;
+                line.clear();
+            }
+            else line += (char)c;
+        }
+        if (eof) break;
+        if (!any || len == 0) continue;
+
+        std::string body;
+        body.resize(len);
+        std::cin.read(&body[0], (std::streamsize)len);
+        if ((size_t)std::cin.gcount() != len) break;
+
+        lsp::Parser jp(body);
+        lsp::JP req = jp.val();
+        if (!req || req->kind != 5) continue;
+        lsp::JP m = req->get("method");
+        lsp::JP idv = req->get("id");
+        std::string method = (m && m->kind == 3) ? m->s : "";
+        std::string idraw;
+        if (idv)
+        {
+            if (idv->kind == 2) idraw = (idv->n == (double)(long long)idv->n) ? std::to_string((long long)idv->n) : std::to_string(idv->n);
+            else if (idv->kind == 3) idraw = "\"" + lsp::esc(idv->s) + "\"";
+        }
+        auto reply = [&](const std::string &result) {
+            std::string o = "{\"jsonrpc\":\"2.0\",\"id\":" + (idraw.empty() ? "null" : idraw) + ",\"result\":" + result + "}";
+            std::cout << "Content-Length: " << o.size() << "\r\n\r\n" << o;
+        };
+        auto notify = [&](const std::string &method2, const std::string &params) {
+            std::string o = "{\"jsonrpc\":\"2.0\",\"method\":\"" + method2 + "\",\"params\":" + params + "}";
+            std::cout << "Content-Length: " << o.size() << "\r\n\r\n" << o;
+        };
+
+        lsp::JP params = req->get("params");
+        if (method == "initialize")
+        {
+            std::string caps = "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]},"
+                               "\"hoverProvider\":true},\"serverInfo\":{\"name\":\"esc-lsp\",\"version\":\"" + std::string(ESC_VERSION) + "\"}}";
+            reply(caps);
+        }
+        else if (method == "shutdown")
+        {
+            reply("null");
+        }
+        else if (method == "exit")
+        {
+            break;
+        }
+        else if (method == "textDocument/didOpen" || method == "textDocument/didChange")
+        {
+            lsp::JP td = params ? params->get("textDocument") : lsp::JP();
+            if (!td) continue;
+            lsp::JP uri = td->get("uri");
+            std::string u = (uri && uri->kind == 3) ? uri->s : "";
+            std::string text;
+            if (method == "textDocument/didOpen")
+            {
+                lsp::JP t = td->get("text");
+                if (t && t->kind == 3) text = t->s;
+            }
+            else
+            {
+                lsp::JP ch = params->get("contentChanges");
+                if (ch && ch->kind == 4 && !ch->arr.empty())
+                {
+                    lsp::JP t = ch->arr.back()->get("text");
+                    if (t && t->kind == 3) text = t->s;
+                }
+            }
+            docs[u] = text;
+            std::string diags = lsp::diagnostics(exe, text);
+            notify("textDocument/publishDiagnostics", "{\"uri\":\"" + lsp::esc(u) + "\",\"diagnostics\":" + diags + "}");
+        }
+        else if (method == "textDocument/didClose")
+        {
+            lsp::JP td = params ? params->get("textDocument") : lsp::JP();
+            lsp::JP uri = td ? td->get("uri") : lsp::JP();
+            std::string u = (uri && uri->kind == 3) ? uri->s : "";
+            docs.erase(u);
+            notify("textDocument/publishDiagnostics", "{\"uri\":\"" + lsp::esc(u) + "\",\"diagnostics\":[]}");
+        }
+        else if (method == "textDocument/completion" || method == "textDocument/hover")
+        {
+            lsp::JP td = params ? params->get("textDocument") : lsp::JP();
+            lsp::JP pos = params ? params->get("position") : lsp::JP();
+            if (!td || !pos) { reply("null"); continue; }
+            lsp::JP uri = td->get("uri");
+            std::string u = (uri && uri->kind == 3) ? uri->s : "";
+            int L = (int)(pos->get("line") ? pos->get("line")->n : 0);
+            int C = (int)(pos->get("character") ? pos->get("character")->n : 0);
+            std::string text = docs.count(u) ? docs[u] : std::string();
+            if (method == "textDocument/completion")
+                reply("{\"isIncomplete\":false,\"items\":" + lsp::completion(text, L, C) + "}");
+            else
+                reply(lsp::hover(text, L, C));
+        }
+        else if (!idraw.empty())
+        {
+            reply("null");   // 其它请求一律回 null，别让编辑器卡住
+        }
+    }
+    return 0;
+}
+
 static int escMain(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -21575,6 +22722,7 @@ static int escMain(int argc, char **argv)
     bool doPack = false;
     bool doCheck = false;
     bool doDiag = false;    // --diagnose：JSON 诊断（VS Code 扩展用）
+bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC）
     bool doTrialRun = false;   // --run：配 --diagnose 用，真跑一遍把运行期错误也收进诊断
     bool doFmt = false;
     bool doLintMode = false;
@@ -21605,6 +22753,11 @@ static int escMain(int argc, char **argv)
         if (a == "--bc") { doBc = true; continue; }
         if (a == "--pack") { doPack = true; continue; }
         if (a == "--check") { doCheck = true; continue; }
+        if (a == "--lsp")   // 语言服务器：stdio 上跑 JSON-RPC，给任意编辑器用
+        {
+            doLsp = true;
+            continue;
+        }
         if (a == "--diagnose")   // 只解析不执行，把问题以 JSON 打给扩展
         {
             doDiag = true;
@@ -21661,6 +22814,8 @@ static int escMain(int argc, char **argv)
         if (a == "--stop-on-error") { g_stopOnError = true; continue; }
         rest.push_back(a);
     }
+
+    if (doLsp) return lspRun(argc, argv);
 
     // --pack 出来的 exe：脚本在自己的尾部，rest 里全是脚本参数
     bool packedSelf = false;
