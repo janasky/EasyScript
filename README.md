@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.44.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.45.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -50,7 +50,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.44.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）；macOS 用 CI artifact（`esc-macos-arm64`，在 Actions 页面下载），或者自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.45.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）；macOS 用 CI artifact（`esc-macos-arm64`，在 Actions 页面下载），或者自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -938,6 +938,28 @@ for v in fib(8) { print(v) }     # 0 1 1 2 3 5 8 13
 每次 `next()` 返回后 `this` 改过的字段会写回调用方的对象 —— 那个对象在生成器存活期间不能销毁。
 
 一个生成器只能从头走到尾一次，想重头再来就再调一次函数。
+
+### thread（并行跑另一个脚本）
+
+```esc
+int t1 = thread("a.esc")                # 起一个独立进程跑 a.esc
+int t2 = thread("b.esc", "hello")       # 多余参数按命令行参数传给子脚本（脚本里用 args 取）
+print(threadRunning(t1))                # true / false：还在跑吗（顺手收掉已结束的）
+print(threadWait(t1))                   # 0：阻塞等它结束，给退出码；重复调用返回同一个值
+```
+
+`thread()` 返回句柄（`>=1`），失败给 `-1`；`--diagnose --run` 试跑时不会真的起进程。
+
+每个「线程」是一个**独立的 esc 进程**，不是 `std::thread`：解释器的执行状态全是全局变量
+（`frames`、`g_*`、生成器栈），真开线程会互相踩；换成独立进程后状态天然隔离，也不用把几十个全局改
+`thread_local`（那会让热路径每次访问多一层 TLS 查找）。代价是每个线程一份解释器内存（几十 MB 级），
+好处是子进程的输出直接进同一个控制台，跨进程拿结果走文件或 stdout 就行。
+
+```esc
+array hs = {}
+for i = 0, i < 4, i++ { hs.push(thread("work.esc", str(i))) }
+for h in hs { print(threadWait(h)) }
+```
 
 ### 函数
 
@@ -2891,7 +2913,8 @@ code --install-extension vscode-esc\esc-0.9.7.vsix
   「引用计数差 + 标记」——只有确定没有任何外部引用的环才会被清空，判活非常保守。
   实测 20 万对互指数组峰值工作集 77 → 22.2 MB。类实例（`ObjT` 按值存储）字段里的环不参与回收，
   这类写在代码里手动断开（`a = null`）最稳。
-- 单线程：没有 `thread` / `async` / 锁。要并行就开多个 `esc` 进程。
+- 并行用 `thread("脚本.esc")` 起独立进程（0.45.0）：进程内仍是单线程，没有 `std::thread`、`async`、锁，
+  共享状态得自己走文件或 stdout；好处是完全不用操心全局变量互相踩。
 
 ## 许可
 

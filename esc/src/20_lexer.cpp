@@ -1513,7 +1513,117 @@ bool isBuiltinName(const std::string &n)
            n == "rand" || n == "randInt" || n == "lastError" || n == "stackTrace" ||
            n == "reMatch" || n == "reFullMatch" || n == "reFind" || n == "reFindAll" ||
            n == "reReplace" || n == "reReplaceFirst" || n == "reSplit" || n == "reGroups" ||
-           n == "gc";
+           n == "gc" || n == "thread" || n == "threadWait" || n == "threadRunning";
+}
+
+// ---------- 子进程（thread：每个「线程」一个独立解释器）---------
+// 解释器的执行状态全是全局变量（frames / g_* / 生成器栈），真开 std::thread 会互相踩。
+// 所以 thread() 起的是独立的 esc 进程：状态天然隔离、输出直接进同一个控制台，
+// 代价是每个线程一份解释器内存（几十 MB 级），换来的是零改动、零风险的真并行。
+#if !defined(_WIN32)
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+#endif
+
+struct ChildProc
+{
+    bool used = false;
+    bool reaped = false;
+    int code = 0;
+    long long h = 0;          // Windows 是进程 HANDLE，POSIX 是 pid
+};
+static std::vector<ChildProc> g_childs;
+
+static bool childValid(int id) { return id >= 1 && id <= (int)g_childs.size() && g_childs[id - 1].used; }
+
+// 解释器自己的完整路径（子进程用它重启自己）
+static std::string childSelfPath()
+{
+    char buf[4096];
+#ifdef _WIN32
+    unsigned long n = GetModuleFileNameA(nullptr, buf, sizeof(buf) - 1);
+#elif defined(__APPLE__)
+    uint32_t sz = (uint32_t)sizeof(buf) - 1;
+    long n = (_NSGetExecutablePath(buf, &sz) == 0) ? (long)strlen(buf) : -1;
+#else
+    long n = (long)readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+#endif
+    if (n <= 0) return std::string();
+    buf[n] = 0;
+    return ansiToUtf8(std::string(buf));
+}
+
+static int childSpawn(const std::string &script, const std::vector<std::string> &extra)
+{
+    std::string self = childSelfPath();
+    if (self.empty()) return -1;
+#ifdef _WIN32
+    std::string cmd = "\"" + ioPath(self) + "\" \"" + ioPath(script) + "\"";
+    for (size_t i = 0; i < extra.size(); i++) cmd += " \"" + ioPath(extra[i]) + "\"";
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof(si));
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return -1;
+    CloseHandle(pi.hThread);
+    g_childs.push_back(ChildProc{true, false, 0, (long long)(intptr_t)pi.hProcess});
+#else
+    std::vector<char *> av;
+    av.push_back((char *)self.c_str());
+    av.push_back((char *)script.c_str());
+    for (size_t i = 0; i < extra.size(); i++) av.push_back((char *)extra[i].c_str());
+    av.push_back(nullptr);
+    int pid = 0;
+    if (posix_spawn(&pid, self.c_str(), nullptr, nullptr, av.data(), environ) != 0) return -1;
+    g_childs.push_back(ChildProc{true, false, 0, (long long)pid});
+#endif
+    return (int)g_childs.size();
+}
+
+// 等某个子进程结束，返回退出码；重复调用返回同一个值
+static int childWait(int id)
+{
+    if (!childValid(id)) return -1;
+    ChildProc &c = g_childs[id - 1];
+    if (c.reaped) return c.code;
+    int code = -1;
+#ifdef _WIN32
+    HANDLE hp = (HANDLE)(intptr_t)c.h;
+    WaitForSingleObject(hp, INFINITE);
+    DWORD rc = 0;
+    if (GetExitCodeProcess(hp, &rc)) code = (int)rc;
+    CloseHandle(hp);
+#else
+    int st = 0;
+    if (waitpid((pid_t)c.h, &st, 0) != -1) code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+    c.code = code;
+    c.reaped = true;
+    return code;
+}
+
+// 还没结束就说 true；顺带把已结束的收掉
+static bool childRunning(int id)
+{
+    if (!childValid(id)) return false;
+    ChildProc &c = g_childs[id - 1];
+    if (c.reaped) return false;
+#ifdef _WIN32
+    HANDLE hp = (HANDLE)(intptr_t)c.h;
+    if (WaitForSingleObject(hp, 0) == WAIT_TIMEOUT) return true;
+    DWORD rc = 0;
+    if (GetExitCodeProcess(hp, &rc)) c.code = (int)rc;
+    CloseHandle(hp);
+    c.reaped = true;
+#else
+    int st = 0;
+    pid_t r = waitpid((pid_t)c.h, &st, WNOHANG);
+    if (r == 0) return true;
+    c.code = (r == -1) ? -1 : (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    c.reaped = true;
+#endif
+    return false;
 }
 
 // str / int / float / chr 在语法里是关键字，但别名解析后要能当函数调，单独列出来
@@ -2427,6 +2537,26 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             if (s > 0) std::this_thread::sleep_for(std::chrono::duration<double>(s));
         }
         return Variant(0LL);
+    }
+    if (fn == "thread")
+    {
+        // thread("脚本.esc" [, 参数...]) → 句柄（>=1），失败 -1
+        // 起一个独立的 esc 进程跑脚本；参数按普通命令行参数传进去（脚本里用 args 取）
+        if (g_trial) return Variant(-1LL);
+        if (args.empty()) return Variant(-1LL);
+        std::vector<std::string> extra;
+        for (size_t i = 1; i < args.size(); i++) extra.push_back(toStr(args[i]));
+        return Variant((long long)childSpawn(toStr(args[0]), extra));
+    }
+    if (fn == "threadWait")
+    {
+        if (args.empty()) return Variant(-1LL);
+        return Variant((long long)childWait((int)toInt(args[0])));
+    }
+    if (fn == "threadRunning")
+    {
+        if (args.empty()) return Variant::makeBool(false);
+        return Variant::makeBool(childRunning((int)toInt(args[0])));
     }
     if (fn == "makeTime")
     {

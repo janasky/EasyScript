@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.44.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.45.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -155,6 +155,12 @@ Since 0.44.0 the interpreter also speaks LSP itself: `esc --lsp` runs a stdio JS
 with initialize, document sync, completion, hover and diagnostics (diagnostics reuse the
 parse-only path). Any LSP-capable editor (Neovim, Emacs, Sublime…) can point at it directly.
 
+Since 0.45.0 there is `thread`: `int h = thread("worker.esc", "arg")` spawns **another esc process**
+(state isolated by construction), `threadWait(h)` blocks for the exit code, `threadRunning(h)` polls.
+It is a process, not `std::thread`: the interpreter's execution state lives in globals, so real threads
+would need dozens of `thread_local` conversions and still fight over shared state. Costs one interpreter
+per thread (tens of MB); gains zero risk and zero overhead.
+
 ## Known limitations
 
 - Memory is reference-counted, plus a **cycle collector**: arrays and dicts are registered at
@@ -163,7 +169,8 @@ parse-only path). Any LSP-capable editor (Neovim, Emacs, Sublime…) can point a
   Measured: 200k pairs of mutually referencing arrays peak at 22.2 MB working set (77 MB without
   collection). Cycles inside object fields (class instances are stored by value) are not collected —
   break those manually (`a = null`).
-- Single-threaded: no `thread` / `async` / locks. Run multiple `esc` processes for parallelism.
+- Still single-threaded **inside one process**: no `std::thread`, no `async`, no locks. Parallelism
+  comes from `thread(...)` spawning separate processes; shared state goes through files or stdout.
 - Generics are inferred and monomorphized at runtime per call site, not a compile-time type system.
 - `yield` uses a Win32 fiber with a 1 MB stack, so deep recursion inside a generator dies sooner
   than in a normal function.

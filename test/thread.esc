@@ -1,0 +1,18 @@
+# thread()：每个「线程」是一个独立的 esc 进程，状态隔离、输出不打架。
+# 子脚本只写文件不打印，父进程按固定顺序读回来，基线才稳定。
+# 注意 run_all 把 cwd 设在 test/ 下：库路径写 _mods/，产物写 ../_run/。
+int t1 = thread("_mods/thr_probe.esc", "a")
+int t2 = thread("_mods/thr_probe.esc", "b")
+print("handles " + (t1 > 0) + " " + (t2 > 0))
+int e1 = threadWait(t1)
+int e2 = threadWait(t2)
+print("exit " + e1 + " " + e2)
+print(readText("../_run/thr_a.txt"))
+print(readText("../_run/thr_b.txt"))
+
+# threadRunning：子进程睡 0.3 秒，父进程等 0.05 秒后它一定还活着
+int t3 = thread("_mods/thr_sleep.esc")
+sleep(0.05)
+print("running " + threadRunning(t3))
+print("exit3 " + threadWait(t3))
+print(readText("../_run/thr_sleep.txt"))

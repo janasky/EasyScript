@@ -1,0 +1,1 @@
+var r = writeFile("../_run/thr_" + args[0] + ".txt", "done " + args[0])

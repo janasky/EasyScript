@@ -2,6 +2,22 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.45.0 — 2026-12-12
+
+**thread()：每个「线程」一个独立解释器 + 源码拆分进 src/**
+
+- `thread("脚本.esc" [, 参数...])`：起一个独立的 esc 进程跑脚本，返回句柄（>=1，失败 -1）；参数按命令行参数传进去，脚本里用 `args` 取。
+  `threadWait(句柄)` 阻塞等结束并给出退出码（重复调用返回同一个值），`threadRunning(句柄)` 非阻塞问「还在跑吗」，顺手把已结束的收掉。
+- 为什么是进程不是 `std::thread`：解释器的执行状态全是全局变量（`frames`、`g_*`、生成器栈、`g_curLex`），真开线程会互相踩；
+  要做线程化得把几十个全局改 `thread_local`，热路径每次访问都多一层 TLS 查找。独立进程天然隔离，零改动、零性能损失，
+  代价是每线程一份解释器内存。
+- Windows 用 `CreateProcessA`（继承控制台句柄，子进程输出直接进同一窗口），POSIX 用 `posix_spawn`；
+  子进程重启的是解释器自己（`GetModuleFileNameA` / `/proc/self/exe` / `_NSGetExecutablePath`），中文路径走 `ioPath` 转码。
+- `test/thread.esc`：两个子进程各写一个文件、父进程按固定顺序读回（基线 `test/baseline/thread.txt` 七行，两平台稳定）；
+  另起一个睡 0.3 秒的子进程，父进程等 0.05 秒后 `threadRunning` 必为 true，再 `threadWait` 拿到 0。
+- 试跑（`--diagnose --run`）时 `thread()` 直接返回 -1，不会真的起进程。
+- 版本号 0.45.0。
+
 ## 0.44.0 — 2026-12-12
 
 **循环体语句预编译 + 循环引用回收 + 语言服务器 + fuzz/覆盖率**

@@ -1,0 +1,2 @@
+sleep(0.3)
+var r = writeFile("../_run/thr_sleep.txt", "slept")
