@@ -1,0 +1,40 @@
+// 推导式与 with 的语法糖用例
+print({x * 2 for x in 0..4})
+print({x for x in 0..8 if x % 2 == 0})
+dict d = {"a": 1, "b": 2}
+print({k + "=" + str(v) for k, v in d})
+print({v * 10 for k, v in d if v > 1})
+array xs = {5, 6, 7}
+print({i + ":" + str(x) for i, x in xs})
+print({c for c in "abc" if c != "b"})
+print({{y * 2 for y in {1, 2}} for z in {1}})
+
+// 循环变量不污染外层同名变量
+int x = 99
+print({x + 1 for x in {1, 2, 3}})
+print(x)
+func unscoped(n) -> int {
+    int k = 7
+    array tmp = {k for k in {1, 2}}
+    return k
+}
+print(unscoped(1))
+
+// with：非破坏更新
+class Pt { int x = 1
+int y = 2 }
+Pt p = Pt()
+Pt q = p with {x = 9}
+print("p=" + str(p.x) + "," + str(p.y))
+print("q=" + str(q.x) + "," + str(q.y))
+print("chain=" + str((p with {x = 5} with {y = 7}).x) + "," + str((p with {x = 5} with {y = 7}).y))
+
+dict d2 = d with {"c": 3, "a": 0}
+print(d)
+print(d2)
+
+// 链式比较
+print(1 < 2 < 3)
+print(1 < 2 < 2)
+print(1 < 5 < 3)
+print(3 >= 3 >= 1)
