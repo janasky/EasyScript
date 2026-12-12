@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.47.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.48.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -99,6 +99,15 @@ dict d2 = d with {"c": 3}
 class Pt { int x = 1 }
 Pt p = Pt()
 Pt q = p with {x = 9}                        # q.x is 9, p.x stays 1
+
+# safe navigation walks the whole chain: once a link is null, later .x / [i] / calls are skipped
+print(null?.a[0].b)                          # null
+
+# switch takes bare `when` arms, and multi-assign also accepts a parenthesised form
+print(switch (p.x) { when p.x > 5: "big" default: "small" })
+int u = 0
+int v = 0
+(u, v = 9) = {1}                             # u gets 1, v falls back to the default 9
 ```
 
 Exceptions use `Error` subclasses with `try` / `catch` / `finally`; `throw`, `defer`,

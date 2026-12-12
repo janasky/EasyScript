@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.47.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.48.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -50,7 +50,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.47.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.47.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.48.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.48.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -365,9 +365,9 @@ print(0 - a < a)      # true
 | 位运算 | `<< >> & \| ^ ~` |
 | 三元 | `cond ? a : b` · `cond ?: b`（Elvis：cond 是 null 才取 b） |
 | 空合并 | `a ?? b`（a 是 null 才取 b）· `a ??= b`（a 是 null 才写 b） |
-| 安全导航 | `o?.x` `o?.m(...)`（`o` 是 null 时整段给 null，不报错，实参也不求值） |
+| 安全导航 | `o?.x` `o?.m(...)` `a?[i]`（`o` 是 null 时整段给 null，不报错，实参也不求值；链上任何一环是 null，后面的 `.x` / `[i]` / 调用一律跳过） |
 | 类型判断 | `o is 类名`（子类也算，值是 1/0；`null` 恒为 0） |
-| 多重赋值 | `a, b = 1, 2` · `a, b = b, a`（右边全部算完再一起写）· `x, y = pair()`（右边是数组就按位置解构） |
+| 多重赋值 | `a, b = 1, 2` · `a, b = b, a`（右边全部算完再一起写）· `x, y = pair()`（右边是数组就按位置解构）· `(a, b) = pair()` · `(a, b = 9) = pair()`（元素不够用默认值） |
 | 管道 | `x \|> f`（等价 `f(x)`，可链式；右侧可带额外实参 `x \|> f(10)` → `f(x, 10)`） |
 | 非破坏更新 | `o with {字段 = 值}` · `d with {"键": 值}`（返回副本，原对象不变，可链式） |
 | 赋值 | `= += -= *= /= %= ??= <<= >>= &= \|= ^=` |
@@ -520,7 +520,10 @@ let {host, port} = {"host": "x"}    # port=null，不报错
 var nul = null
 print(nul?["k"])         # null
 print(nul?[0])           # null
+print(nul?.a[0].b)       # null：链上出 null 之后的下标/字段/调用全跳过
 x?.v = 5                 # 安全写：x 是 null 时整条赋值静默跳过
+(ax, bx) = {1, 2}        # 括号形式的多重赋值，和 ax, bx = {1, 2} 等价
+(cx, dx = 9) = {1}       # 元素不够时用默认值补：cx=1、dx=9
 
 # 7 参数解构：形参写成模式，按顺序摊成多个形参
 func area([w, h]) -> int { return w * h }
@@ -565,12 +568,19 @@ for x in 0..10:2 { print(x) }       # for 里也能直接带步长
 var r = 2..6                        # 区间能存变量，能 len() / 下标
 ```
 
-`switch` 能当表达式用，`case` 后面能跟 `when` 守卫：
+`switch` 能当表达式用，`case` 后面能跟 `when` 守卫；`case` 也能整个省掉，直接写 `when` 条件（纯条件分支，按顺序取第一个成立的）：
 
 ```esc
 var n = 7
 print(switch (n) { case 1: "one" case 2..9: "many" default: "?" })   # many
 print(switch (n) { case 7 when n > 5: "big" default: "small" })      # big
+print(switch (n) { when n > 9: "huge" when n > 5: "big" default: "small" })   # big
+```
+
+语句式 `switch` 一样能写裸 `when`：
+
+```esc
+switch n { case 1: print("one") when n > 5: print("big") default: print("small") }
 ```
 
 `throw` 也能当表达式（写在 `?:` / `??` / 运算的右边）：
