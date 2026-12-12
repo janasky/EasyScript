@@ -108,7 +108,8 @@ public:
     void parseFor();    void parseSwitch();
     Variant parseSwitchExpr();
     Variant doThrowVal(Variant v);
-    Variant parseMatch();               // match x { 1: ...; default: ... } 当表达式用
+    Variant parseMatch(bool stmtMode = false);   // match x { 1: ...; default: ... } 当表达式用；stmtMode 时臂体是语句
+    bool peekMatchStmt();               // 语句起始的 match 后面是不是真的跟着 '{' 体
     void parseYield();                  // yield 值
     void parseFunc();
     bool tryBuiltin(Variant &out);          // len / substr / upper ... 这些内建
@@ -6108,6 +6109,13 @@ Variant Parser::parseExpr(bool allowRange)
         {
             Variant *pfs = findVarRef(pnm);
             if (pfs && pfs->tag == Variant::TAG_FUNC) pr = invokeFuncValueArgs(*pfs, pargs, pfound);
+        }
+        // 内置函数也能接管道：5 |> sqrt、xs |> len、x |> pow(2)
+        if (!pfound && findFuncIndexCtx(pnm) == funcs.size() &&
+            (isBuiltinName(pnm) || isCastName(pnm)))
+        {
+            pr = callBuiltin(pnm, pargs);
+            pfound = true;
         }
         if (!pfound)
         {
