@@ -1,0 +1,2 @@
+array xs = {1, 2, 3}
+print(xs |> nosuch(1))

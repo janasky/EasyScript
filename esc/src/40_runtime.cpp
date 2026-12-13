@@ -1342,117 +1342,124 @@ Variant Parser::parseMatch(bool stmtMode)
         std::vector<std::pair<std::string, Variant>> pbinds;   // {a, b} / {"k": v} 解构出来的绑定
         // case 前缀可选：match 里写 case 1: / case _: 与 switch 一套习惯
         if (current.type == TOK_CASE) advance();
-        if (current.type == TOK_DEFAULT || current.type == TOK_ELSE)
+        // 一个臂可以列多个模式，逗号分隔，任一命中即命中；解构模式也能混在列表里
+        while (true)
         {
-            advance();
-            if (!anyHit) hit = true;
-        }
-        else if (current.type == TOK_IDENT && current.strVal == "_")
-        {
-            // 通配模式 _：等价 default，但可以写在任意位置（前面有臂命中就跳过）
-            advance();
-            if (!anyHit) hit = true;
-        }
-        else if (current.type == TOK_IDENT && peekIsIf())
-        {
-            // 绑定 + 守卫：n if n > 5: "..."
-            bindName = current.strVal;
-            advance();          // 吃掉变量名
-            advance();          // 吃掉 if
-            frames.push_back({ makeVar(bindName, subject) });
-            frameLevel.push_back(true);
-            bool savedG = g_exec;
-            g_exec = outer;
-            Variant g = parseExpr();
-            g_exec = savedG;
-            frames.pop_back();
-            frameLevel.pop_back();
-            hit = !outer || isTruthy(g);      // 只解析的时候当作命中，保证臂体也被扫一遍
-        }
-        else if (current.type == TOK_LBRACE)
-        {
-            // 解构模式：{a, b} 数组按位置 / 对象按字段名；{"k": v} 字典按键名
-            advance();
-            std::vector<std::pair<std::string, std::string>> pat;   // (键, 绑定名)，键空 = 按位置 / 字段名
-            bool bad = false;
-            while (current.type != TOK_RBRACE && current.type != TOK_EOF)
-            {
-                if (current.type == TOK_NEWLINE || current.type == TOK_COMMA) { advance(); continue; }
-                std::string key;
-                if (current.type == TOK_STRING || current.type == TOK_RSTRING)
-                {
-                    key = current.strVal;
-                    advance();
-                    if (current.type != TOK_COLON) { bad = true; break; }
-                    advance();
-                }
-                if (current.type != TOK_IDENT) { bad = true; break; }
-                pat.push_back({key, current.strVal});
-                advance();
-            }
-            if (current.type == TOK_RBRACE) advance();
-            else { perr("need '}' in match pattern\n"); break; }
-            std::vector<Variant> vals;
-            bool ok = !pat.empty();
-            for (size_t k = 0; ok && k < pat.size(); k++)
-            {
-                Variant one(0LL);
-                if (subject.tag == Variant::TAG_ARRAY)
-                {
-                    if (!pat[k].first.empty()) { ok = false; break; }
-                    ArrayT &a = arrOf(subject);
-                    if (k >= a.size()) { ok = false; break; }
-                    one = a[k];
-                }
-                else if (subject.tag == Variant::TAG_DICT)
-                {
-                    std::string kk = pat[k].first.empty() ? pat[k].second : pat[k].first;
-                    DictT &d = dictOf(subject);
-                    auto it = d.find(kk);
-                    if (it == d.end()) { ok = false; break; }
-                    one = it->second;
-                }
-                else if (subject.tag == Variant::TAG_OBJ)
-                {
-                    std::string kk = pat[k].first.empty() ? pat[k].second : pat[k].first;
-                    Variant *fv = elemRef(&subject, Variant(kk), false);
-                    if (!fv) { ok = false; break; }
-                    one = *fv;
-                }
-                else { ok = false; break; }
-                vals.push_back(one);
-            }
-            if (bad) { perr("bad {} pattern in match\n"); break; }
-            if (!outer || !ok)
-            {
-                // 只解析（预扫 / 录制）时结构还不确定，或结构不匹配：名字用占位值绑上，
-                // 免得守卫和臂体里报 undefined var（不匹配时 run 本来就是 false，不会真执行）
-                if (!outer) ok = true;
-                vals.assign(pat.size(), Variant(0LL));
-            }
-            hit = ok;
-            for (size_t k = 0; k < pat.size(); k++) pbinds.push_back({pat[k].second, vals[k]});
-            // 解构后面还能跟守卫：{a, b} if a > b: ...
-            if (current.type == TOK_IF)
+            bool single = false;          // default / 绑定这种独占一个臂的模式
+            bool thisHit = false;         // 本模式是否命中
+            std::vector<std::pair<std::string, Variant>> dBinds;
+            if (current.type == TOK_DEFAULT || current.type == TOK_ELSE)
             {
                 advance();
-                std::vector<Var> gfr;
-                for (auto &b : pbinds) gfr.push_back(makeVar(b.first, b.second));
-                frames.push_back(gfr);
+                thisHit = !anyHit;
+                single = true;
+            }
+            else if (current.type == TOK_IDENT && current.strVal == "_")
+            {
+                // 通配模式 _：等价 default，但可以写在任意位置（前面有臂命中就跳过）
+                advance();
+                thisHit = !anyHit;
+            }
+            else if (current.type == TOK_IDENT && peekIsIf())
+            {
+                // 绑定 + 守卫：n if n > 5: "..."
+                bindName = current.strVal;
+                advance();          // 吃掉变量名
+                advance();          // 吃掉 if
+                frames.push_back({ makeVar(bindName, subject) });
                 frameLevel.push_back(true);
-                bool savedG2 = g_exec;
+                bool savedG = g_exec;
                 g_exec = outer;
                 Variant g = parseExpr();
-                g_exec = savedG2;
+                g_exec = savedG;
                 frames.pop_back();
                 frameLevel.pop_back();
-                if (outer && !isTruthy(g)) hit = false;
+                thisHit = !outer || isTruthy(g);      // 只解析的时候当作命中，保证臂体也被扫一遍
+                single = true;
             }
-        }
-        else
-        {
-            while (true)
+            else if (current.type == TOK_LBRACE)
             {
+                // 解构模式：{a, b} 数组按位置 / 对象按字段名；{"k": v} 字典按键名
+                advance();
+                std::vector<std::pair<std::string, std::string>> pat;   // (键, 绑定名)，键空 = 按位置 / 字段名
+                bool bad = false;
+                while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+                {
+                    if (current.type == TOK_NEWLINE || current.type == TOK_COMMA) { advance(); continue; }
+                    std::string key;
+                    if (current.type == TOK_STRING || current.type == TOK_RSTRING)
+                    {
+                        key = current.strVal;
+                        advance();
+                        if (current.type != TOK_COLON) { bad = true; break; }
+                        advance();
+                    }
+                    if (current.type != TOK_IDENT) { bad = true; break; }
+                    pat.push_back({key, current.strVal});
+                    advance();
+                }
+                if (current.type == TOK_RBRACE) advance();
+                else { perr("need '}' in match pattern\n"); return Variant::makeNull(); }
+                std::vector<Variant> vals;
+                bool ok = !pat.empty();
+                for (size_t k = 0; ok && k < pat.size(); k++)
+                {
+                    Variant one(0LL);
+                    if (subject.tag == Variant::TAG_ARRAY)
+                    {
+                        if (!pat[k].first.empty()) { ok = false; break; }
+                        ArrayT &a = arrOf(subject);
+                        if (k >= a.size()) { ok = false; break; }
+                        one = a[k];
+                    }
+                    else if (subject.tag == Variant::TAG_DICT)
+                    {
+                        std::string kk = pat[k].first.empty() ? pat[k].second : pat[k].first;
+                        DictT &d = dictOf(subject);
+                        auto it = d.find(kk);
+                        if (it == d.end()) { ok = false; break; }
+                        one = it->second;
+                    }
+                    else if (subject.tag == Variant::TAG_OBJ)
+                    {
+                        std::string kk = pat[k].first.empty() ? pat[k].second : pat[k].first;
+                        Variant *fv = elemRef(&subject, Variant(kk), false);
+                        if (!fv) { ok = false; break; }
+                        one = *fv;
+                    }
+                    else { ok = false; break; }
+                    vals.push_back(one);
+                }
+                if (bad) { perr("bad {} pattern in match\n"); return Variant::makeNull(); }
+                if (!outer || !ok)
+                {
+                    // 只解析（预扫 / 录制）时结构还不确定，或结构不匹配：名字用占位值绑上，
+                    // 免得守卫和臂体里报 undefined var（不匹配时 run 本来就是 false，不会真执行）
+                    if (!outer) ok = true;
+                    vals.assign(pat.size(), Variant(0LL));
+                }
+                thisHit = ok;
+                for (size_t k = 0; k < pat.size(); k++) dBinds.push_back({pat[k].second, vals[k]});
+                // 解构后面还能跟守卫：{a, b} if a > b: ...
+                if (current.type == TOK_IF)
+                {
+                    advance();
+                    std::vector<Var> gfr;
+                    for (auto &b : dBinds) gfr.push_back(makeVar(b.first, b.second));
+                    frames.push_back(gfr);
+                    frameLevel.push_back(true);
+                    bool savedG2 = g_exec;
+                    g_exec = outer;
+                    Variant g = parseExpr();
+                    g_exec = savedG2;
+                    frames.pop_back();
+                    frameLevel.pop_back();
+                    if (outer && !isTruthy(g)) thisHit = false;
+                }
+            }
+            else
+            {
+                // 字面量 / 区间模式；多值交给外层逗号循环
                 Variant pv = parseExpr(false);
                 if (current.type == TOK_DOTDOT || current.type == TOK_DOTDOTEQ)
                 {
@@ -1463,13 +1470,18 @@ Variant Parser::parseMatch(bool stmtMode)
                     if (outer)
                     {
                         double lo = toDouble(pv), h = toDouble(hi), sv = toDouble(subject);
-                        if (sv >= lo && (incl ? sv <= h : sv < h)) hit = true;
+                        if (sv >= lo && (incl ? sv <= h : sv < h)) thisHit = true;
                     }
                 }
-                else if (outer && eqVariant(subject, pv)) hit = true;
-                if (current.type == TOK_COMMA) { advance(); continue; }
-                break;
+                else if (outer && eqVariant(subject, pv)) thisHit = true;
             }
+            if (thisHit && !hit)
+            {
+                hit = true;
+                if (!dBinds.empty()) pbinds = dBinds;   // 绑定只认命中的那个解构模式
+            }
+            if (!single && current.type == TOK_COMMA) { advance(); continue; }
+            break;
         }
 
         if (current.type != TOK_COLON)
@@ -7813,7 +7825,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.49.0";
+static const char *ESC_VERSION = "0.50.0";
 
 static void printUsage()
 {
