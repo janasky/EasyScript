@@ -7098,6 +7098,8 @@ static std::string bcDefaultOut(const std::string &scriptPath, const char *ext)
 }
 
 // 编译：主脚本 + 它 import 的库（复用 collectLibImports），全词法化后序列化
+// 增量：每个文件的 token 流按内容哈希缓存在脚本目录的 .esc_cache/ 下，没改过的直接读回
+// （ESC_NO_CACHE=1 可关掉缓存，怀疑缓存坏了或要测纯词法速度时用）
 static bool bcCompile(const std::string &scriptPath, std::string &blob)
 {
     std::string src;
@@ -7109,12 +7111,36 @@ static bool bcCompile(const std::string &scriptPath, std::string &blob)
     std::map<std::string, std::string> libs;
     collectLibImports(scriptPath, libs, 0);
 
+    const char *nc = getenv("ESC_NO_CACHE");
+    bool useCache = !(nc && nc[0] && nc[0] != '0');
+    // dirOfPath 带尾部分隔符，拼缓存目录前先削掉，免得出现 "test\/.esc_cache" 这种混斜杠路径
+    std::string cbase = dirOfPath(scriptPath);
+    while (!cbase.empty() && (cbase.back() == '/' || cbase.back() == '\\')) cbase.pop_back();
+    std::string cacheDir = (cbase.empty() ? std::string(".") : cbase) + "/.esc_cache/";
+    int hit = 0, total = 0;
+
     g_bcUnits.clear();
+
+    auto lexOne = [&](const std::string &s, std::vector<Token> &toks) -> bool
+    {
+        total++;
+        // 小文件词法本来就毫秒级，读缓存的 IO 反而更贵，只给 2KB 以上的走缓存
+        if (useCache && s.size() >= 2048)
+        {
+            std::string cf = cacheDir + bcHex64(bcHash64(s)) + ".tok";
+            if (bcCacheLoad(cf, toks)) { hit++; return true; }
+            if (!bcLexAll(s, toks)) return false;
+            if (makeDirsRec(cacheDir)) bcCacheSave(cf, toks);
+            return true;
+        }
+        return bcLexAll(s, toks);
+    };
+
     BcUnit main;
     main.path = scriptPath;
     main.base = pathBaseName(scriptPath);
     main.src = src;
-    if (!bcLexAll(src, main.toks))
+    if (!lexOne(src, main.toks))
     {
         printf("词法错误，编译中止: %s\n", scriptPath.c_str());
         g_bcUnits.clear();
@@ -7127,7 +7153,7 @@ static bool bcCompile(const std::string &scriptPath, std::string &blob)
         u.path = kv.first;
         u.base = kv.first;
         u.src = kv.second;
-        if (!bcLexAll(u.src, u.toks))
+        if (!lexOne(u.src, u.toks))
         {
             printf("词法错误，编译中止: %s\n", kv.first.c_str());
             g_bcUnits.clear();
@@ -7135,6 +7161,7 @@ static bool bcCompile(const std::string &scriptPath, std::string &blob)
         }
         g_bcUnits.push_back(u);
     }
+    if (hit > 0) printf("字节码缓存：%d / %d 个文件命中（%s）\n", hit, total, cacheDir.c_str());
     blob = bcSerialize();
     return true;
 }
@@ -7316,6 +7343,22 @@ static int buildExe(int argc, char **argv)
         for (auto &kv : libs) printf("  - %s\n", kv.first.c_str());
     }
 
+    // 增量：源文件 + 依赖库 + 编译器路径都没变、exe 还在 → 直接跳过 g++
+    std::string stamp = bcHex64(bcHash64(src + "|" + gxx + "|" + escCpp + "|" + outExe));
+    for (auto &kv : libs) stamp += ":" + bcHex64(bcHash64(kv.first + "|" + kv.second));
+    std::string stampFile = outExe + ".escbuild";
+    {
+        std::ifstream sf(ioPath(stampFile).c_str(), std::ios::binary);
+        std::string got;
+        if (sf) got.assign((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+        while (!got.empty() && (got.back() == '\r' || got.back() == '\n' || got.back() == ' ')) got.pop_back();
+        if (!got.empty() && got == stamp && pathExists(outExe))
+        {
+            printf("源文件没变，跳过编译：%s\n", outExe.c_str());
+            return 0;
+        }
+    }
+
     // 选一个所有内容里都没出现过的 raw string 分隔符
     std::string delim = "ESCEMB";
     for (;;)
@@ -7374,11 +7417,16 @@ static int buildExe(int argc, char **argv)
     if (rc != 0)
     {
         printf("编译失败（返回码 %d）\n", rc);
+        std::remove(ioPath(stampFile).c_str());   // 失败别留记录，下次照样重编
         printf("  --build 是现编 exe，需要两样东西：\n");
         printf("    1) esc.cpp 和 esc.exe 放同一个目录（发布 zip 里已经带了）\n");
         printf("    2) MinGW-w64 的 g++ 在 PATH 里（或装在 D:/Program Files/mingw64）\n");
         printf("  不想装编译器就别用 --build，直接 esc 脚本.esc 跑\n");
         return 1;
+    }
+    {
+        std::ofstream sf(ioPath(stampFile).c_str(), std::ios::binary | std::ios::trunc);
+        if (sf) sf << stamp << "\n";
     }
     printf("已生成: %s\n", outExe.c_str());
     return 0;
@@ -7825,7 +7873,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.50.0";
+static const char *ESC_VERSION = "0.51.0";
 
 static void printUsage()
 {
@@ -7854,6 +7902,8 @@ static void printUsage()
     printf("  esc --pkg list                     列出已装的包\n");
     printf("  esc --pkg search <kw>              在包索引里搜（第一次自动下载索引，ESC_PKG_INDEX 可换索引地址）\n");
     printf("  esc --pkg update                   强制刷新包索引\n");
+    printf("  esc --pkg outdated                 查哪些 latest 包有新提交（对比本地记的 sha）\n");
+    printf("  esc --pkg upgrade [名字]           把 latest 包重装成最新（固定 tag 的不动）\n");
     printf("  esc --pkg remove <名字>[@版本]      卸载\n\n");
     printf("  esc -v | --version                 显示版本\n");
     printf("  esc -h | --help                    显示本帮助\n\n");

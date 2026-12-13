@@ -1,0 +1,2 @@
+# 网络内置只认 http/https，别的协议要报错（也不能真去联网
+download("ftp://example.com/x.txt")

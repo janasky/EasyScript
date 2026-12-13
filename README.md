@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.50.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.51.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -50,7 +50,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.50.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.50.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.51.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.51.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -67,15 +67,17 @@ Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.50.0
 | `esc --lint <脚本.esc>` | 按行查风格问题：TAB 缩进、行尾空白、`else if`、超长行、BOM、CRLF，以及缩进块没加深 / 缩进不是 4 的倍数 |
 | `esc --fmt <脚本.esc>` | 格式化后打印；加 `--write` 原地重写（TAB→4 空格、去行尾空白、压空行、统一 LF、逗号与运算符两侧空格、`{}` 与冒号缩进块一起按层级重排，详见下文） |
 | `esc --pack <脚本.esc> [输出.exe]` | **打包成独立 exe，不需要编译器**：复制解释器自己 + 尾部追加字节码，毫秒级出包，拷到没装 lib、没装 g++ 的机器也能跑 |
-| `esc --bc <脚本.esc> [输出.escb]` | 编成字节码文件，`esc xxx.escb` 直接跑（跳过词法分析，源码不进二进制） |
-| `esc --build <脚本.esc> [输出.exe]` | 老办法：现编一个 exe（需要 g++，1~2 分钟）；新脚本建议用 `--pack` |
+| `esc --bc <脚本.esc> [输出.escb]` | 编成字节码文件，`esc xxx.escb` 直接跑（跳过词法分析，源码不进二进制）；**增量**：每个文件的 token 流按内容哈希缓存在脚本旁的 `.esc_cache/`，没改过的文件不再词法化（`ESC_NO_CACHE=1` 关掉） |
+| `esc --build <脚本.esc> [输出.exe]` | 老办法：现编一个 exe（需要 g++，1~2 分钟）；**源文件、依赖库、编译器路径都没变就不重编**，直接说「跳过编译」；新脚本建议用 `--pack` |
 | `esc --continue-on-error <脚本>` | 兼容保留：等价于默认行为（攒错误继续跑） |
 | `esc --stop-on-error <脚本>` | 第一条错误就停，立刻以 `2` 退出 |
 | `esc --trace <脚本.esc>` | 每条语句执行前打印它的 `行:列`，看执行路径用 |
 | `esc --time <脚本.esc>` | 跑完打印总耗时（`[time] 12.34 ms`） |
 | `esc --profile <脚本.esc>` | 跑完按函数打印耗时表（self / total / 占比，前 30 个） |
 | `esc --add <owner/repo[@tag]>` | 从 GitHub 装一个包到 `~/.esc/pkg/`（不写 `@tag` 就是仓库 HEAD） |
-| `esc --pkg list` | 列出已装的包 |
+| `esc --pkg list` | 列出已装的包（带版本、文件数、本地记下的 HEAD sha 前 7 位） |
+| `esc --pkg outdated` | 查哪些 `latest` 包有新提交（对比本地 `.pkgmeta` 里的 sha 与远端 HEAD） |
+| `esc --pkg upgrade [名字]` | 把 `latest` 包重装成远端最新；固定 `@tag` 装的包不动 |
 | `esc --pkg remove <名字>[@版本]` | 卸载一个包 |
 | `esc --debug <脚本.esc>` | 进断点调试：语句级单步、看变量、求值、临时断点 |
 | `esc --debug <脚本> --break 3,12` | 同上，并在第 3、12 行预设断点（逗号分隔） |
@@ -101,9 +103,14 @@ esc --add janasky/EasyScript-lib          # 装最新（仓库 HEAD，版本目�
 esc --add janasky/EasyScript-lib@v1.2     # 装指定的 tag
 esc --pkg search json                      # 在包索引里搜（第一次自动下载索引，缓存在 ~/.esc/pkg/index.txt）
 esc --pkg update                          # 强制刷新索引
-esc --pkg list                            # 看装了哪些、每个版本有几个文件
+esc --pkg list                            # 看装了哪些、每个版本有几个文件、本地记下的 sha
+esc --pkg outdated                        # 哪些 latest 包有新提交（连 GitHub API 查 HEAD）
+esc --pkg upgrade                         # 全部 latest 包升到最新
+esc --pkg upgrade EasyScript-lib          # 只升一个（也可写 owner/EasyScript-lib）
 esc --pkg remove EasyScript-lib           # 卸载（也可写 EasyScript-lib@v1.2 只删一个版本）
 ```
+
+装配时会记下 `<仓库>/<版本>/.pkgmeta`（`owner` / `repo` / `ver` / `sha` / `url`）。`outdated` 就拿这个 sha 跟远端 `commits/HEAD` 比，不会重复下载整个仓库；`upgrade` 先把新包解到临时目录，成功了再把旧目录换下来，中途失败旧版本原样还在。固定 tag 装的包不参与升级，要换版本得显式 `--add owner/repo@v2.0`。
 
 包索引是一份纯文本清单，托管在 GitHub Pages（`https://janasky.github.io/EasyScript/pkg-index.txt`，源文件是仓库里的 `docs/pkg-index.txt`）：每行 `仓库<TAB>描述<TAB>标签`，`#` 开头是注释。想把自己的包收进去改这个文件发 PR 就行；`ESC_PKG_INDEX` 环境变量可以指向别处的清单（内网或自建索引）。
 
@@ -2567,6 +2574,7 @@ let {port} = {"host": "x"}       # dict has no key port
 | `exists(路径)` `isDir(路径)` `isFile(路径)` `fileSize(路径)` | 文件信息 |
 | `readDir(目录)` `mkdir(路径)` `removeFile(路径)` `renameFile(旧, 新)` | 目录与文件操作 |
 | `readText(路径)` `writeFile(路径, 内容)` `appendFile(路径, 内容)` | 文本读写 |
+| `download(url[, 路径])` `fetch(url)` | 下载 / 取文本（只认 http/https，走系统 curl；`download` 不给路径就按 URL 最后一段命名，见下面「网络」一节） |
 
 `readText` / `writeFile` / `appendFile` / `removeFile` / `renameFile` / `mkdir` 的**路径必须是字符串、不能为空**，
 传数字会直接报错（`writeFile: path must be a string, got int`）—— 不然 `writeFile(0, 0)`
@@ -2593,6 +2601,23 @@ let {port} = {"host": "x"}       # dict has no key port
 正则匹配用 `=~` / `!~` 更顺手：`if s =~ "\\d+" { ... }`。
 
 用户自己定义的函数优先于同名的内置函数。
+
+### 网络：`download` / `fetch`
+
+解释器本身不连 socket，这两个内置把请求交给系统自带的 `curl`（Win10 1803+ / macOS / Linux 都有），只认 `http://` 和 `https://`：
+
+```esc
+bool ok = download("https://example.com/data.csv", "data.csv")        # 下载到文件，返回 true / false
+download("https://example.com/logo.png")                              # 不给路径 → 按 URL 最后一段存成 logo.png
+str txt = fetch("https://janasky.github.io/EasyScript/pkg-index.txt")  # 直接把响应体当字符串
+print(len(txt))
+```
+
+- 失败（404、断网、重试还不行）返回 `false` 并报一条 `error:`，不会抛异常把脚本打断；`fetch` 失败返回空串。
+- 路径相对**当前工作目录**，和 `writeFile` 一个规矩（不是脚本目录）。
+- 跟随重定向、失败重试 2~3 次、20 秒连接超时都写死在命令里，不用另外配。
+- `--diagnose --run` 试跑时这两函数直接假成功，不会真联网。
+- 需要请求头、POST、Cookie、状态码这些协议侧的东西，用 `lib/http.esc`：它负责拼请求报文，`http.toCurl()` 产出 curl 命令，真要发请求还是走这里。
 
 ### 极限与定义函数
 
@@ -2862,7 +2887,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 `test\dictorder.esc` 覆盖字典插入序（打印 / keys / values / items / foreach / map / filter / pick / omit / invert / clone / clear 后重填 / enum 顺序）；
 `test\matchyield.esc` 覆盖 `match` 表达式（多值、区间、`default`、无命中给 null）和 `yield`（函数 / 方法 / 静态方法 / lambda）；
 `test\sugar3.esc` 覆盖 0.49.0 的 `match` 语句版（臂体是 print / 块体）、`_` 通配、`case` 前缀、`switch` 的 `case _:`、管道接内置函数（`|>` + sqrt / len / upper）；`test\sugar3_error.esc` 是它的负例（`|>` 右侧不存在）。
-`test\sugar4.esc` 覆盖 0.50.0 的管道接方法（map / filter / sum / upper / 链式、对象方法）、`match` 一个臂列多个模式（含解构混排、绑定守卫混排、区间多值）、安全导航写侧短路（`n?.a = 5` / `n?.a.b = 1` / `n?.x += 1` / `n?.x ??= 5`）；`test\sugar4_error.esc` 是它的负例（`xs |> nosuch(1)`）。
+`test\sugar4.esc` 覆盖 0.50.0 的管道接方法（map / filter / sum / upper / 链式、对象方法）、`match` 一个臂列多个模式（含解构混排、绑定守卫混排、区间多值）、安全导航写侧短路（`n?.a = 5` / `n?.a.b = 1` / `n?.x += 1` / `n?.x ??= 5`）；`test\sugar4_error.esc` 是它的负例（`xs |> nosuch(1)`）。`test/net_error.esc` 是 0.51.0 `download` 的负例（非 http(s) 协议要报错，且不联网）。
 `test\nsclass.esc` 覆盖命名空间内的 class / struct / enum 隔离（全名访问、块内裸名、与全局同名类共存）；
 `test\generic_ok.esc` / `test\generic_mismatch_error.esc` 覆盖泛型实参一致性（同类型通过、`T` 收到 int 又收到 str 报错）；
 `test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；

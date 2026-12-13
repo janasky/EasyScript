@@ -413,7 +413,8 @@ static const std::vector<std::string> &builtinList()
         "ln", "log", "log2", "log10", "exp", "cbrt",
         "factorial", "fac", "gcd", "decimal", "dec", "limit", "lcm", "comb", "binom", "perm",
         "isPrime", "nextPrime", "stackTrace", "str", "substr", "timeParts", "trim", "type", "typeof",
-        "upper", "writeFile", "zip"};
+        "upper", "writeFile", "zip", "sum", "clamp", "download", "fetch",
+        "thread", "threadWait", "threadRunning"};
     return b;
 }
 
@@ -825,7 +826,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
         if (a.rfind("--add=", 0) == 0) return pkgInstall(a.substr(6));
         if (a == "--pkg")
         {
-            if (i + 1 >= argc) { printf("用法： esc --pkg list | search <kw> | update | remove <包名>[@版本]\n"); return 2; }
+            if (i + 1 >= argc) { printf("用法： esc --pkg list | search <kw> | outdated | upgrade [名字] | update | remove <包名>[@版本]\n"); return 2; }
             std::string pkgAct = argv[++i];
             std::string pkgArg;
             if (i + 1 < argc && argv[i + 1][0] != '-') pkgArg = argv[++i];

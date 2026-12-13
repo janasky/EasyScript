@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.50.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.51.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -46,10 +46,10 @@ esc --time <file>             print total milliseconds
 esc --profile <file>          per-function self / total time table
 esc --fmt <file>              format in place (--fmt-check to verify idempotence)
 esc --diagnose <file>         emit JSON diagnostics (what the VS Code extension uses)
-esc --bc <in.esc> <out.escb>  compile to bytecode; `esc out.escb` runs it
-esc --build <in.esc> <exe>    bundle the script (plus imported libs/packages) into a standalone exe
+esc --bc <in.esc> <out.escb>  compile to bytecode; `esc out.escb` runs it (incremental: per-file token cache in `.esc_cache/`, only changed files are re-lexed)
+esc --build <in.esc> <exe>    bundle the script (plus imported libs/packages) into a standalone exe (skipped when nothing changed)
 esc --add <owner/repo[@tag]>  install a package from GitHub
-esc --pkg list | search <kw> | update | remove <name>[@ver]
+esc --pkg list | search <kw> | outdated | upgrade [name] | update | remove <name>[@ver]
 esc --errorlang ZH-CN         localize error messages (default EN-US)
 esc --stop-on-error           abort at the first error (default: collect and keep going)
 esc -v | -h
@@ -148,7 +148,24 @@ into `~/.esc/pkg/<repo>/<version>/` and is imported as `import "pkg:<name>"`.
 ```bash
 esc --add janasky/EasyScript-lib@v1.2   # pin a tag; omit @tag for latest
 esc --pkg search json                   # search the package index
-esc --pkg list                          # what is installed
+esc --pkg list                          # what is installed (version, files, local HEAD sha)
+esc --pkg outdated                      # which latest packages have new commits upstream
+esc --pkg upgrade [name]                # reinstall latest packages (pinned tags untouched)
+```
+
+Install writes `~/.esc/pkg/<repo>/<version>/.pkgmeta` (`owner` / `repo` / `ver` / `sha` / `url`);
+`outdated` compares that sha with the remote `commits/HEAD`, `upgrade` swaps directories only
+after the new copy unpacked successfully.
+
+## Network in scripts
+
+`download(url[, path])` and `fetch(url)` are builtins; they shell out to the system `curl` and
+accept only `http://` / `https://`. `download` returns `true` / `false`, `fetch` returns the body
+as a string (empty on failure). Relative paths are resolved against the current working directory.
+
+```esc
+download("https://example.com/data.csv", "data.csv")
+str txt = fetch("https://janasky.github.io/EasyScript/pkg-index.txt")
 ```
 
 The index is a plain-text manifest (`docs/pkg-index.txt`, published at

@@ -1,7 +1,8 @@
 # EasyScript HTTP 协议工具库
 # import "../lib/http.esc" as http
 #
-# 解释器本身没有 socket，这个库不发真实网络请求，只做协议侧的活：
+# 解释器本身没有 socket：只做一次简单 GET 用内置 download / fetch（走系统 curl），
+# 这个库不发真实网络请求，只做协议侧的活：
 #   - URL 拆解 / 拼装（scheme user pass host port path query hash）
 #   - 查询串、表单编解码（application/x-www-form-urlencoded）
 #   - HTTP 请求报文与响应报文的构造 / 解析

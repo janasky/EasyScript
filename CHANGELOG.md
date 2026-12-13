@@ -2,6 +2,39 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.51.0 — 2026-12-12
+
+**四件事一起做完：脚本里能下载、包能升级、编译能增量、高亮补齐**
+
+- 新增内置 `download(url[, 路径])` 和 `fetch(url)`：解释器仍然不连 socket，请求交给系统
+  `curl`（Win10 1803+ / macOS / Linux 自带），只认 `http://` 和 `https://`，其它协议直接报
+  `only http:// and https:// urls are allowed`（不联网就报，方便测试）。`download` 成功返回 `true`，
+  失败返回 `false` 并打一条 `error:` 但**不打断脚本**；不给路径时按 URL 最后一段命名（去掉 `?`/`#`、
+  过滤 `"*?<>|:`）。`fetch` 把响应体当字符串返回，失败给空串。路径相对当前工作目录（和 `writeFile`
+  一个规矩）。`--diagnose --run` 试跑时两个函数直接假成功，不会真联网。
+- 包管理补上升级：装包时在 `.pkgmeta` 里记 `sha`（`commits/HEAD`），`esc --pkg outdated`
+  只查 API 的 HEAD 提交、不重复下载仓库，`esc --pkg upgrade [名字]` 先把新包解到临时目录、
+  成功了再把旧目录换下来，中途失败旧版本原样还在。固定 `@tag` 装的包不参与升级。
+  `esc --pkg list` 现在多显示一列 sha 前 7 位。
+- 增量编译：`esc --bc` / `esc --pack` 把每个文件的 token 流按**内容哈希**缓存在脚本目录的
+  `.esc_cache/`（`ESC_NO_CACHE=1` 关闭），没改过的文件不再词法化；只给 2 KB 以上的文件走缓存，
+  小文件读缓存的 IO 比词法还贵。实测 `test/sugar4.esc` 35 → 18 ms、`lib/http.esc` 32 → 26 ms，
+  多文件项目省得更多。`esc --build` 也加了守卫：源文件、依赖库、编译器路径都没变且 exe 还在，
+  直接打「源文件没变，跳过编译」，不再白等 g++ 那一两分钟（实测 47725 ms → 16 ms）。
+- 修一个真 bug：`listDirNames` 把 `readdir` 的目录项名（Windows 上是 GBK 字节）直接当 UTF-8 用，
+  再经 `ioPath` 转回 ANSI 时就对不上，导致**中文文件名删不掉**——升级后的旧目录、`--pkg remove`
+  都会留下 `test/条件语句_error.esc` 这种残留壳。改成 `ansiToUtf8(e->d_name)` 后干净了，
+  `upgrade` 中途留下的 `<版本>.old` 也不再被当成一个版本列出来。
+- 语法高亮（`vscode-esc` 升 0.9.22）：内置函数名单补齐到解释器实际有的全部名字
+  （`sum` / `limit` / `gcd` / `lcm` / `factorial` / `comb` / `perm` / `isPrime` / `clamp` / `ln` / `log*`
+  / `cbrt` / `hypot` / `thread` / `download` / `fetch` 等），`|>` 与 `?.` / `?[` 本来就有规则，
+  这次补的是内置名这一块。
+- 新增负例 `test/net_error.esc`（`download("ftp://…")` 必须报错且不联网）。
+- 回归：用例 202/202（负例 51），CLI 31 项 0 失败，fuzz 种子 12 个 0 失败，格式器 250 文件非幂等 0，
+  IR 8/8，LSP 10/10，单文件合并 24350 行 848 KB；bench 校验值全对（`899997 / 200000 / 200000 /
+  20000 / 2000 / 17711`），本机 151 / 997 / 45 / 119 / 10 / 961 ms。
+- 版本号 0.51.0。
+
 ## 0.50.0 — 2026-12-12
 
 **语法糖第四轮：管道接方法、`match` 一个臂列多个模式（可混解构）**

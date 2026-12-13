@@ -20,3 +20,4 @@ installer/setup/esc_ver.h
 fuzz/sample.esc
 fuzz/cases/
 fuzz/fail/
+.esc_cache/

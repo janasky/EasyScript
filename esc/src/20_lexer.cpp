@@ -1513,7 +1513,8 @@ bool isBuiltinName(const std::string &n)
            n == "rand" || n == "randInt" || n == "lastError" || n == "stackTrace" ||
            n == "reMatch" || n == "reFullMatch" || n == "reFind" || n == "reFindAll" ||
            n == "reReplace" || n == "reReplaceFirst" || n == "reSplit" || n == "reGroups" ||
-           n == "gc" || n == "thread" || n == "threadWait" || n == "threadRunning";
+           n == "gc" || n == "thread" || n == "threadWait" || n == "threadRunning" ||
+           n == "download" || n == "fetch";
 }
 
 // ---------- 子进程（thread：每个「线程」一个独立解释器）---------
@@ -1794,6 +1795,55 @@ struct BcReader
     }
 };
 
+// 单个 token / 整条流：字节码和增量缓存共用一套字节格式
+static void bcPutTok(std::string &out, const Token &t)
+{
+    bcPutU8(out, (unsigned)t.type);
+    unsigned fl = 0;
+    if (t.hasInt) fl |= 1u;
+    if (t.isFloatLit) fl |= 2u;
+    bcPutU8(out, fl);
+    bcPutU32(out, (unsigned)t.line);
+    bcPutU32(out, (unsigned)t.col);
+    unsigned long long bits = 0;
+    std::memcpy(&bits, &t.numberVal, sizeof(double));   // 存位模式，别走文本
+    bcPutU64(out, bits);
+    bcPutU64(out, (unsigned long long)t.intVal);
+    bcPutStr(out, t.strVal);
+}
+
+static void bcPutToks(std::string &out, const std::vector<Token> &toks)
+{
+    bcPutU32(out, (unsigned)toks.size());
+    for (size_t k = 0; k < toks.size(); k++) bcPutTok(out, toks[k]);
+}
+
+// 必须在 BcReader 定义之后调用
+static bool bcGetToks(BcReader &r, std::vector<Token> &toks, unsigned tc)
+{
+    if (!r.ok || tc > 20000000u) return false;
+    toks.clear();
+    toks.reserve(tc);
+    for (unsigned k = 0; k < tc; k++)
+    {
+        Token t;
+        t.type = (TokenType)r.u8();
+        unsigned fl = r.u8();
+        t.hasInt = (fl & 1u) != 0;
+        t.isFloatLit = (fl & 2u) != 0;
+        t.line = (int)r.u32();
+        t.col = (int)r.u32();
+        unsigned long long bits = r.u64();
+        std::memcpy(&t.numberVal, &bits, sizeof(double));
+        t.intVal = (long long)r.u64();
+        t.strVal = r.str();
+        t.srcId = 0;
+        if (!r.ok) return false;
+        toks.push_back(t);
+    }
+    return true;
+}
+
 static std::string bcSerialize()
 {
     std::string out;
@@ -1805,23 +1855,7 @@ static std::string bcSerialize()
         BcUnit &u = g_bcUnits[i];
         bcPutStr(out, u.path);
         bcPutStr(out, u.src);
-        bcPutU32(out, (unsigned)u.toks.size());
-        for (size_t k = 0; k < u.toks.size(); k++)
-        {
-            const Token &t = u.toks[k];
-            bcPutU8(out, (unsigned)t.type);
-            unsigned fl = 0;
-            if (t.hasInt) fl |= 1u;
-            if (t.isFloatLit) fl |= 2u;
-            bcPutU8(out, fl);
-            bcPutU32(out, (unsigned)t.line);
-            bcPutU32(out, (unsigned)t.col);
-            unsigned long long bits = 0;
-            std::memcpy(&bits, &t.numberVal, sizeof(double));   // 存位模式，别走文本
-            bcPutU64(out, bits);
-            bcPutU64(out, (unsigned long long)t.intVal);
-            bcPutStr(out, t.strVal);
-        }
+        bcPutToks(out, u.toks);
     }
     return out;
 }
@@ -1843,26 +1877,8 @@ static bool bcDeserialize(const std::string &blob)
         u.path = r.str();
         u.src = r.str();
         unsigned tc = r.u32();
-        if (!r.ok || tc > 20000000u) return false;
+        if (!bcGetToks(r, u.toks, tc)) return false;
         u.base = pathBaseName(u.path);
-        u.toks.reserve(tc);
-        for (unsigned k = 0; k < tc; k++)
-        {
-            Token t;
-            t.type = (TokenType)r.u8();
-            unsigned fl = r.u8();
-            t.hasInt = (fl & 1u) != 0;
-            t.isFloatLit = (fl & 2u) != 0;
-            t.line = (int)r.u32();
-            t.col = (int)r.u32();
-            unsigned long long bits = r.u64();
-            std::memcpy(&t.numberVal, &bits, sizeof(double));
-            t.intVal = (long long)r.u64();
-            t.strVal = r.str();
-            t.srcId = 0;
-            if (!r.ok) return false;
-            u.toks.push_back(t);
-        }
         g_bcUnits.push_back(u);
     }
     if (!r.ok) return false;
@@ -1870,6 +1886,53 @@ static bool bcDeserialize(const std::string &blob)
         if (!g_bcUnits[i].base.empty() && !g_bcByBase.count(g_bcUnits[i].base))
             g_bcByBase[g_bcUnits[i].base] = (int)i;
     return !g_bcUnits.empty();
+}
+
+// ---------- 增量缓存：一个文件的 token 流按内容哈希落盘，改过的才重新词法化 ----------
+static unsigned long long bcHash64(const std::string &s)
+{
+    unsigned long long h = 1469598103934665603ull;
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        h ^= (unsigned long long)(unsigned char)s[i];
+        h *= 1099511628211ull;
+    }
+    h ^= (unsigned long long)s.size();
+    h *= 1099511628211ull;
+    return h;
+}
+
+static std::string bcHex64(unsigned long long v)
+{
+    char buf[24];
+    snprintf(buf, sizeof buf, "%016llx", v);
+    return std::string(buf);
+}
+
+// 缓存文件：ESCT + 版本 + token 数 + token 流
+static bool bcCacheSave(const std::string &path, const std::vector<Token> &toks)
+{
+    std::string out = "ESCT";
+    bcPutU32(out, 1);
+    bcPutToks(out, toks);
+    std::ofstream f(ioPath(path).c_str(), std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(out.data(), (std::streamsize)out.size());
+    return f.good();
+}
+
+static bool bcCacheLoad(const std::string &path, std::vector<Token> &toks)
+{
+    std::ifstream f(ioPath(path).c_str(), std::ios::binary);
+    if (!f) return false;
+    std::string blob((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (blob.size() < 12 || blob.compare(0, 4, "ESCT") != 0) return false;
+    BcReader r(blob);
+    r.p = 4;
+    if (r.u32() != 1) return false;
+    unsigned tc = r.u32();
+    if (!bcGetToks(r, toks, tc)) return false;
+    return r.p <= blob.size() && !toks.empty();
 }
 
 // token 里的 srcId 要跟着这次运行重新绑（跨进程的编号没意义）
@@ -2402,6 +2465,60 @@ static bool isPrime64(unsigned long long n)
 }
 
 static const long long kBigMathLimit = 20000;
+// ---------- 网络：download / fetch（解释器不连 socket，真发请求交给系统 curl）----------
+// 只认 http/https，URL 里不能带引号/空白（要拼进 shell 命令行）
+static bool netUrlOk(const std::string &u)
+{
+    if (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0)
+    {
+        for (size_t i = 0; i < u.size(); i++)
+        {
+            char c = u[i];
+            if (c == '"' || c == '\'' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '`') return false;
+        }
+        return u.size() > 8;
+    }
+    return false;
+}
+
+static std::string netTmpFile()
+{
+    const char *t = getenv("TEMP");
+    if (!t || !t[0]) t = getenv("TMPDIR");
+    if (!t || !t[0]) t = "/tmp";
+    static long long seq = 0;
+    long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count();
+    char buf[64];
+    snprintf(buf, sizeof buf, "/escnet_%lld_%lld.tmp", ms, ++seq);
+    return std::string(t) + buf;
+}
+
+// 拉到 dest（dest 为空时用临时文件）；返回 0 成功，非 0 失败
+static int netCurlTo(const std::string &url, const std::string &dest)
+{
+    std::string cmd = "curl -L -s -S -f --retry 3 --retry-delay 2 --connect-timeout 20 -o \"" +
+                      ioPath(dest) + "\" \"" + url + "\"";
+    return std::system(ioPath(cmd).c_str());
+}
+
+// 从 URL 里猜落盘文件名：最后一段路径，去掉 ?#，没有就用 download.bin
+static std::string netNameFromUrl(const std::string &u)
+{
+    std::string s = u;
+    size_t q = s.find_first_of("?#");
+    if (q != std::string::npos) s = s.substr(0, q);
+    size_t sl = s.find_last_of('/');
+    std::string name = (sl == std::string::npos) ? s : s.substr(sl + 1);
+    if (name.empty()) name = "download.bin";
+    std::string bad = "\"*?<>|:";
+    for (size_t i = 0; i < name.size(); i++)
+        if (bad.find(name[i]) != std::string::npos) name[i] = '_';
+    if (name.size() > 120) name = name.substr(0, 120);
+    return name;
+}
+
 Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
 {
     // win* 是动作类内置：顶层裸调用时不要把返回值回显出来（否则游戏循环每帧刷 0）
@@ -2537,6 +2654,41 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             if (s > 0) std::this_thread::sleep_for(std::chrono::duration<double>(s));
         }
         return Variant(0LL);
+    }
+    if (fn == "download" || fn == "fetch")
+    {
+        g_voidCall = (fn == "download");
+        if (args.empty()) { if (g_exec) perr("download needs a url\n"); return Variant::makeBool(false); }
+        std::string url = toStr(args[0]);
+        if (!netUrlOk(url))
+        {
+            if (g_exec) perr("%s: only http:// and https:// urls are allowed\n", fn.c_str());
+            return fn == "fetch" ? Variant(std::string("")) : Variant::makeBool(false);
+        }
+        if (!g_exec) return fn == "fetch" ? Variant(std::string("")) : Variant::makeBool(false);
+        if (g_trial) return fn == "fetch" ? Variant(std::string("")) : Variant::makeBool(true);   // 试跑：别真联网
+
+        if (fn == "download")
+        {
+            std::string dst;
+            if (args.size() >= 2) dst = toStr(args[1]);
+            else dst = netNameFromUrl(url);
+            if (dst.empty()) dst = netNameFromUrl(url);
+            int rc = netCurlTo(url, dst);
+            if (rc != 0) { if (g_exec) perr("download failed (%d): %s\n", rc, url.c_str()); return Variant::makeBool(false); }
+            return Variant::makeBool(true);
+        }
+        // fetch：拉回文本（临时文件转一手，避免 shell 管道与巨大输出）
+        std::string tmp = netTmpFile();
+        int rc = netCurlTo(url, tmp);
+        std::string body;
+        {
+            std::ifstream f(ioPath(tmp).c_str(), std::ios::binary);
+            if (f) body.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        }
+        std::remove(ioPath(tmp).c_str());
+        if (rc != 0) { if (g_exec) perr("fetch failed (%d): %s\n", rc, url.c_str()); return Variant(std::string("")); }
+        return Variant(body);
     }
     if (fn == "thread")
     {

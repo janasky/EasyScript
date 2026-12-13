@@ -215,7 +215,8 @@
           "name": "keyword.operator.safe.esc",
           "comment": "安全访问 ?. / ?[",
           "match": "\\?\\.|\\?\\["
-        },        {
+        },
+        {
           "name": "keyword.operator.limit-arrow.esc",
           "comment": "limit 的趋近箭头 -->",
           "match": "-->"
@@ -243,7 +244,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.esc",
-          "match": "\\b(print|input|len|typeOf|str|int|float|chr|ord|format|range|enumerate|zip|sorted|sleep|exit|assert|panic|abs|sqrt|pow|floor|ceil|round|min|max|rand|randInt|lastError|stackTrace|reMatch|reFullMatch|reFind|reFindAll|reReplace|reReplaceFirst|reSplit|reGroups|time|clock|open|readFile|writeFile|appendFile|getenv|readDir|exists|fileSize|removeFile|renameFile|mkdir|isDir|isFile|now|nowMs|timeParts|makeTime|cwd|winSupported|winOpen|winClose|winClosed|winPoll|winTitle|winClear|winRect|winLine|winCircle|winText|winFlip|winKey|winMouseX|winMouseY|winMouseDown|winClick|winWidth|winHeight|winTime|winFps)\\b(?=\\s*\\()"
+          "match": "\\b(print|input|len|typeOf|str|int|float|chr|ord|format|range|enumerate|zip|sorted|sleep|exit|assert|panic|abs|sqrt|pow|floor|ceil|round|min|max|rand|randInt|lastError|stackTrace|reMatch|reFullMatch|reFind|reFindAll|reReplace|reReplaceFirst|reSplit|reGroups|time|clock|open|readFile|readText|writeFile|appendFile|getenv|readDir|exists|fileSize|removeFile|renameFile|mkdir|isDir|isFile|now|nowMs|timeParts|makeTime|cwd|winSupported|winOpen|winClose|winClosed|winPoll|winTitle|winClear|winRect|winLine|winCircle|winText|winFlip|winKey|winMouseX|winMouseY|winMouseDown|winClick|winWidth|winHeight|winTime|winFps|sum|limit|gcd|lcm|factorial|fac|comb|binom|perm|isPrime|nextPrime|clamp|decimal|dec|ln|log|log2|log10|exp|cbrt|sin|cos|tan|asin|acos|atan|atan2|hypot|import|split|join|trim|substr|upper|lower|find|replace|download|fetch|thread|threadWait|threadRunning|gc)\\b(?=\\s*\\()"
         }
       ]
     },

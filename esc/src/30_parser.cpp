@@ -1348,7 +1348,7 @@ static void listDirNames(const std::string &dir, std::vector<std::string> &files
     struct dirent *e;
     while ((e = readdir(d)) != nullptr)
     {
-        std::string n = e->d_name;
+        std::string n = ansiToUtf8(e->d_name);   // 目录项名是 ANSI/GBK，转成 UTF-8 才能拼回 ioPath 用
         if (n == "." || n == "..") continue;
         if (isDirPath(dir + "/" + n)) dirs.push_back(n);
         else files.push_back(n);
@@ -1482,7 +1482,55 @@ bool resolvePkgImport(const std::string &restIn, std::string &src, std::string &
     return false;
 }
 
-static int pkgInstall(const std::string &specIn)
+// 版本目录名：upgrade 中途留下的 xxx.old 不算一个版本
+static bool pkgVerNameOk(const std::string &v)
+{
+    return !(v.size() > 4 && v.compare(v.size() - 4, 4, ".old") == 0);
+}
+
+// 读 .pkgmeta 里的一个字段（没有就返回空）
+static std::string pkgMetaField(const std::string &pkgDir, const std::string &key)
+{
+    std::ifstream f(ioPath(pkgDir + "/.pkgmeta").c_str(), std::ios::binary);
+    if (!f) return std::string();
+    std::string line, want = key + "=";
+    while (std::getline(f, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.compare(0, want.size(), want) == 0) return line.substr(want.size());
+    }
+    return std::string();
+}
+
+// 远端 HEAD 提交 sha：判断 latest 包有没有更新（查不到返回空，不当作错误）
+static std::string githubHeadSha(const std::string &owner, const std::string &repo)
+{
+    std::string root = pkgRootPath();
+    if (!makeDirsRec(root)) return std::string();
+    std::string tmp = root + ".sha-" + repo + ".json";
+    std::string url = "https://api.github.com/repos/" + owner + "/" + repo + "/commits/HEAD";
+    std::string cmd = "curl -L -s -S -f --retry 2 --retry-delay 1 --connect-timeout 15 -o \"" +
+                      ioPath(tmp) + "\" \"" + url + "\"";
+    int rc = system(cmd.c_str());
+    std::string txt;
+    {
+        std::ifstream f(ioPath(tmp).c_str(), std::ios::binary);
+        if (f) txt.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    ::remove(ioPath(tmp).c_str());
+    if (rc != 0) return std::string();
+    size_t p = txt.find("\"sha\"");
+    if (p == std::string::npos) return std::string();
+    p = txt.find('"', p + 5);
+    if (p == std::string::npos) return std::string();
+    size_t q = txt.find('"', p + 1);
+    if (q == std::string::npos || q <= p + 1) return std::string();
+    std::string sha = txt.substr(p + 1, q - p - 1);
+    return sha.size() >= 7 ? sha : std::string();
+}
+
+// force=true：目录已存在也覆盖（先解到临时目录，成功了再把旧的换下来）
+static int pkgInstallImpl(const std::string &specIn, bool force)
 {
     PkgSpecT sp;
     if (!parsePkgSpec(specIn, sp))
@@ -1492,10 +1540,11 @@ static int pkgInstall(const std::string &specIn)
     }
     std::string root = pkgRootPath();
     std::string dst = root + sp.repo + "/" + sp.ver;
-    if (isDirPath(dst))
+    if (isDirPath(dst) && !force)
     {
         printf("已经装过：%s\n", dst.c_str());
         printf("要重装先删掉： esc --pkg remove %s@%s\n", sp.repo.c_str(), sp.ver.c_str());
+        printf("要升到最新： esc --pkg upgrade %s\n", sp.repo.c_str());
         return 1;
     }
     if (!makeDirsRec(root)) { printf("建不了包目录：%s\n", root.c_str()); return 2; }
@@ -1532,20 +1581,138 @@ static int pkgInstall(const std::string &specIn)
 
     std::string srcDir = tmp + "/" + subs[0];
     makeDirsRec(root + sp.repo + "/");
+    std::string oldDir = dst + ".old";
+    if (isDirPath(dst))
+    {
+        removeDirRec(oldDir);
+        if (std::rename(ioPath(dst).c_str(), ioPath(oldDir).c_str()) != 0)
+        {
+            printf("旧版本挪不开：%s\n", dst.c_str());
+            removeDirRec(tmp);
+            return 1;
+        }
+    }
     bool ok = (std::rename(ioPath(srcDir).c_str(), ioPath(dst).c_str()) == 0);
     if (!ok) ok = copyDirRec(srcDir, dst);
     if (!ok)
     {
         printf("放到 %s 失败\n", dst.c_str());
+        if (isDirPath(oldDir)) std::rename(ioPath(oldDir).c_str(), ioPath(dst).c_str());   // 旧的装回去
         removeDirRec(tmp);
         return 1;
     }
+    removeDirRec(oldDir);
+    std::string sha = (sp.ver == "latest") ? githubHeadSha(sp.owner, sp.repo) : std::string();
     saveTextFile(dst + "/.pkgmeta",
-                 "owner=" + sp.owner + "\nrepo=" + sp.repo + "\nver=" + sp.ver + "\nurl=" + url + "\n", false);
+                 "owner=" + sp.owner + "\nrepo=" + sp.repo + "\nver=" + sp.ver + "\nsha=" + sha +
+                     "\nurl=" + url + "\n",
+                 false);
     removeDirRec(tmp);
     printf("装好了：%s\n", dst.c_str());
     printf("脚本里这样用： import \"pkg:%s\"\n", sp.repo.c_str());
     return 0;
+}
+
+static int pkgInstall(const std::string &specIn) { return pkgInstallImpl(specIn, false); }
+
+// --pkg outdated：逐包对比本地记下的 sha 与远端 HEAD
+static int pkgOutdatedCmd()
+{
+    std::string root = pkgRootPath();
+    std::vector<std::string> fs, repos;
+    listDirNames(root, fs, repos);
+    int checked = 0, stale = 0, fixed = 0, failed = 0;
+    std::vector<std::string> upgradeList;
+    for (size_t i = 0; i < repos.size(); i++)
+    {
+        if (repos[i].compare(0, 5, ".tmp-") == 0) continue;
+        std::vector<std::string> vf, vers;
+        listDirNames(root + repos[i] + "/", vf, vers);
+        for (size_t k = 0; k < vers.size(); k++)
+        {
+            if (!pkgVerNameOk(vers[k])) continue;
+            std::string dir = root + repos[i] + "/" + vers[k];
+            std::string owner = pkgMetaField(dir, "owner"), repo = pkgMetaField(dir, "repo");
+            std::string ver = pkgMetaField(dir, "ver"), local = pkgMetaField(dir, "sha");
+            if (owner.empty() || repo.empty()) { owner = "?"; repo = repos[i]; }
+            if (ver != "latest")
+            {
+                fixed++;
+                continue;
+            }
+            checked++;
+            std::string remote = githubHeadSha(owner, repo);
+            std::string l7 = local.empty() ? std::string("(没记 sha)") : local.substr(0, 7);
+            if (remote.empty())
+            {
+                failed++;
+                printf("  %-24s %s  查不到远端（网络或 API 限速）\n", repos[i].c_str(), l7.c_str());
+                continue;
+            }
+            if (local.empty() || remote != local)
+            {
+                stale++;
+                upgradeList.push_back(repo);
+                printf("  %-24s %s -> %s  可升级\n", repos[i].c_str(), l7.c_str(), remote.substr(0, 7).c_str());
+            }
+            else printf("  %-24s %s  已是最新\n", repos[i].c_str(), l7.c_str());
+        }
+    }
+    if (checked == 0 && fixed == 0)
+    {
+        printf("还没装任何包（目录：%s）\n", root.c_str());
+        printf("装一个： esc --add owner/repo[@tag]\n");
+        return 0;
+    }
+    printf("\n检查 %d 个 latest 包：%d 个可升级", checked, stale);
+    if (fixed) printf("，%d 个固定版本跳过", fixed);
+    if (failed) printf("，%d 个查询失败", failed);
+    printf("\n");
+    if (stale) printf("升级： esc --pkg upgrade（或 esc --pkg upgrade <名字>）\n");
+    return 0;
+}
+
+// --pkg upgrade [名字]：把 latest 包重装成远端 HEAD（固定版本的不动）
+static int pkgUpgradeCmd(const std::string &only)
+{
+    std::string root = pkgRootPath();
+    std::vector<std::string> fs, repos;
+    listDirNames(root, fs, repos);
+    std::string want = only;
+    size_t sl = want.find('/');
+    if (sl != std::string::npos) want = want.substr(sl + 1);
+    int done = 0, skipped = 0, fail = 0, matched = 0;
+    for (size_t i = 0; i < repos.size(); i++)
+    {
+        if (repos[i].compare(0, 5, ".tmp-") == 0) continue;
+        if (!want.empty() && repos[i] != want) continue;
+        matched++;
+        std::vector<std::string> vf, vers;
+        listDirNames(root + repos[i] + "/", vf, vers);
+        for (size_t k = 0; k < vers.size(); k++)
+        {
+            if (!pkgVerNameOk(vers[k])) continue;
+            std::string dir = root + repos[i] + "/" + vers[k];
+            std::string owner = pkgMetaField(dir, "owner"), repo = pkgMetaField(dir, "repo");
+            std::string ver = pkgMetaField(dir, "ver");
+            if (ver != "latest") { skipped++; continue; }
+            if (owner.empty()) owner = "?";
+            if (repo.empty()) repo = repos[i];
+            printf("== %s@latest ==\n", repos[i].c_str());
+            if (pkgInstallImpl(owner + "/" + repo + "@latest", true) == 0) done++;
+            else fail++;
+        }
+    }
+    if (matched == 0)
+    {
+        printf("没装过这个包：%s\n", only.c_str());
+        return 1;
+    }
+    printf("\n升级完成：%d 个已更新", done);
+    if (skipped) printf("，%d 个固定版本跳过", skipped);
+    if (fail) printf("，%d 个失败", fail);
+    printf("\n");
+    return fail ? 1 : 0;
 }
 
 static int pkgListCmd()
@@ -1567,14 +1734,18 @@ static int pkgListCmd()
         listDirNames(root + repos[i] + "/", vf, vers);
         for (size_t k = 0; k < vers.size(); k++)
         {
+            if (!pkgVerNameOk(vers[k])) continue;
             std::vector<std::string> ef, ed;
             listDirNames(root + repos[i] + "/" + vers[k] + "/", ef, ed);
-            printf("  %-26s %-12s  %d 个文件\n", repos[i].c_str(), vers[k].c_str(), (int)ef.size());
+            std::string sha = pkgMetaField(root + repos[i] + "/" + vers[k], "sha");
+            printf("  %-26s %-12s  %d 个文件  %s\n", repos[i].c_str(), vers[k].c_str(), (int)ef.size(),
+                   sha.empty() ? "-" : sha.substr(0, 7).c_str());
             shown++;
         }
     }
     printf("\n共 %d 个已装包（%s）\n", shown, root.c_str());
     printf("用法： import \"pkg:<名字>\"   卸载： esc --pkg remove <名字>[@版本]\n");
+    printf("     看有没有新版： esc --pkg outdated   升级： esc --pkg upgrade\n");
     return 0;
 }
 
@@ -1596,6 +1767,7 @@ static int pkgRemoveCmd(const std::string &specIn)
         std::string d = root + name + "/" + targets[i];
         if (!isDirPath(d)) { printf("没装过：%s@%s\n", name.c_str(), targets[i].c_str()); continue; }
         removeDirRec(d);
+        removeDirRec(d + ".old");   // upgrade 中途留下的旧目录一起清
         printf("已删除 %s@%s\n", name.c_str(), targets[i].c_str());
     }
     std::vector<std::string> fs2, vers2;
@@ -1706,12 +1878,14 @@ static int pkgCommand(const std::string &action, const std::string &arg)
         return pkgRemoveCmd(arg);
     }
     if (action == "search" || action == "find") return pkgSearchCmd(arg);
+    if (action == "outdated" || action == "old" || action == "check") return pkgOutdatedCmd();
+    if (action == "upgrade" || action == "up" || action == "update-all") return pkgUpgradeCmd(arg);
     if (action == "update" || action == "refresh")
     {
         if (!fetchPkgIndex(true)) return 1;
         return 0;
     }
-    printf("--pkg 认这些：list / search <kw> / update / remove <包名>[@版本]\n");
+    printf("--pkg 认这些：list / search <kw> / outdated / upgrade [名字] / update / remove <包名>[@版本]\n");
     return 2;
 }
 bool resolveImportPath(const std::string &pathIn, std::string &src, std::string &real)
