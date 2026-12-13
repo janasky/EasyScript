@@ -1741,6 +1741,7 @@ static std::vector<std::string> scanDeclaredClassNames(const std::string &src)
 // 赋值时校验值确实来自这个枚举。
 std::set<std::string> g_enumTypes;
 std::map<std::string, std::set<long long>> g_enumVals;
+std::map<std::string, std::set<std::string>> g_enumStrVals;   // enum Color { RED = "red" } 这种字符串值
 
 const StructDef *findStructRaw(const std::string &nm)
 {

@@ -1,0 +1,52 @@
+// 0.53.0 的四个语法：字典推导 / for-if 过滤 / enum 自定义值 / 命名多返回值
+dict d = {"a": 1, "b": 2, "c": 3}
+dict doubled = {k: v * 2 for k, v in d}
+print(doubled)
+print(len(doubled))
+
+dict picked = {k: v for k, v in d if v > 1}
+print(picked)
+
+array xs = {1, 2, 3, 4, 5, 6}
+array evens = {x for x in xs if x % 2 == 0}
+print(evens)
+print(len(evens))
+
+array big = {x * 10 for x in xs if x > 3}
+print(big)
+
+for x in xs if x > 4 {
+    print("for-if " + str(x))
+}
+
+for k, v in d if v >= 2 {
+    print("pair " + k + "=" + str(v))
+}
+
+for ch in "abcdef" if ch > "c" {
+    print("ch " + ch)
+}
+
+enum Color { RED = "red", GREEN = "green", BLUE = "blue" }
+print(Color.RED)
+print(Color.GREEN)
+Color c = Color.BLUE
+print(c)
+
+enum Level { LOW = 10, MID, HIGH = 30 }
+print(Level.LOW)
+print(Level.MID)
+print(Level.HIGH)
+
+func pair() -> (int a, int b) {
+    return (1, 2)
+}
+print(pair())
+
+class Geo {
+    func span() -> (int lo, int hi) {
+        return (3, 4)
+    }
+}
+Geo g = Geo()
+print(g.span())

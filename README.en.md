@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.52.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.53.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -45,6 +45,8 @@ esc --check <file>            syntax check only
 esc --time <file>             print total milliseconds
 esc --profile <file>          per-function self / total time table
 esc --fmt <file>              format in place (--fmt-check to verify idempotence)
+esc --doc <file>              export class / struct / enum / func with their `//` comments as markdown
+esc --watch <file>            re-run whenever the file changes (fresh process each run)
 esc --diagnose <file>         emit JSON diagnostics (what the VS Code extension uses)
 esc --bc <in.esc> <out.escb>  compile to bytecode; `esc out.escb` runs it (incremental: per-file token cache in `.esc_cache/`, only changed files are re-lexed)
 esc --build <in.esc> <exe>    bundle the script (plus imported libs/packages) into a standalone exe (skipped when nothing changed)
@@ -93,6 +95,13 @@ print(m.sqrt(16.0))
 dict d = {"a": 1, "b": 2}
 print({k + "=" + str(v) for k, v in d})      # [a=1, b=2]
 print({x for x in 0..8 if x % 2 == 0})       # [0, 2, 4, 6]
+# dict comprehension keeps keys as text, same key as d[1] / d["1"]
+print({k: v * 2 for k, v in d})              # {a: 2, b: 4}
+print({k: v for k, v in d if v > 1})         # {b: 2}
+
+# `for ... if ...` filters the source (array / dict / string; generators drain first, 200k cap)
+for x in {1, 2, 3, 4} if x > 2 { print(x) }   # 3 4
+for k, v in d if v >= 2 { print(k, v) }       # b 2
 
 # non-destructive update: `with` returns a copy and leaves the original alone
 dict d2 = d with {"c": 3}
@@ -124,6 +133,19 @@ print({1, 2, 3} |> len)                      # 3
 # if the left value has a method of that name, it is called as a method
 print({1, 2, 3} |> map(func(x) { return x * x }))   # [1, 4, 9]
 print({1, 2, 3} |> sum)                      # 6
+
+# enum members may carry any value: text, numbers, expressions.
+# A member without `=` continues the previous number (+1); text values do not step.
+enum Color { RED = "red", GREEN = "green", BLUE = "blue" }
+print(Color.RED)                             # red
+Color c = Color.BLUE                         # type check accepts text members too
+enum Code { OK = 200, NOTFOUND = 404 }
+print(Code.NOTFOUND)                         # 404
+
+# `-> (int a, int b)` is a named multi-value return (same as `-> {int, int}`: it yields an array)
+func two() -> (int a, int b) { return (1, 2) }
+int x, y = two()
+print(x, y)                                  # 1 2
 
 # `match` also works as a statement; `_` is the wildcard pattern, `case` is optional
 match 42 {

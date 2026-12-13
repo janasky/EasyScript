@@ -2821,6 +2821,21 @@ Variant Parser::parseAtom()
     {
         advance();
         Variant v = parseExpr();
+        // (1, 2)：括号里逗号分隔 → 元组（按数组返回），return (a, b) 和 -> (int a, int b) 配套
+        if (current.type == TOK_COMMA)
+        {
+            ArrayT tup;
+            tup.push_back(v);
+            while (current.type == TOK_COMMA)
+            {
+                advance();
+                skipNewlines();
+                tup.push_back(parseExpr());
+            }
+            if (current.type == TOK_RPAREN) advance();
+            else printf("missing )\n");
+            return Variant(tup);
+        }
         if (current.type != TOK_RPAREN) printf("missing )\n");
         else advance();
         return v;
@@ -2833,7 +2848,32 @@ Variant Parser::parseAtom()
         if (current.type == TOK_RBRACE) { advance(); return Variant(ArrayT{}); }
 
         // {"a": 1, "b": 2} / {name: 1} / {1: "a"} —— 字典字面量
-        if (isDictAhead())
+        // 但 {k: v for k, v in d} 是字典推导式：顶层出现 for 就交给下面的推导式块
+        bool dictLit = isDictAhead();
+        if (dictLit)
+        {
+            Lexer::Snap dcs = lex.snapshot();
+            Token dct = current;
+            markRecord();
+            int dcd = 0;
+            bool dcFor = false;
+            while (current.type != TOK_EOF)
+            {
+                if (current.type == TOK_LPAREN || current.type == TOK_LBRACK || current.type == TOK_LBRACE) dcd++;
+                else if (current.type == TOK_RPAREN || current.type == TOK_RBRACK || current.type == TOK_RBRACE)
+                {
+                    if (dcd == 0) break;
+                    dcd--;
+                }
+                else if (dcd == 0 && current.type == TOK_FOR) { dcFor = true; break; }
+                advance();
+            }
+            lex.restore(dcs);
+            current = dct;
+            rollbackRecord();
+            if (dcFor) dictLit = false;
+        }
+        if (dictLit)
         {
             DictT d;
             bool hasStrKey = false, hasNumKey = false;
@@ -2889,13 +2929,15 @@ Variant Parser::parseAtom()
             return Variant::makeDict(std::move(d));
         }
 
-        // 推导式：{x * 2 for x in 0..4} —— 先扫一遍看顶层是不是 "for 变量 in"
+        // 推导式：{x * 2 for x in 0..4} / {k: v * 2 for k, v in d}
+        // —— 先扫一遍看顶层是不是 "for 变量 in"，顺便看 for 之前有没有顶层冒号（有就是字典推导）
         {
             Lexer::Snap ps = lex.snapshot();
             Token pt = current;
             markRecord();
             int pdepth = 0;
             bool sawFor = false;
+            bool sawColon = false;
             while (current.type != TOK_EOF)
             {
                 if (current.type == TOK_LPAREN || current.type == TOK_LBRACK || current.type == TOK_LBRACE) pdepth++;
@@ -2904,7 +2946,8 @@ Variant Parser::parseAtom()
                     if (pdepth == 0) break;
                     pdepth--;
                 }
-                else if (pdepth == 0 && (current.type == TOK_COMMA || current.type == TOK_COLON)) break;
+                else if (pdepth == 0 && current.type == TOK_COMMA) break;
+                else if (pdepth == 0 && current.type == TOK_COLON) sawColon = true;   // 键值分隔，不终止扫描
                 else if (pdepth == 0 && current.type == TOK_FOR) { sawFor = true; break; }
                 advance();
             }
@@ -2942,16 +2985,30 @@ Variant Parser::parseAtom()
                 }
                 declareLocal(cName, Variant(0LL));   // 占位，让 body 里的 cName 不报 undefined
                 if (two) declareLocal(cName2, Variant(0LL));
-                std::vector<Token> cbody;
-                bool savedRec4 = lex.recording;
-                bool savedG4 = g_exec;
-                lex.recFrames.push_back(&cbody);
-                lex.recording = true;
-                g_exec = false;
-                parseExpr();
-                g_exec = savedG4;
-                lex.recording = savedRec4;
-                lex.recFrames.pop_back();
+                std::vector<Token> cbody, cval;
+                bool isDictComp = sawColon;
+                auto recCompExpr = [&](std::vector<Token> &outToks) {
+                    bool sRec4 = lex.recording;
+                    bool sG4 = g_exec;
+                    lex.recFrames.push_back(&outToks);
+                    lex.recording = true;
+                    g_exec = false;
+                    parseExpr();
+                    g_exec = sG4;
+                    lex.recording = sRec4;
+                    lex.recFrames.pop_back();
+                };
+                recCompExpr(cbody);
+                if (isDictComp)
+                {
+                    if (current.type != TOK_COLON)
+                    {
+                        perr("need ':' after the key in dict comprehension\n");
+                        return Variant::makeDict(std::move(DictT()));
+                    }
+                    advance();
+                    recCompExpr(cval);
+                }
                 if (current.type == TOK_FOR) advance();
                 if (current.type == TOK_IDENT) advance();
                 if (two && current.type == TOK_COMMA)
@@ -2982,6 +3039,7 @@ Variant Parser::parseAtom()
                 }
                 if (current.type == TOK_RBRACE) advance();
                 ArrayT couts;
+                DictT cdouts;
                 // 单变量：a 就是元素；两个变量：a = 下标/键，b = 值
                 auto cEmit = [&](Variant a, Variant b) {
                     // body 是表达式，不会声明新变量，每轮只要把循环变量重写一遍
@@ -2996,7 +3054,11 @@ Variant Parser::parseAtom()
                     }
                     bool okd = false;
                     Variant one = evalTokenExpr(cbody, okd);
-                    if (okd) couts.push_back(one);
+                    if (!okd) return;
+                    if (!isDictComp) { couts.push_back(one); return; }
+                    bool okv = false;
+                    Variant vv = evalTokenExpr(cval, okv);
+                    if (okv) cdouts[toStr(one)] = vv;   // 键按字符串存，和 d[1] / d["1"] 同一个键
                 };
                 if (cit.tag == Variant::TAG_ARRAY)
                 {
@@ -3027,6 +3089,7 @@ Variant Parser::parseAtom()
                     if (has1 && sIdx1 < tbl.size() && tbl[sIdx1].name == cName) varAssign(tbl[sIdx1], sv1);
                     if (has2 && sIdx2 < tbl.size() && tbl[sIdx2].name == cName2) varAssign(tbl[sIdx2], sv2);
                 }
+                if (isDictComp) return Variant::makeDict(std::move(cdouts));
                 return Variant(couts);
             }
         }
@@ -4147,6 +4210,19 @@ void Parser::parseMethodDef(StructDef &sd, bool isPrivate, bool isStatic, const 
                 md.hasRetFuncSig = true;
                 parseRetFuncSig(md.retFuncParams, md.retFuncRet);
             }
+        }
+        else if (current.type == TOK_LPAREN)    // -> (int a, int b)：命名多返回值，语义同 -> {int, int}
+        {
+            advance();
+            int dpt = 1;
+            while (current.type != TOK_EOF && dpt > 0)
+            {
+                if (current.type == TOK_LPAREN) dpt++;
+                else if (current.type == TOK_RPAREN) dpt--;
+                advance();
+            }
+            md.retType = TOK_ARRAY;
+            md.retTypeName = "array";
         }
         else if (current.type == TOK_IDENT)     // -> Counter / -> geo.Vec：返回一个类/结构体
         {

@@ -31,6 +31,7 @@
 #include <climits>
 #ifdef _WIN32
 #include <direct.h>
+#include <process.h>   // _spawnvp：--watch 重跑时绕开 cmd，免得路径里的引号被 cmd 吃掉
 // 图形窗口（lib/window + lib/game）用 Win32 GDI。
 // 不能直接包含 <windows.h>：winnt.h 里的 TokenType 和我们的 enum TokenType 撞名，
 // windef.h 的 min/max 宏还会把 std::max(...) 一起吃掉。所以改名 + NOMINMAX，用完立刻 undef。

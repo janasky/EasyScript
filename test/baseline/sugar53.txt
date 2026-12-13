@@ -1,0 +1,21 @@
+{a: 2, b: 4, c: 6}
+3
+{b: 2, c: 3}
+[2, 4, 6]
+3
+[40, 50, 60]
+for-if 5
+for-if 6
+pair b=2
+pair c=3
+ch d
+ch e
+ch f
+red
+green
+blue
+10
+11
+30
+[1, 2]
+[3, 4]

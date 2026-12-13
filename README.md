@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.52.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.53.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -50,7 +50,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.52.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.52.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.53.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.53.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -74,6 +74,8 @@ Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.52.0
 | `esc --trace <脚本.esc>` | 每条语句执行前打印它的 `行:列`，看执行路径用 |
 | `esc --time <脚本.esc>` | 跑完打印总耗时（`[time] 12.34 ms`） |
 | `esc --profile <脚本.esc>` | 跑完按函数打印耗时表（self / total / 占比，前 30 个） |
+| `esc --doc <脚本.esc>` | 把 `class` / `struct` / `enum` / `func` 连同紧贴其上的 `//` 注释导成 markdown（方法归到最近的类名下） |
+| `esc --watch <脚本.esc>` | 文件一保存就重跑，每次起独立进程（状态不串）；编辑中读不到文件的瞬间跳过、继续等 |
 | `esc --add <owner/repo[@tag]>` | 从 GitHub 装一个包到 `~/.esc/pkg/`（不写 `@tag` 就是仓库 HEAD） |
 | `esc --pkg list` | 列出已装的包（带版本、文件数、本地记下的 HEAD sha 前 7 位） |
 | `esc --pkg outdated` | 查哪些 `latest` 包有新提交（对比本地 `.pkgmeta` 里的 sha 与远端 HEAD） |
@@ -662,6 +664,15 @@ print({x + 1 for x in {1, 2, 3}})   # [2, 3, 4]
 print(x)                            # 99
 ```
 
+字典推导：写 `{键: 值 for …}`（键按字符串存，和 `d[1]` / `d["1"]` 同一个键）：
+
+```esc
+dict base = {"a": 1, "b": 2}
+print({k: v * 2 for k, v in base})            # {a: 2, b: 4}
+print({k: v for k, v in base if v > 1})       # {b: 2}
+print({u: base[u] + 10 for u in {"a", "b"}})  # {a: 11, b: 12}
+```
+
 `with` 拿一份副本改字段/键，原对象不动（对象只能改已有字段，字典可以新增键，可以连着写）：
 
 ```esc
@@ -809,7 +820,14 @@ outer: for int i = 0, i < 3, i++ {   # 标签，配合 break/continue 跳层
 }
 
 for ++i, i < 5, ++i { print(i) }   # init / step 也可以是前缀自增这类表达式
+
+for x in xs if x > 2 { print(x) }           # 过滤：只跑满足条件的元素
+for k, v in dict if v >= 2 { print(k, v) }  # 数组/字典/字符串都行，字符串看的是字符
+foreach c in "hello" if c != "l" { print(c) }   # h e o
 ```
+
+`for … if …` 的过滤条件里能用循环变量（和推导式的 `if` 一个语义）；
+数组/字典/字符串直接预筛成副本再跑，生成器先抽干再筛（上限 200000 项）。
 
 对象也能遍历：类里写一个无参的 `iter()`，返回数组 / 字典 / 字符串 / 生成器都行，
 `for x in 对象` 就迭代它的返回值（返回的还是对象就再往里拆一层，最多 8 层）。
@@ -2364,6 +2382,29 @@ Color r = null               # 允许先声明再赋值
 print(Color)                 # {RED: 0, GREEN: 10, BLUE: 11}
 
 Color bad = 7                # 7 is not a member of enum Color
+```
+
+成员值也能写字符串或表达式（不写 `=` 的接着上一个数字 +1，字符串值不递增）：
+
+```esc
+enum Color { RED = "red", GREEN = "green", BLUE = "blue" }
+print(Color.RED)             # red
+
+enum Code { OK = 200, NOTFOUND = 404, ERROR = 500 }
+print(Code.NOTFOUND)         # 404
+
+enum Mix { A = "a", B, C = 2, D }   # A="a" B="a"（不递增）C=2 D=3
+```
+
+而 `-> (int a, int b)` 是命名多返回值，语义和 `-> {int, int}` 一样（返回数组），
+配合 `return (a, b)` 一起用：
+
+```esc
+func two() -> (int a, int b) {
+    return (1, 2)
+}
+int x, y = two()
+print(x, y)                  # 1 2
 ```
 
 ### 换行与尾随逗号

@@ -60,6 +60,9 @@ $r = Inv @('--fmt', 'up.esc', '--write');   Check '--fmt --write 落地' (([IO.F
 $r = Inv @('--lint', 'tab.esc');    Check '--lint 抓 TAB' ($r.Out -match 'lint') $r.Out.Trim()
 $r = Inv @('--lint', 'fmt.esc');    Check '--lint 干净文件 OK' ($r.Out -match 'lint OK') $r.Out.Trim()
 
+# ---------- --doc ----------
+$r = Inv @('--doc', 'fmt.esc');     Check '--doc 出了标题' ($r.Out -match '# ') $r.Out.Trim()
+
 # ---------- --time / --profile / --trace ----------
 $r = Inv @('--time', 'good.esc');    Check '--time 打耗时' ($r.Out -match '\[time\]') $r.Out.Trim()
 $r = Inv @('--profile', 'good.esc'); Check '--profile 打报告' ($r.Out -match '\[profile\]') $r.Out.Trim()

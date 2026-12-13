@@ -1938,6 +1938,19 @@ void Parser::parseFunc()
             fd.retType = TOK_ARRAY;
             fd.retTypeName = "array";
         }
+        else if (current.type == TOK_LPAREN)    // -> (int a, int b)：命名多返回值，语义同 -> {int, int}
+        {
+            advance();
+            int dpt = 1;
+            while (current.type != TOK_EOF && dpt > 0)
+            {
+                if (current.type == TOK_LPAREN) dpt++;
+                else if (current.type == TOK_RPAREN) dpt--;
+                advance();
+            }
+            fd.retType = TOK_ARRAY;
+            fd.retTypeName = "array";
+        }
         else if (current.type == TOK_IDENT)     // -> Point / -> geo.Vec：返回一个类/结构体
         {
             std::string cls = scanClassPath();
@@ -3049,6 +3062,25 @@ void Parser::parseFor()
             }
         }
 
+        // 可选过滤：for x in xs if x > 2 { ... }（条件里能用循环变量，和推导式的 if 一个语义）
+        std::vector<Token> condToks;
+        bool hasCond = false;
+        if (current.type == TOK_IF)
+        {
+            advance();
+            hasCond = true;
+            bool sRec = lex.recording;
+            bool sG = g_exec;
+            lex.recFrames.push_back(&condToks);
+            lex.recording = true;
+            g_exec = false;
+            parseExpr();
+            g_exec = sG;
+            lex.recording = sRec;
+            lex.recFrames.pop_back();
+            skipNewlines();
+        }
+
         if (isRange)
         {
             // 区间当场展开成数组：0..n 右开，0..=n 右闭
@@ -3099,6 +3131,66 @@ void Parser::parseFor()
         }
         if (iterSrc.tag == Variant::TAG_ARRAY) iterSrc = Variant(arrCopy(iterSrc));
         else if (iterSrc.tag == Variant::TAG_DICT) iterSrc = Variant(dictCopy(iterSrc));
+
+        // for x in xs if cond：条件里能用循环变量，所以先临时绑一轮求值；
+        // 数组 / 字典 / 字符串直接预筛成副本，生成器先抽干再筛（带条数上限）。
+        size_t filterBaseSz = frames.back().size();
+        auto passFilter = [&](Variant keyOrIdx, Variant val, bool two) -> bool {
+            if (!outer) return true;
+            frames.back().resize(filterBaseSz);
+            if (two) declareLocal(idxName, typedByDecl(idxType, keyOrIdx));
+            declareLocal(name, typedByDecl(declType, val));
+            bool okc = false;
+            Variant cv = evalTokenExpr(condToks, okc);
+            frames.back().resize(filterBaseSz);
+            return okc && isTruthy(cv);
+        };
+        if (hasCond)
+        {
+            if (iterSrc.tag == Variant::TAG_ARRAY)
+            {
+                ArrayT src = arrOf(iterSrc);
+                ArrayT out;
+                for (size_t k = 0; k < src.size(); k++)
+                    if (passFilter(Variant((long long)k), src[k], hasIdx)) out.push_back(src[k]);
+                iterSrc = Variant(out);
+            }
+            else if (iterSrc.tag == Variant::TAG_DICT)
+            {
+                DictT &sd = dictOf(iterSrc);
+                DictT out;
+                for (size_t k = 0; k < sd.order.size(); k++)
+                    if (passFilter(Variant(sd.order[k]), sd.at(sd.order[k]), true))
+                        out[sd.order[k]] = sd.at(sd.order[k]);
+                iterSrc = Variant(out);
+            }
+            else if (iterSrc.tag == Variant::TAG_STR)
+            {
+                std::string s = std::get<std::string>(iterSrc.data), out;
+                for (size_t k = 0; k < s.size(); k++)
+                    if (passFilter(Variant((long long)k), Variant(std::string(1, s[k])), hasIdx))
+                        out += s[k];
+                iterSrc = Variant(out);
+            }
+            else if (iterSrc.tag == Variant::TAG_GEN)
+            {
+                std::shared_ptr<GenState> gs = std::get<std::shared_ptr<GenState>>(iterSrc.data);
+                ArrayT all;
+                while (genNext(gs))
+                {
+                    all.push_back(gs->value);
+                    if (all.size() > 200000)
+                    {
+                        if (g_exec) perr("for ... if ... over a generator is limited to 200000 items\n");
+                        break;
+                    }
+                }
+                ArrayT out;
+                for (size_t k = 0; k < all.size(); k++)
+                    if (passFilter(Variant((long long)k), all[k], hasIdx)) out.push_back(all[k]);
+                iterSrc = Variant(out);
+            }
+        }
 
         bool brace;
         if (current.type == TOK_COLON) brace = false;
@@ -4503,8 +4595,8 @@ void Parser::parseStmt()
         }
         advance();
         DictT ed;
-        std::vector<long long> enumVals;
-        long long nextVal = 0;
+        std::vector<Variant> enumVals;
+        Variant nextVal((long long)0);
         while (current.type != TOK_RBRACE && current.type != TOK_EOF)
         {
             if (current.type == TOK_COMMA || current.type == TOK_NEWLINE || current.type == TOK_SEMI)
@@ -4525,18 +4617,19 @@ void Parser::parseStmt()
                 advance();
                 bool savedG = g_exec;
                 g_exec = true;
-                nextVal = toInt(parseExpr());
+                nextVal = parseExpr();     // 支持数字、字符串、负数和表达式
                 g_exec = savedG;
             }
-            ed[mn] = Variant(nextVal);
+            ed[mn] = nextVal;
             if (g_exec)
             {
                 // namespace 里的枚举成员只进本命名空间，不往全局漏
-                if (g_nsDict) (*g_nsDict)[mn] = Variant(nextVal);
-                else declareLocal(mn, Variant(nextVal), true);   // 裸名也能直接用
+                if (g_nsDict) (*g_nsDict)[mn] = nextVal;
+                else declareLocal(mn, nextVal, true);   // 裸名也能直接用
             }
             enumVals.push_back(nextVal);
-            nextVal++;
+            // 没写 = 的成员按上一个成员 +1；字符串值不递增，沿用上一个
+            if (nextVal.tag == Variant::TAG_INT) nextVal = Variant(toInt(nextVal) + 1LL);
         }
         if (current.type == TOK_RBRACE) advance();
         if (g_exec)
@@ -4547,7 +4640,18 @@ void Parser::parseStmt()
         }
         // Color 从此可以当类型名：Color c = Color.RED（值要来自这个枚举）
         g_enumTypes.insert(en);
-        g_enumVals[en] = std::set<long long>(enumVals.begin(), enumVals.end());
+        {
+            std::set<long long> nums;
+            std::set<std::string> strs;
+            for (size_t ei = 0; ei < enumVals.size(); ei++)
+            {
+                if (enumVals[ei].tag == Variant::TAG_INT || enumVals[ei].tag == Variant::TAG_BIG)
+                    nums.insert(toInt(enumVals[ei]));
+                else strs.insert(toStr(enumVals[ei]));
+            }
+            g_enumVals[en] = nums;
+            g_enumStrVals[en] = strs;
+        }
         return;
     }
 
@@ -4829,7 +4933,10 @@ void Parser::parseStmt()
             if (v.tag == Variant::TAG_INT) { iv = std::get<long long>(v.data); num = true; }
             else if (v.tag == Variant::TAG_BIG) { iv = toInt(v); num = true; }
             const std::set<long long> &vs = g_enumVals[saveName];
-            if (!num || !vs.count(iv))
+            bool inEnum = false;
+            if (num) inEnum = (vs.count(iv) > 0);
+            else inEnum = (g_enumStrVals[saveName].count(toStr(v)) > 0);
+            if (!inEnum)
             {
                 perr("%s is not a member of enum %s\n", toStr(v).c_str(), saveName.c_str());
                 return;
@@ -7432,6 +7539,150 @@ static int buildExe(int argc, char **argv)
     return 0;
 }
 
+// ---------- --doc：把源码里的 class / struct / enum / func 连同上方 // 注释导成 markdown ----------
+static std::vector<std::string> readLinesOf(const std::string &path);   // 定义在下面（--fmt 那一节）
+
+static std::string nowStampOf()
+{
+    std::time_t tt = std::time(nullptr);
+    std::tm lt;
+#ifdef _WIN32
+    localtime_s(&lt, &tt);
+#else
+    localtime_r(&tt, &lt);
+#endif
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d", lt.tm_hour, lt.tm_min, lt.tm_sec);
+    return std::string(buf);
+}
+
+static int docCommand(const std::string &file)
+{
+    std::vector<std::string> lines = readLinesOf(file);
+    if (lines.empty())
+    {
+        printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), file.c_str());
+        return 1;
+    }
+    printf("# %s\n", file.c_str());
+    std::string doc;        // 紧贴声明的连续 // 注释
+    std::string curClass;
+    for (size_t i = 0; i < lines.size(); i++)
+    {
+        std::string raw = lines[i];
+        size_t p0 = 0;
+        while (p0 < raw.size() && (raw[p0] == ' ' || raw[p0] == '\t')) p0++;
+        std::string t = raw.substr(p0);
+        if (t.empty()) { doc.clear(); continue; }
+        if (t.rfind("//", 0) == 0)
+        {
+            std::string d = t.substr(2);
+            while (!d.empty() && (d[0] == ' ' || d[0] == '/')) d.erase(d.begin());
+            doc += d + "\n";
+            continue;
+        }
+        if (p0 == 0 && t[0] == '}') curClass.clear();
+
+        const char *kws[] = {"class ", "struct ", "enum ", "interface "};
+        size_t best = std::string::npos, kwLen = 0;
+        for (size_t ki = 0; ki < 4; ki++)
+        {
+            size_t m = t.rfind(kws[ki]);
+            if (m != std::string::npos && (best == std::string::npos || m > best))
+            {
+                best = m;
+                kwLen = strlen(kws[ki]);
+            }
+        }
+        bool isFunc = (t.rfind("func ", 0) == 0);
+        if (isFunc || best != std::string::npos)
+        {
+            std::string nm;
+            if (isFunc)
+            {
+                size_t q = 5;
+                while (q < t.size() && !(isalnum((unsigned char)t[q]) || t[q] == '_')) q++;
+                while (q < t.size() && (isalnum((unsigned char)t[q]) || t[q] == '_')) { nm += t[q]; q++; }
+            }
+            else
+            {
+                size_t q = best + kwLen;
+                while (q < t.size() && (isalnum((unsigned char)t[q]) || t[q] == '_')) { nm += t[q]; q++; }
+            }
+            if (nm.empty()) { doc.clear(); continue; }
+            if (isFunc)
+            {
+                std::string full = curClass.empty() ? nm : curClass + "." + nm;
+                printf("\n### `%s`\n\n", full.c_str());
+            }
+            else
+            {
+                // 单行写完的 enum / class（{ 和 } 同一行）不进「当前类」，不然下面的顶层函数会被错归进去
+                bool oneLine = (t.find('{') != std::string::npos && t.find('}') != std::string::npos);
+                curClass = oneLine ? std::string() : nm;
+                printf("\n## `%s`\n\n", nm.c_str());
+            }
+            if (!doc.empty()) printf("%s\n", doc.c_str());
+            printf("```esc\n%s\n```\n", raw.c_str());
+            doc.clear();
+            continue;
+        }
+        doc.clear();
+    }
+    printf("\n");
+    return 0;
+}
+
+// ---------- --watch：文件一改就重跑，重跑走独立进程，状态永远是干净的 ----------
+static long long fileStampOf(const std::string &p)
+{
+    struct stat st;
+    if (stat(ioPath(p).c_str(), &st) != 0) return -1;
+    return (long long)st.st_mtime * 1000000007LL + (long long)st.st_size;
+}
+
+static int watchRun(const std::string &self, const std::string &file)
+{
+    if (fileStampOf(file) < 0)
+    {
+        printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), file.c_str());
+        return 1;
+    }
+    std::string cmd = "\"" + self + "\" \"" + file + "\"";
+    long long last = -1;
+    while (true)
+    {
+        printf("\n=== [watch] 运行 %s @ %s ===\n", file.c_str(), nowStampOf().c_str());
+        fflush(stdout);
+#ifdef _WIN32
+        // 走 _spawnvp 而不是 system：system 会经 cmd，路径里的引号会被 cmd 当语法报错
+        const char *av[3];
+        av[0] = self.c_str();
+        av[1] = file.c_str();
+        av[2] = nullptr;
+        int rc = (int)_spawnvp(_P_WAIT, self.c_str(), av);
+#else
+        int rc = system(cmd.c_str());
+#endif
+        if (rc != 0) printf("[watch] 退出码 %d\n", rc);
+        printf("[watch] 等待文件变化（Ctrl+C 退出）\n");
+        fflush(stdout);
+        last = fileStampOf(file);
+        while (true)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            long long now2 = fileStampOf(file);
+            if (now2 < 0) continue;                    // 编辑器中保存瞬间可能读不到，等下一轮
+            if (now2 == last) continue;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));   // 等写盘落定
+            long long again = fileStampOf(file);
+            if (again == now2) break;
+            last = again;
+        }
+    }
+    return 0;
+}
+
 // ---------- --fmt / --lint：只按行处理，不改语义 ----------
 static std::vector<std::string> readLinesOf(const std::string &path)
 {
@@ -7873,7 +8124,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.52.0";
+static const char *ESC_VERSION = "0.53.0";
 
 static void printUsage()
 {
@@ -7890,6 +8141,8 @@ static void printUsage()
     printf("  esc --lint <脚本.esc>              按行查风格问题（TAB、行尾空白、缩进块没加深、缩进不是 4 的倍数 ...）\n");
     printf("  esc --fmt <脚本.esc> [--write]     格式化输出到屏幕；加 --write 原地重写\n");
     printf("  esc --fmt <脚本.esc> --verify      只判断是否已格式化（没格式化退出码 1，CI 里用）\n");
+    printf("  esc --doc <脚本.esc>               把源码里的 class / struct / enum / func 连同上方的 // 注释导成 markdown\n");
+    printf("  esc --watch <脚本.esc>             文件一改就重跑（每次起独立进程，状态不会串）\n");
     printf("  esc --stop-on-error <脚本.esc>     第一条错就停（默认是把错收齐再汇总）\n");
     printf("  esc --continue-on-error <脚本.esc> 兼容旧写法，等同默认行为\n");
     printf("  esc --trace <脚本.esc>             每条语句执行前打印它的行列位置\n");

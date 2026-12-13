@@ -813,6 +813,8 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     bool fmtVerify = false;   // --fmt --verify：只判断有没有需要格式化的地方
     bool doTime = false;
     bool doProfile = false;
+    bool doWatch = false;   // --watch：文件一改就重跑
+    bool doDoc = false;     // --doc：把类的函数导成 markdown
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -892,6 +894,8 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
             continue;
         }
         if (a == "--time") { doTime = true; continue; }
+        if (a == "--watch") { doWatch = true; continue; }   // 配脚本路径：esc --watch x.esc
+        if (a == "--doc") { doDoc = true; continue; }       // 配脚本路径：esc --doc x.esc
                 if (a == "--profile" || a == "--prof") { doProfile = true; g_profMode = true; continue; }
         if (a == "--continue-on-error") { g_stopOnError = false; continue; }
         if (a == "--stop-on-error") { g_stopOnError = true; continue; }
@@ -914,7 +918,12 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
 
     if (rest.empty() && !packedSelf)
     {
-        printf("EasyScript %s  ·  交互模式（:help 看命令，exit 退出）`n", ESC_VERSION);
+        if (doWatch || doDoc)
+        {
+            printf("用法： esc --watch <脚本.esc>  |  esc --doc <脚本.esc>\n");
+            return 2;
+        }
+        printf("EasyScript %s  ·  交互模式（:help 看命令，exit 退出）\n", ESC_VERSION);
         // 交互模式：作用域和函数表都留着；未闭合的 { ( [ 和行尾 ':' 会自动续行
         std::string pending;
         std::string carry;
@@ -1113,6 +1122,8 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     }
 
     if (doLintMode) return doLint(scriptArg);
+    if (doDoc) return docCommand(scriptArg);           // 只扫源码，不执行
+    if (doWatch) return watchRun(argv[0], scriptArg);  // 循环重跑，每次都是干净的新进程
     if (doFmt)
     {
         std::vector<std::string> src = readLinesOf(scriptArg);

@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.52.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.53.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.52.0-win64.zip">下载 esc-0.52.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.53.0-win64.zip">下载 esc-0.53.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -319,6 +319,9 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
 
+    <div class="card"><span class="tag">语法</span><h4>0.53.0：字典推导与循环过滤</h4><p><span>字典推导 <code>{k: v * 2 for k, v in d}</code>，可带 <code>if</code>；键按字符串存，和 <code>d[1]</code> / <code>d["1"]</code> 同一个键。<code>for x in xs if cond { }</code> 也通了，数组、字典、字符串直接预筛成副本，生成器先抽干再筛（上限 20 万项）。</span></p></div>
+    <div class="card"><span class="tag">语法</span><h4>0.53.0：枚举能带字符串值</h4><p><span><code>enum Color { RED = "red", GREEN = "green" }</code> 以前真的会把 <code>"red"</code> 压成 0（静默错误），现在文本、数字、表达式都按原值存；不写 <code>=</code> 的成员沿用上一个数字 +1，字符串不递增。<code>Color c = Color.RED</code> 的类型校验同时认数字和字符串成员。</span></p></div>
+    <div class="card"><span class="tag">工具链</span><h4>0.53.0：esc --doc 与 esc --watch</h4><p><span><code>esc --doc x.esc</code> 把 class / struct / enum / func 连同上方的 <code>//</code> 注释导成 markdown，方法归到最近的类名下；<code>esc --watch x.esc</code> 文件一保存就重跑，每次起独立进程，状态不串。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.52.0：字典能合、能删、能拼</h4><p><span>dict + dict 合出新字典（右边覆盖同名键，顺序先左后右），dict - dict 按键删，两个都不动原来的；d += {...} 走同一套。字典字面量 <code>{...base, "z": 3}</code> 以前识别不出来会报 missing }，现在按顶层那个键值冒号判定，纯 {...a, ...b} 也按字典还你。dict * 数字明确报错，不再静默变 0。</span></p></div>
         <div class="card"><span class="tag">语法</span><h4>0.52.0：f?.(…) 与 len(dict)</h4><p><span>安全调用 f?.(1)：?. 后面直接跟括号就按函数值调用，左边 null 时整段跳过、实参不求值给 null。顺手修掉 len(dict) 一直返回 1 的老 bug（只处理了数组和字符串），现在给键数，和 d.len() 一致。</span></p></div>
         <div class="card"><span class="tag">语法</span><h4>0.51.0：脚本里能下载了</h4><p><span>新增内置 download(url[, 路径]) 和 fetch(url)：只认 http(s)，真请求交给系统 curl，重定向、重试、超时都写死。下载成功返回 true，失败返回 false 并报一条 error 不打断脚本；fetch 直接把响应体当字符串，失败返回空串。路径相对当前工作目录，--diagnose --run 试跑时不会真联网。</span></p></div>
@@ -523,10 +526,10 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>esc-0.52.0-win64.zip</h3>
+      <h3>esc-0.53.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.52.0-win64.zip">下载 zip</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.53.0-win64.zip">下载 zip</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.52.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
