@@ -1,0 +1,33 @@
+// 0.52.0：字典合并/删除/展开，f?.(...) 安全调用，数组字面量里的三元不被当成字典
+dict a = {"x": 1, "y": 2}
+dict b = {"y": 9, "z": 3}
+
+print("plus", a + b)
+print("orig", a)
+
+dict c = a
+c += b
+print("plusEq", c)
+
+dict sub = a - {"x": 1}
+print("minus", sub, len(sub))
+
+print("minusMissing", a - {"nope": 1})
+
+print("spread1", {...a, "z": 3})
+dict e = {...a, ...b}
+print("spread2", e, len(e))
+print("spreadOnly", {...a})
+
+array<int> xs = {1, 2}
+print("arrSpread", {0, ...xs})
+print("strSpread", {..."ab"})
+
+funcref f = null
+print("safeNull", f?.(1))
+func sq(int v) { return v * v }
+funcref g = sq
+print("safeHit", g?.(4))
+
+print("ternaryArr", {1 > 0 ? 1 : 2, 3})
+print("ternaryDict", {"k": 1 > 0 ? 1 : 2})

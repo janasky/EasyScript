@@ -956,6 +956,22 @@ static Variant bitCalc(const Variant &a, const Variant &b, char op)
 Variant opAdd(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "+", ov)) return ov; }
+    // 两个字典 -> 合并成一个新字典（右边覆盖同名键，顺序先左后右，不动原来的）
+    if (a.tag == Variant::TAG_DICT && b.tag == Variant::TAG_DICT)
+    {
+        DictT out;
+        const DictT &da = dictOf(a), &db = dictOf(b);
+        for (size_t i = 0; i < da.order.size(); i++) out[da.order[i]] = da.at(da.order[i]);
+        for (size_t i = 0; i < db.order.size(); i++) out[db.order[i]] = db.at(db.order[i]);
+        out.keyKind = (da.keyKind > db.keyKind) ? da.keyKind : db.keyKind;
+        return Variant(out);
+    }
+    // 字典和别的类型混着加没有定义，明确报错（以前会一路落到 toInt 变成静默 0）
+    if (a.tag == Variant::TAG_DICT || b.tag == Variant::TAG_DICT)
+    {
+        if (g_exec) perr("dict can only be merged with another dict ('+')\n");
+        return Variant(0LL);
+    }
     // 两个数组 -> 拼接成一个新数组（值语义，不会动原来的）
     if (a.tag == Variant::TAG_ARRAY && b.tag == Variant::TAG_ARRAY)
     {
@@ -979,6 +995,24 @@ Variant opAdd(Variant a, Variant b)
 Variant opSub(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "-", ov)) return ov; }
+    // 字典 - 字典：按键删除（返回新字典，原来的不动）
+    if (a.tag == Variant::TAG_DICT && b.tag == Variant::TAG_DICT)
+    {
+        DictT out;
+        const DictT &da = dictOf(a), &db = dictOf(b);
+        for (size_t i = 0; i < da.order.size(); i++)
+        {
+            const std::string &k = da.order[i];
+            if (db.find(k) == db.end()) out[k] = da.at(k);
+        }
+        out.keyKind = da.keyKind;
+        return Variant(out);
+    }
+    if (a.tag == Variant::TAG_DICT || b.tag == Variant::TAG_DICT)
+    {
+        if (g_exec) perr("dict can only subtract another dict ('-')\n");
+        return Variant(0LL);
+    }
     if ((isDec(a) || isDec(b)) && !anyFloat(a, b)) return decAdd(a, b, true);
     if (anyFloat(a, b)) return Variant(toDouble(a) - toDouble(b));
     if (isBigTag(a) || isBigTag(b)) return bigArith(a, b, '-');
@@ -990,6 +1024,12 @@ Variant opSub(Variant a, Variant b)
 Variant opMul(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "*", ov)) return ov; }
+    // 字典没有「乘」的语义，别让它静默变成 0
+    if (a.tag == Variant::TAG_DICT || b.tag == Variant::TAG_DICT)
+    {
+        if (g_exec) perr("dict does not support '*' (use '+' to merge)\n");
+        return Variant(0LL);
+    }
     // 字符串 * 整数 = 重复： "ab" * 3 / 3 * "ab"
     bool aStr = (a.tag == Variant::TAG_STR || a.tag == Variant::TAG_CHR);
     bool bStr = (b.tag == Variant::TAG_STR || b.tag == Variant::TAG_CHR);
@@ -3443,6 +3483,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         }
         if (args[0].tag == Variant::TAG_ARRAY) return Variant((long long)arrOf(args[0]).size());
         if (args[0].tag == Variant::TAG_STR) return Variant((long long)utf8Len(std::get<std::string>(args[0].data)));
+        if (args[0].tag == Variant::TAG_DICT) return Variant((long long)dictOf(args[0]).size());
         return Variant(1LL);   // chr / 数字都算 1 个
     }
     if (fn == "substr")

@@ -156,10 +156,31 @@ bool Parser::isDictAhead()
     Lexer::Snap snap = lex.snapshot();
     Token saveTok = current;
     markRecord();
-    advance();
-    // 键是数字时（{1: "a"}）再往后看一个 token 才是 ':'
-    if (current.type == TOK_NUMBER) advance();
-    bool colon = (current.type == TOK_COLON);
+    advance();   // 吃掉 '{'
+    // 只要顶层出现过键值用的 ':' 就是字典字面量。三元里的 ':'（a ? b : c）不算，
+    // 所以扫的时候给每个 '?' 记一笔，遇到 ':' 先拿去抵账。
+    int depth = 0, ternary = 0;
+    bool colon = false;
+    while (current.type != TOK_EOF)
+    {
+        if (current.type == TOK_LPAREN || current.type == TOK_LBRACK || current.type == TOK_LBRACE) depth++;
+        else if (current.type == TOK_RPAREN || current.type == TOK_RBRACK) depth--;
+        else if (current.type == TOK_RBRACE)
+        {
+            if (depth == 0) break;
+            depth--;
+        }
+        else if (depth == 0)
+        {
+            if (current.type == TOK_QUESTION) ternary++;
+            else if (current.type == TOK_COLON)
+            {
+                if (ternary > 0) ternary--;
+                else { colon = true; break; }
+            }
+        }
+        advance();
+    }
     lex.restore(snap);
     current = saveTok;
     rollbackRecord();
@@ -2825,7 +2846,11 @@ Variant Parser::parseAtom()
                     advance();
                     Variant sv = parseExpr();
                     if (sv.tag == Variant::TAG_DICT)
-                        for (auto &kv : dictOf(sv)) d[kv.first] = kv.second;
+                    {
+                        DictT &sd = dictOf(sv);
+                        for (size_t si = 0; si < sd.order.size(); si++) d[sd.order[si]] = sd.at(sd.order[si]);
+                    }
+                    else perr("... in a dict literal needs a dict to spread\n");
                     skipNewlines();
                     if (current.type == TOK_COMMA) { advance(); skipNewlines(); if (isListCloseTok(current.type)) break; continue; }
                     break;
@@ -3007,35 +3032,50 @@ Variant Parser::parseAtom()
         }
 
         ArrayT arr;
+        int spreadCount = 0;          // 展开项个数
+        bool allSpreadDict = true;    // 展开的全是字典（且没有普通项）就按字典返回
+        bool sawNormal = false;       // 有没有普通元素（有就不是纯展开）
+        DictT sdAcc;
         while (current.type != TOK_RBRACE && current.type != TOK_EOF)
         {
             skipNewlines();
             if (current.type == TOK_RBRACE) break;
             // {...a, 3}：把 a 的元素摊进来（数组 / 字典键值 / 字符串字符）
+            // 若整个字面量只有 {...d} 这种纯字典展开，最后按字典给你（见循环后的判定）
             if (current.type == TOK_ELLIPSIS)
             {
                 advance();
                 Variant sv = parseExpr();
+                spreadCount++;
                 if (sv.tag == Variant::TAG_ARRAY)
                 {
+                    allSpreadDict = false;
                     ArrayT &sa = arrOf(sv);
                     for (size_t si = 0; si < sa.size(); si++) arr.push_back(sa[si]);
                 }
                 else if (sv.tag == Variant::TAG_DICT)
                 {
                     DictT &sd = dictOf(sv);
+                    if (allSpreadDict)
+                        for (size_t si = 0; si < sd.order.size(); si++) sdAcc[sd.order[si]] = sd.at(sd.order[si]);
                     for (auto &kv : sd) { arr.push_back(Variant(kv.first)); arr.push_back(kv.second); }
                 }
                 else if (sv.tag == Variant::TAG_STR)
                 {
+                    allSpreadDict = false;
                     std::string ss = std::get<std::string>(sv.data);
                     for (size_t si = 0; si < ss.size(); si++) arr.push_back(Variant::makeChar(std::string(1, ss[si])));
                 }
-                else perr("... can only spread array, dict or string\n");
+                else
+                {
+                    allSpreadDict = false;
+                    perr("... can only spread array, dict or string\n");
+                }
                 skipNewlines();
                 if (current.type == TOK_COMMA) { advance(); skipNewlines(); if (isListCloseTok(current.type)) break; continue; }
                 break;
             }
+            sawNormal = true;
             arr.push_back(parseExpr());
             skipNewlines();
             if (current.type == TOK_COMMA) { advance(); skipNewlines(); if (isListCloseTok(current.type)) break; continue; }
@@ -3044,6 +3084,9 @@ Variant Parser::parseAtom()
         skipNewlines();
         if (current.type == TOK_RBRACE) advance();
         else perr("missing }\n");
+        // {...a, ...b}：纯粹由字典拼出来的，直接给字典（后铺的覆盖先铺的）
+        if (!sawNormal && spreadCount > 0 && allSpreadDict)
+            return Variant::makeDict(std::move(sdAcc));
         return Variant(arr);
     }
 
@@ -4939,8 +4982,23 @@ Variant Parser::parsePrimary()
             }
             if (safe && target && target->tag == Variant::TAG_NULL)
             {
-                // o?.x / o?.m(...)：左边是 null 就整段跳过，实参不求值
+                // o?.x / o?.m(...) / f?.(...)：左边是 null 就整段跳过，实参不求值
                 advance();
+                if (current.type == TOK_LPAREN)
+                {
+                    bool savedE = g_exec;
+                    g_exec = false;
+                    advance();
+                    if (current.type != TOK_RPAREN)
+                    {
+                        parseExpr();
+                        while (current.type == TOK_COMMA) { advance(); parseExpr(); }
+                    }
+                    if (current.type == TOK_RPAREN) advance();
+                    else perr("missing ) in ?. call\n");
+                    g_exec = savedE;
+                    return parsePostfix(Variant::makeNull(), nullptr, true);
+                }
                 if (current.type == TOK_IDENT) advance();
                 else { perr("need a field or method name after '?.'\n"); return Variant(0LL); }
                 if (current.type == TOK_LPAREN)
@@ -4959,7 +5017,12 @@ Variant Parser::parsePrimary()
                 }
                 return parsePostfix(Variant::makeNull(), nullptr, true);
             }
-            advance();   // 吃掉 '.'
+            advance();   // 吃掉 '.' / '?.'
+            if (safe && current.type == TOK_LPAREN)
+            {
+                // f?.(...)：左边不是 null，按普通函数值调用走（parsePostfix 里的 '(' 分支）
+                return parsePostfix(*target, target);
+            }
             if (current.type != TOK_IDENT)
             {
                 perr("need a method name after '.'\n");

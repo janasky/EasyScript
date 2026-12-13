@@ -1,0 +1,14 @@
+plus {x: 1, y: 9, z: 3}
+orig {x: 1, y: 2}
+plusEq {x: 1, y: 9, z: 3}
+minus {y: 2} 1
+minusMissing {x: 1, y: 2}
+spread1 {x: 1, y: 2, z: 3}
+spread2 {x: 1, y: 9, z: 3} 3
+spreadOnly {x: 1, y: 2}
+arrSpread [0, 1, 2]
+strSpread [a, b]
+safeNull null
+safeHit 16
+ternaryArr [1, 3]
+ternaryDict {k: 1}

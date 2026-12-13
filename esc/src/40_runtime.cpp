@@ -7873,7 +7873,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.51.0";
+static const char *ESC_VERSION = "0.52.0";
 
 static void printUsage()
 {

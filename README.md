@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.51.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.52.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -50,7 +50,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.51.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.51.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.52.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.52.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -540,20 +540,25 @@ func add3(int x, int y, int z) -> int { return x + y + z }
 print(add3(...{1, 2, 3}))    # 6
 print(max(...{5, 2, 9}))     # 9
 
-# 4 字典展开 {...d}：全键值并进来，后写的覆盖前面的
+# 4 字典展开 {...d} 与合并：+ 合出新的、- 按键删，都不动原来的
 var base = {"x": 1, "y": 2}
 print({"y": 9, ...base, "z": 3})    # {y: 2, x: 1, z: 3}
+print(base + {"y": 9})              # {x: 1, y: 9}
+print(base - {"x": 1})              # {y: 2}
+print({...base, ...{"z": 3}})       # {x: 1, y: 2, z: 3}：纯展开按字典给回来
 
 # 5 解构：数组按位置、字典按 key，可以嵌套；缺键给 null
 let [p, [q, r]] = {1, {2, 3}}       # p=1 q=2 r=3
 let {"k": kv} = {"k": 7}            # kv=7
 let {host, port} = {"host": "x"}    # port=null，不报错
 
-# 6 安全下标 a?[i]：a 是 null 就直接给 null，不再报 index out of range
+# 6 安全下标 a?[i] / 安全调用 f?.(…)：左边是 null 就直接给 null
 var nul = null
 print(nul?["k"])         # null
 print(nul?[0])           # null
 print(nul?.a[0].b)       # null：链上出 null 之后的下标/字段/调用全跳过
+funcref cb = null
+print(cb?.(1))           # null（实参不求值）；cb 不是 null 时就是普通调用 cb(1)
 x?.v = 5                 # 安全写：x 是 null 时整条赋值静默跳过
 (ax, bx) = {1, 2}        # 括号形式的多重赋值，和 ax, bx = {1, 2} 等价
 (cx, dx = 9) = {1}       # 元素不够时用默认值补：cx=1、dx=9
@@ -2887,7 +2892,7 @@ run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
 `test\dictorder.esc` 覆盖字典插入序（打印 / keys / values / items / foreach / map / filter / pick / omit / invert / clone / clear 后重填 / enum 顺序）；
 `test\matchyield.esc` 覆盖 `match` 表达式（多值、区间、`default`、无命中给 null）和 `yield`（函数 / 方法 / 静态方法 / lambda）；
 `test\sugar3.esc` 覆盖 0.49.0 的 `match` 语句版（臂体是 print / 块体）、`_` 通配、`case` 前缀、`switch` 的 `case _:`、管道接内置函数（`|>` + sqrt / len / upper）；`test\sugar3_error.esc` 是它的负例（`|>` 右侧不存在）。
-`test\sugar4.esc` 覆盖 0.50.0 的管道接方法（map / filter / sum / upper / 链式、对象方法）、`match` 一个臂列多个模式（含解构混排、绑定守卫混排、区间多值）、安全导航写侧短路（`n?.a = 5` / `n?.a.b = 1` / `n?.x += 1` / `n?.x ??= 5`）；`test\sugar4_error.esc` 是它的负例（`xs |> nosuch(1)`）。`test/net_error.esc` 是 0.51.0 `download` 的负例（非 http(s) 协议要报错，且不联网）。
+`test\sugar4.esc` 覆盖 0.50.0 的管道接方法（map / filter / sum / upper / 链式、对象方法）、`match` 一个臂列多个模式（含解构混排、绑定守卫混排、区间多值）、安全导航写侧短路（`n?.a = 5` / `n?.a.b = 1` / `n?.x += 1` / `n?.x ??= 5`）；`test\sugar4_error.esc` 是它的负例（`xs |> nosuch(1)`）。`test/net_error.esc` 是 0.52.0 `download` 的负例（非 http(s) 协议要报错，且不联网）。
 `test\nsclass.esc` 覆盖命名空间内的 class / struct / enum 隔离（全名访问、块内裸名、与全局同名类共存）；
 `test\generic_ok.esc` / `test\generic_mismatch_error.esc` 覆盖泛型实参一致性（同类型通过、`T` 收到 int 又收到 str 报错）；
 `test\gen.esc` 覆盖惰性生成器（`next` / `done` / 提前停住 / `print` 展开 / `for in` 边取边跑 / 斐波那契）；

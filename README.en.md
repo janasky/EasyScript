@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.51.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.52.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -102,6 +102,14 @@ Pt q = p with {x = 9}                        # q.x is 9, p.x stays 1
 
 # safe navigation walks the whole chain: once a link is null, later .x / [i] / calls are skipped
 print(null?.a[0].b)                          # null
+funcref cb = null
+print(cb?.(1))                               # null (args not evaluated); non-null means a plain cb(1)
+
+# dict merge / delete / literal spread (all return a new dict, originals untouched)
+dict base = {"x": 1, "y": 2}
+print(base + {"y": 9})                       # {x: 1, y: 9}
+print(base - {"x": 1})                       # {y: 2}
+print({...base, ...{"z": 3}})                # {x: 1, y: 2, z: 3}
 
 # switch takes bare `when` arms, and multi-assign also accepts a parenthesised form
 print(switch (p.x) { when p.x > 5: "big" default: "small" })
