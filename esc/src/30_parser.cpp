@@ -27,6 +27,7 @@ public:
     Parser(Lexer &l) : lex(l) { prevLex = g_curLex; g_curLex = &lex; advance(); }
     ~Parser() { g_curLex = prevLex; }
     Lexer *prevLex = nullptr;
+    bool stopAtBar = false;   // match 模式里：`|` 是「或」分隔符，不当位或运算
 
     // 注意：录制在「换掉当前 token」时做，这样录到的正好是真正被消费掉的 token，
     // 不会把最后一个前视 token（语句后紧跟的下一句开头）录进去
@@ -76,6 +77,7 @@ public:
     // 解构模式：解析一棵模式树，再按值绑定到局部变量
     bool parseDestrPat(DestrPat &p);
     void bindDestrPat(const DestrPat &p, const Variant &src);
+    void bindDestrPatAt(const DestrPat &p, const Variant &src);   // 赋值侧：写到已有变量
     void recoverToEOL();                                // 出错后把这一行剩下的 token 吃掉，避免连环报错
     void parseTry();
     void parseImport();
@@ -107,11 +109,13 @@ public:
     void parseDo();
     void parseFor();    void parseSwitch();
     Variant parseSwitchExpr();
+    Variant parseIfExpr();                     // if cond {a} else {b} 当表达式
+    Variant parseIfExprBody(bool take);        // if 表达式的块体，值是块里最后一个表达式
     Variant doThrowVal(Variant v);
     Variant parseMatch(bool stmtMode = false);   // match x { 1: ...; default: ... } 当表达式用；stmtMode 时臂体是语句
     bool peekMatchStmt();               // 语句起始的 match 后面是不是真的跟着 '{' 体
     void parseYield();                  // yield 值
-    void parseFunc();
+    void parseFunc(std::string namePrefix = "");
     bool tryBuiltin(Variant &out);          // len / substr / upper ... 这些内建
     Variant parseArrowFunc();               // (x) => x * 2
     bool tryCallFunc(Variant &out);         // 调用用户定义的 func
@@ -779,42 +783,47 @@ void Parser::parseTry()
     {
         advance();
         std::string ev;
-        TokenType et = TOK_EOF;          // 异常的期望类型（str / int / 类名 ...）
-        std::string ecls;
+        std::vector<TokenType> etypes;   // 期望类型集合：catch (int|str e)
+        std::vector<std::string> eclss;
         if (current.type == TOK_LPAREN)
         {
             advance();
-            // catch (e) / catch (str e) / catch (MyError e)
-            if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_STR ||
-                current.type == TOK_CHR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
-                current.type == TOK_PTR)
+            // catch (e) / catch (str e) / catch (MyError e) / catch (int|str e)
+            for (;;)
             {
-                et = current.type;
-                advance();
-            }
-            else if (current.type == TOK_IDENT)
-            {
-                // 类型名可以是 geo.Vec / a.b.C 这种全名
-                std::string cls = scanClassPath();
-                if (!cls.empty())
+                if (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_STR ||
+                    current.type == TOK_CHR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
+                    current.type == TOK_PTR)
                 {
-                    ecls = cls;
-                    if (current.type == TOK_IDENT) { ev = current.strVal; advance(); }   // catch (Point p)
-                }
-                else
-                {
-                    // 两个标识符连写 = 类名 + 变量名
-                    Lexer::Snap s0 = lex.snapshot();
-                    Token t0 = current;
-                    markRecord();
-                    std::string first = current.strVal;
+                    etypes.push_back(current.type);
                     advance();
-                    bool two = (current.type == TOK_IDENT);
-                    lex.restore(s0);
-                    current = t0;
-                    rollbackRecord();
-                    if (two) { ecls = first; advance(); }
                 }
+                else if (current.type == TOK_IDENT)
+                {
+                    // 类型名可以是 geo.Vec / a.b.C 这种全名
+                    std::string cls = scanClassPath();
+                    if (!cls.empty())
+                    {
+                        eclss.push_back(cls);
+                        if (current.type == TOK_IDENT) { ev = current.strVal; advance(); }   // catch (Point p)
+                    }
+                    else
+                    {
+                        // 两个标识符连写 = 类名 + 变量名
+                        Lexer::Snap s0 = lex.snapshot();
+                        Token t0 = current;
+                        markRecord();
+                        std::string first = current.strVal;
+                        advance();
+                        bool two = (current.type == TOK_IDENT);
+                        lex.restore(s0);
+                        current = t0;
+                        rollbackRecord();
+                        if (two) { eclss.push_back(first); advance(); }
+                    }
+                }
+                if (current.type == TOK_BITOR) { advance(); continue; }   // 联合类型
+                break;
             }
             if (current.type == TOK_IDENT && ev.empty()) { ev = current.strVal; advance(); }
             if (current.type == TOK_RPAREN) advance();
@@ -836,12 +845,10 @@ void Parser::parseTry()
         bool match = false;
         if (!ok)
         {
-            if (!ecls.empty())
-                match = (errVal.tag == Variant::TAG_OBJ &&
-                         isA(std::get<ObjT>(errVal.data).type, ecls));
-            else if (et != TOK_EOF)
+            if (etypes.empty() && eclss.empty()) match = true;       // catch (e)：兜底
+            for (size_t q = 0; q < etypes.size() && !match; q++)
             {
-                switch (et)
+                switch (etypes[q])
                 {
                     case TOK_INT:   match = (errVal.tag == Variant::TAG_INT || errVal.tag == Variant::TAG_BIG); break;
                     case TOK_FLOAT: match = (errVal.tag == Variant::TAG_FLOAT); break;
@@ -853,14 +860,16 @@ void Parser::parseTry()
                     default:        match = true; break;
                 }
             }
-            else match = true;       // catch (e)：兜底
+            for (size_t q = 0; q < eclss.size() && !match; q++)
+                match = (errVal.tag == Variant::TAG_OBJ &&
+                         isA(std::get<ObjT>(errVal.data).type, eclss[q]));
         }
 
         bool take = (!ok && !caught && match);
         if (take)
         {
             caught = true;
-            g_lastErrType = ecls.empty() ? variantTypeName(errVal) : ecls;
+            g_lastErrType = eclss.empty() ? variantTypeName(errVal) : eclss[0];
             if (outer && !ev.empty()) setVar(ev, errVal);
         }
         parseBraceBody(outer && take, true);
@@ -2505,8 +2514,93 @@ Variant Parser::parseSwitchExpr()
     if (current.type == TOK_RBRACE) advance();
     return result;
 }
+// if 表达式：var y = if x > 0 { x } else if x == 0 { 0 } else { -x }
+Variant Parser::parseIfExprBody(bool take)
+{
+    bool outer = g_exec;
+    if (current.type != TOK_LBRACE)
+    {
+        perr("need '{' after if-expression condition\n");
+        return Variant::makeNull();
+    }
+    advance();   // {
+    Variant last = Variant::makeNull();
+    frames.push_back({});
+    frameLevel.push_back(true);
+    while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+    {
+        if (current.type == TOK_NEWLINE || current.type == TOK_SEMI) { advance(); continue; }
+        g_exec = outer && take && g_flow == FLOW_NORMAL;
+        TokenType tt = current.type;
+        bool stmtish = (tt == TOK_LET || tt == TOK_VAR || tt == TOK_INT || tt == TOK_FLOAT ||
+                        tt == TOK_STR || tt == TOK_CHR || tt == TOK_ARRAY || tt == TOK_DICT ||
+                        tt == TOK_PTR || tt == TOK_VOID || tt == TOK_IF || tt == TOK_WHILE ||
+                        tt == TOK_FOR || tt == TOK_RETURN || tt == TOK_BREAK || tt == TOK_CONTINUE ||
+                        tt == TOK_PRINT || tt == TOK_TRY || tt == TOK_SWITCH);
+        if (stmtish) parseStmt();
+        else last = parseExpr();   // 最后一个裸表达式的值就是块的值
+    }
+    if (current.type == TOK_RBRACE) advance();
+    frames.pop_back();
+    frameLevel.pop_back();
+    g_exec = outer;
+    return last;
+}
+
+Variant Parser::parseIfExpr()
+{
+    bool outer = g_exec;
+    advance();   // if
+    Variant cond = parseExpr();
+    bool hit = isTruthy(cond);
+    bool anyHit = hit;
+    Variant res = parseIfExprBody(hit);
+    bool done = false;
+    while (!done)
+    {
+        // elif / else 可能换行写，试吃一下；不是就还原
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        std::vector<size_t> savedRec = recSizes;
+        markRecord();
+        while (current.type == TOK_NEWLINE || current.type == TOK_SEMI) advance();
+        if (current.type == TOK_ELIF)
+        {
+            advance();
+            Variant c2 = parseExpr();
+            bool h2 = !anyHit && isTruthy(c2);
+            if (h2) anyHit = true;
+            Variant r2 = parseIfExprBody(h2);
+            if (h2) res = r2;
+            continue;
+        }
+        if (current.type == TOK_ELSE)
+        {
+            advance();
+            Variant r3 = parseIfExprBody(!anyHit);
+            if (!anyHit) res = r3;
+            done = true;
+            break;
+        }
+        lex.restore(s0);
+        current = t0;
+        rollbackRecord();
+        recSizes = savedRec;
+        break;
+    }
+    return res;
+}
+
 Variant Parser::parseAtom()
 {
+    // if 当表达式：var x = if cond { a } else { b }
+    if (current.type == TOK_IF) return parseIfExpr();
+    // await 表达式：等异步结果（当前实现同步执行，直接取值）
+    if (current.type == TOK_IDENT && current.strVal == "await")
+    {
+        advance();
+        return parseAtom();
+    }
     // switch 当表达式：var n = switch (x) { case 1: 10 case 2: 20 }
     if (current.type == TOK_SWITCH) return parseSwitchExpr();
     // throw 当表达式：var v = cond ? 10 : throw E("bad")
@@ -3905,6 +3999,7 @@ static std::string opTokenName(TokenType t)
         case TOK_NOT: return "!";
         case TOK_POW: return "**";
         case TOK_NULLCOALESCE: return "??";
+        case TOK_CMP3: return "<=>";
         default: return "";
     }
 }
@@ -4596,6 +4691,14 @@ void Parser::bindDestrPat(const DestrPat &p, const Variant &src)
     }
     DictT noDict;
     const DictT *dd = (src.tag == Variant::TAG_DICT) ? &dictOf(src) : &noDict;
+    // {a, b} 对数组也当位置解构（{3, 4} 是数组字面量），对字典才按键名取
+    if (src.tag == Variant::TAG_ARRAY)
+    {
+        const ArrayT &arr = arrOf(src);
+        for (size_t i = 0; i < p.pairs.size(); i++)
+            bindDestrPat(p.pairs[i].second, (i < arr.size()) ? arr[i] : Variant::makeNull());
+        return;
+    }
     for (auto &kv : p.pairs)
     {
         auto it = dd->find(kv.first);
@@ -4603,9 +4706,54 @@ void Parser::bindDestrPat(const DestrPat &p, const Variant &src)
     }
 }
 
+// 赋值侧解构：{a, b} = xs / [a, [b, c]] = xs —— 写到已有变量（未声明就报错）
+void Parser::bindDestrPatAt(const DestrPat &p, const Variant &src)
+{
+    if (p.kind == 0)
+    {
+        Variant *slot = getVar(p.name);
+        if (!slot)
+        {
+            if (g_exec) perr("undefined var %s (declare it first, e.g. int %s = 0)\n",
+                             p.name.c_str(), p.name.c_str());
+            return;
+        }
+        if (g_exec) *slot = src;
+        return;
+    }
+    if (p.kind == 1)
+    {
+        ArrayT none;
+        const ArrayT *arr = (src.tag == Variant::TAG_ARRAY) ? &arrOf(src) : &none;
+        for (size_t i = 0; i < p.items.size(); i++)
+            bindDestrPatAt(p.items[i], (i < arr->size()) ? (*arr)[i] : Variant::makeNull());
+        return;
+    }
+    DictT noDict;
+    const DictT *dd = (src.tag == Variant::TAG_DICT) ? &dictOf(src) : &noDict;
+    if (src.tag == Variant::TAG_ARRAY)
+    {
+        const ArrayT &arr = arrOf(src);
+        for (size_t i = 0; i < p.pairs.size(); i++)
+            bindDestrPatAt(p.pairs[i].second, (i < arr.size()) ? arr[i] : Variant::makeNull());
+        return;
+    }
+    for (auto &kv : p.pairs)
+    {
+        auto it = dd->find(kv.first);
+        bindDestrPatAt(kv.second, (it != dd->end()) ? it->second : Variant::makeNull());
+    }
+}
+
 // 单元后面可以接任意多个 [index]，支持 arr[0]、arr[1][2]
 Variant Parser::parsePrimary()
 {
+    // await expr：等异步结果（当前实现同步执行，直接取值）
+    if (current.type == TOK_IDENT && current.strVal == "await")
+    {
+        advance();
+        return parsePrimary();   // 后面那串（含调用、下标链）照常解析
+    }
     // match 表达式：match x { 1: "one"; 2, 3: "few"; default: "many" }
     if (current.type == TOK_IDENT && current.strVal == "match") return parseMatch();
 
@@ -5960,6 +6108,57 @@ Variant Parser::parseShift()
 Variant Parser::parseCompare()
 {
     Variant val = parseShift();
+    // 类型转换：5 as str / "12" as int / 3 as float / x as Point
+    while (current.type == TOK_IDENT && current.strVal == "as")
+    {
+        advance();
+        TokenType ct = current.type;
+        std::string clsName;
+        if (ct == TOK_STR || ct == TOK_INT || ct == TOK_FLOAT || ct == TOK_CHR ||
+            ct == TOK_ARRAY || ct == TOK_DICT || ct == TOK_PTR) advance();
+        else if (ct == TOK_IDENT) { clsName = current.strVal; advance(); }
+        else
+        {
+            if (g_exec) perr("need a type after 'as'\n");
+            break;
+        }
+        if (current.type == TOK_LT) eatTypeArgsSuffix();
+        if (!g_exec) { val = Variant(0LL); continue; }
+        if (ct == TOK_STR) val = Variant(toStr(val));
+        else if (ct == TOK_INT) val = Variant(toInt(val));
+        else if (ct == TOK_FLOAT) val = Variant(toDouble(val));
+        else if (ct == TOK_CHR) val = makeChr(val);
+        else if (ct == TOK_ARRAY)
+        {
+            if (val.tag == Variant::TAG_STR)   // "abc" as array<str>：按字符拆开
+            {
+                ArrayT out;
+                std::string s = std::get<std::string>(val.data);
+                size_t i = 0;
+                while (i < s.size())
+                {
+                    int n = 1;
+                    unsigned char c0 = (unsigned char)s[i];
+                    if (c0 >= 0xF0) n = 4; else if (c0 >= 0xE0) n = 3; else if (c0 >= 0xC0) n = 2;
+                    out.push_back(Variant(s.substr(i, n)));
+                    i += n;
+                }
+                val = Variant(out);
+            }
+            else if (val.tag != Variant::TAG_ARRAY)
+                perr("cannot cast %s to array\n", variantTypeName(val).c_str());
+        }
+        else if (ct == TOK_DICT)
+        {
+            if (val.tag != Variant::TAG_DICT)
+                perr("cannot cast %s to dict\n", variantTypeName(val).c_str());
+        }
+        else if (!clsName.empty())
+        {
+            if (!(val.tag == Variant::TAG_OBJ && isA(std::get<ObjT>(val.data).type, clsName)))
+                perr("cannot cast %s to %s\n", variantTypeName(val).c_str(), clsName.c_str());
+        }
+    }
     auto containsIn = [](const Variant &hay, const Variant &needle) -> bool {
         if (hay.tag == Variant::TAG_ARRAY)
         {
@@ -5990,8 +6189,32 @@ Variant Parser::parseCompare()
            current.type == TOK_GE || current.type == TOK_LE ||
            current.type == TOK_EQEQ || current.type == TOK_NEQ ||
            current.type == TOK_MATCH || current.type == TOK_NMATCH ||
-           current.type == TOK_IS || current.type == TOK_IN)
+           current.type == TOK_IS || current.type == TOK_IN || current.type == TOK_CMP3)
     {
+        // a <=> b：三路比较，给 -1 / 0 / 1（用户定义过 operator <=> 就走用户的）
+        if (current.type == TOK_CMP3)
+        {
+            advance();
+            Variant rhs3 = parseShift();
+            Variant ov3(0LL);
+            if (tryOpOverload(val, rhs3, "<=>", ov3)) { val = ov3; chained = false; continue; }
+            long long c3 = 0;
+            if (val.tag == Variant::TAG_STR && rhs3.tag == Variant::TAG_STR)
+            {
+                const std::string &a = std::get<std::string>(val.data);
+                const std::string &b = std::get<std::string>(rhs3.data);
+                c3 = (a < b) ? -1 : ((a > b) ? 1 : 0);
+            }
+            else
+            {
+                double a = toDouble(val), b = toDouble(rhs3);
+                c3 = (a < b) ? -1 : ((a > b) ? 1 : 0);
+            }
+            val = Variant(c3);
+            prevRhs = rhs3;
+            chained = false;
+            continue;
+        }
         // s =~ 模式 / s !~ 模式：等价于 reMatch(s, 模式)
         if (current.type == TOK_MATCH || current.type == TOK_NMATCH)
         {
@@ -6038,6 +6261,32 @@ Variant Parser::parseCompare()
         if (current.type == TOK_IS)
         {
             advance();
+            // 内置类型判断：x is array<int> / x is dict<str,int> / x is str（只看外层类型）
+            std::string builtin;
+            switch (current.type)
+            {
+                case TOK_ARRAY: builtin = "array"; break;
+                case TOK_DICT:  builtin = "dict"; break;
+                case TOK_INT:   builtin = "int"; break;
+                case TOK_FLOAT: builtin = "float"; break;
+                case TOK_STR:   builtin = "str"; break;
+                case TOK_CHR:   builtin = "chr"; break;
+                case TOK_PTR:   builtin = "ptr"; break;
+                case TOK_FUNC:  builtin = "func"; break;
+                default: break;
+            }
+            if (!builtin.empty())
+            {
+                advance();
+                if (current.type == TOK_LT) eatTypeArgsSuffix();
+                Variant lhs = chained ? prevRhs : val;
+                bool hit = (variantTypeName(lhs) == builtin);
+                allTrue = allTrue && hit;
+                prevRhs = lhs;
+                chained = true;
+                val = Variant::makeBool(allTrue);
+                continue;
+            }
             std::string target = scanClassPath();       // 支持 geo.Vec / a.b.C
             if (target.empty())
             {
@@ -6248,7 +6497,7 @@ Variant Parser::parseBitXor()
 Variant Parser::parseBitOr()
 {
     Variant val = parseBitXor();
-    while (current.type == TOK_BITOR)
+    while (current.type == TOK_BITOR && !stopAtBar)
     {
         advance();
         Variant rhs = parseBitXor();

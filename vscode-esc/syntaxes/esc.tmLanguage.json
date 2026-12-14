@@ -155,6 +155,11 @@
     "keywords": {
       "patterns": [
         {
+          "name": "entity.name.function.decorator.esc",
+          "comment": "@memo / @deprecated 这类装饰器，后面必须紧跟标识符（operator @ 不算）",
+          "match": "\\B@[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
           "name": "meta.typedef.esc",
           "match": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
@@ -184,7 +189,7 @@
         },
         {
           "name": "keyword.control.flow.esc",
-          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|when|try|catch|finally|throw|is|with|defer|yield|match|pass|using|replace|input|and|or|not)\\b"
+          "match": "\\b(if|elif|else|while|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|when|try|catch|finally|throw|is|with|defer|yield|match|pass|using|replace|input|and|or|not|async|await)\\b"
         },
         {
           "comment": "repeat / loop：不是保留字，前面有点号时（\"ab\".repeat(3)）不当关键字",
@@ -261,6 +266,11 @@
         {
           "name": "keyword.operator.pipe.esc",
           "match": "\\|>"
+        },
+        {
+          "name": "keyword.operator.compare.esc",
+          "comment": "0.54.0：=== / !== 严格相等、<=> 三路比较（要排在通用运算符前面）",
+          "match": "<=>|===|!=="
         },
         {
           "name": "keyword.operator.esc",

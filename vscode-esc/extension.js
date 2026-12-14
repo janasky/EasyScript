@@ -22,8 +22,12 @@ const KEYWORDS = [
   'class', 'struct', 'enum', 'interface', 'abstract', 'private', 'protected', 'public', 'static',
   'override', 'super', 'this', 'init', 'get', 'set', 'extends',
   'namespace', 'import', 'as', 'using', 'replace', 'global', 'export', 'operator', 'input',
+  'async', 'await',
   'null', 'true', 'false', 'and', 'or', 'not', 'is'
 ];
+
+// 0.54.0 的装饰器：写在 func 前面，@ 开头
+const DECORATORS = ['@memo', '@deprecated'];
 
 // 关键字的一句话说明：补全列表里显示在右侧，hover 时显示卡片
 const KEYWORD_DOCS = {
@@ -47,6 +51,8 @@ const KEYWORD_DOCS = {
   'match': '匹配表达式：match x { ... }',
   'when': 'switch / match 的附加条件守卫：case 1 when x > 0:',
   'yield': '从函数（生成器）产出值',
+  'async': '异步函数前缀：async func load() { ... }（当前与同步执行等价，真并发用 thread）',
+  'await': '等待异步函数结果：await load()（当前同步求值）',
   'pass': '空语句占位，什么都不做',
   'try': '异常处理：try { ... } catch e { ... }',
   'catch': '捕获异常，可选接收异常对象',
@@ -1127,6 +1133,24 @@ function activate(context) {
           return items;   // 认不出 owner：不弹关键字，免得干扰
         }
 
+        // ---- 装饰器补全：@ 打头（0.54.0） ----
+        const at = before.match(/@[A-Za-z_]*$/);
+        if (at) {
+          const items = [];
+          const seen = new Set();
+          const add = (label, doc) => {
+            if (seen.has(label)) return;
+            seen.add(label);
+            const it = new vscode.CompletionItem(label, vscode.CompletionItemKind.Snippet);
+            it.detail = 'decorator';
+            if (doc) it.documentation = new vscode.MarkdownString(doc);
+            items.push(it);
+          };
+          add('@memo', '按实参缓存返回值，递归函数提速：`@memo` 写在 `func` 上一行');
+          add('@deprecated', '标记函数过时，调用时打一行警告');
+          return items;
+        }
+
         const items = [];
         const seen = new Set();
         const add = (label, kind, detail, doc, sortText) => {
@@ -1153,7 +1177,7 @@ function activate(context) {
         for (const m of LIB_MODULES) add(m, vscode.CompletionItemKind.Module, 'import ' + m);
         return items;
       }
-    }, '.')
+    }, '.', '@')
   );
 
   // 格式化：Shift+Alt+F → esc --fmt（写临时文件，取回 stdout）

@@ -879,7 +879,13 @@ struct FuncDef {
     bool retNullable = false;                                // -> int?：返回值是 null 就原样保留，不转成 0
     std::vector<std::string> paramTypeName;                  // 形参类型描述："T" / "array<T>" / "int" / ""（没写）
     bool hasYield = false;                                   // 函数体里有 yield：调用时只造生成器，不执行
+    bool memo = false;                                       // @memo：按实参缓存返回值
 };
+// @memo 装饰器：下一个 func 定义要带缓存
+bool g_memoNext = false;
+bool g_deprNext = false;   // @deprecated：定义时打一行警告
+// @memo 函数的返回值缓存：函数名 → (实参拼出的 key → 返回值)
+std::map<std::string, std::map<std::string, Variant>> g_memoCache;
 // deque 而不是 vector：扩容不搬已有元素，调用点可以放心拿着 FuncDef 的引用
 std::deque<FuncDef> funcs;
 

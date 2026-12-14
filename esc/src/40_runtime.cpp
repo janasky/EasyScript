@@ -1304,7 +1304,8 @@ bool Parser::peekIsIf()
     std::vector<size_t> savedRec = recSizes;
     markRecord();
     advance();
-    bool r = (current.type == TOK_IF);
+    // 守卫关键字：if 或 when（match case v when cond 与 v if cond 等价）
+    bool r = (current.type == TOK_IF || (current.type == TOK_IDENT && current.strVal == "when"));
     lex.restore(s0);
     current = t0;
     rollbackRecord();
@@ -1401,7 +1402,14 @@ Variant Parser::parseMatch(bool stmtMode)
                 if (current.type == TOK_RBRACE) advance();
                 else { perr("need '}' in match pattern\n"); return Variant::makeNull(); }
                 std::vector<Variant> vals;
-                bool ok = !pat.empty();
+                bool ok;
+                if (pat.empty())
+                {
+                    // {} 当模式：匹配空数组 / 空字典
+                    ok = (subject.tag == Variant::TAG_ARRAY && arrOf(subject).empty()) ||
+                         (subject.tag == Variant::TAG_DICT && dictOf(subject).empty());
+                }
+                else ok = true;
                 for (size_t k = 0; ok && k < pat.size(); k++)
                 {
                     Variant one(0LL);
@@ -1440,8 +1448,8 @@ Variant Parser::parseMatch(bool stmtMode)
                 }
                 thisHit = ok;
                 for (size_t k = 0; k < pat.size(); k++) dBinds.push_back({pat[k].second, vals[k]});
-                // 解构后面还能跟守卫：{a, b} if a > b: ...
-                if (current.type == TOK_IF)
+                // 解构后面还能跟守卫：{a, b} if a > b: ...（when 同义）
+                if (current.type == TOK_IF || (current.type == TOK_IDENT && current.strVal == "when"))
                 {
                     advance();
                     std::vector<Var> gfr;
@@ -1460,6 +1468,8 @@ Variant Parser::parseMatch(bool stmtMode)
             else
             {
                 // 字面量 / 区间模式；多值交给外层逗号循环
+                bool savedBar = stopAtBar;
+                stopAtBar = true;                  // 让 `|` 当「或」分隔符，而不是位或
                 Variant pv = parseExpr(false);
                 if (current.type == TOK_DOTDOT || current.type == TOK_DOTDOTEQ)
                 {
@@ -1467,19 +1477,43 @@ Variant Parser::parseMatch(bool stmtMode)
                     bool incl = (current.type == TOK_DOTDOTEQ);
                     advance();
                     Variant hi = parseExpr(false);
+                    stopAtBar = savedBar;
                     if (outer)
                     {
                         double lo = toDouble(pv), h = toDouble(hi), sv = toDouble(subject);
                         if (sv >= lo && (incl ? sv <= h : sv < h)) thisHit = true;
                     }
                 }
-                else if (outer && eqVariant(subject, pv)) thisHit = true;
+                else
+                {
+                    stopAtBar = savedBar;
+                    if (outer && eqVariant(subject, pv)) thisHit = true;
+                }
+            }
+            // 字面量/区间模式后面也能跟守卫：1 when x > 3: ...
+            if (current.type == TOK_IF || (current.type == TOK_IDENT && current.strVal == "when"))
+            {
+                advance();
+                std::vector<Var> gfr;
+                for (auto &b : dBinds) gfr.push_back(makeVar(b.first, b.second));
+                if (!bindName.empty()) gfr.push_back(makeVar(bindName, subject));
+                frames.push_back(gfr);
+                frameLevel.push_back(true);
+                bool savedG3 = g_exec;
+                g_exec = outer;
+                Variant g3 = parseExpr();
+                g_exec = savedG3;
+                frames.pop_back();
+                frameLevel.pop_back();
+                if (outer && !isTruthy(g3)) thisHit = false;
             }
             if (thisHit && !hit)
             {
                 hit = true;
                 if (!dBinds.empty()) pbinds = dBinds;   // 绑定只认命中的那个解构模式
             }
+            // 1 | 2 | 3：模式之间用 | 连，任一命中即命中
+            if (!single && current.type == TOK_BITOR) { advance(); continue; }
             if (!single && current.type == TOK_COMMA) { advance(); continue; }
             break;
         }
@@ -1756,7 +1790,7 @@ bool Parser::funcStartsDef()
     return isDef;
 }
 
-void Parser::parseFunc()
+void Parser::parseFunc(std::string namePrefix)
 {
     advance();   // 吃掉 func
     if (current.type != TOK_IDENT)
@@ -1766,7 +1800,13 @@ void Parser::parseFunc()
     }
 
     FuncDef fd;
-    fd.name = current.strVal;
+    fd.name = namePrefix + current.strVal;
+    if (g_memoNext) { fd.memo = true; g_memoNext = false; }   // @memo 装饰
+    if (g_deprNext)
+    {
+        g_deprNext = false;
+        printf(trMsg("warning: %s is deprecated\n", "警告：%s 已标记为过时\n"), fd.name.c_str());
+    }
     advance();
     fd.typeParams = collectTypeParams(&fd.typeCons);   // func f<T>(...)：记下类型参数名
 
@@ -2301,6 +2341,30 @@ bool Parser::tryCallFunc(Variant &out)
     }
     const FuncDef &def = *dfp;
 
+    // @memo：按实参缓存返回值（递归调用自然吃缓存）
+    std::string memoKey;
+    bool memoHit = false;
+    Variant memoVal(0LL);
+    if (def.memo && !def.hasYield)
+    {
+        for (size_t i = 0; i < args.size(); i++)
+        {
+            memoKey += variantTypeName(args[i]);
+            memoKey += '\x1e';
+            memoKey += toStr(args[i]);
+            memoKey += '\x1f';
+        }
+        auto &slot = g_memoCache[def.name];
+        auto itm = slot.find(memoKey);
+        if (itm != slot.end()) { memoHit = true; memoVal = itm->second; }
+    }
+    if (memoHit)
+    {
+        g_voidCall = ((def.retType == TOK_IDENT && def.retTypeName.empty()) || def.retType == TOK_VOID);
+        out = memoVal;
+        return true;
+    }
+
     // 含 yield 的函数：调用时只造一个生成器返回，函数体等第一次 next 才跑（惰性）
     if (g_exec && def.hasYield)
     {
@@ -2391,7 +2455,9 @@ bool Parser::tryCallFunc(Variant &out)
     if (def.hasRetFuncSig) checkRetFuncSig(ret, def.retFuncParams, nm);   // -> func(int) -> bool
 
     g_voidCall = ((def.retType == TOK_IDENT && def.retTypeName.empty()) || def.retType == TOK_VOID);   // 没写返回类型 / 写的 void = 空函数
-    out = yieldResult(ret, __ys.buf);
+    Variant finalV = yieldResult(ret, __ys.buf);
+    if (def.memo && !def.hasYield) g_memoCache[def.name][memoKey] = finalV;
+    out = finalV;
     return true;
 }
 
@@ -4073,6 +4139,120 @@ void Parser::parseStmt()
         printf("  [trace] %d:%d  %s\n", current.line, current.col,
                current.type == TOK_IDENT ? current.strVal.c_str() : "");
     }
+    // async func f(...)：异步函数声明（执行仍按同步，真并发用 thread 内置）
+    if (current.type == TOK_IDENT && current.strVal == "async")
+    {
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        std::vector<size_t> savedRec = recSizes;
+        markRecord();
+        advance();
+        bool isFunc = (current.type == TOK_FUNC);
+        lex.restore(s0);
+        current = t0;
+        rollbackRecord();
+        recSizes = savedRec;
+        if (isFunc)
+        {
+            advance();    // async
+            parseFunc();  // func ...
+            return;
+        }
+    }
+    // @memo / @deprecated：装饰下一个定义（func / 方法）
+    if (current.type == TOK_USEROP && current.strVal.size() > 1 && current.strVal[0] == '@')
+    {
+        std::string dec = current.strVal.substr(1);
+        advance();
+        if (dec == "memo") g_memoNext = true;
+        else if (dec == "deprecated") g_deprNext = true;
+        // 装饰器独占一行时，下一行（或下一个 ;）才是被装饰的定义
+        while (current.type == TOK_NEWLINE || current.type == TOK_SEMI) advance();
+        parseStmt();
+        g_memoNext = false;
+        g_deprNext = false;
+        return;
+    }
+    // {a, b} = xs / [a, [b, c]] = xs：解构赋值到已有变量
+    if (current.type == TOK_LBRACE || current.type == TOK_LBRACK)
+    {
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        std::vector<size_t> savedRec = recSizes;
+        markRecord();
+        // 先看一眼括号里是不是「名字列表」形态，避免把普通的 {1, 2} / {"k": v} 字面量当模式解析
+        bool looksPat = true;
+        int depth = 1;
+        advance();   // { 或 [
+        while (current.type != TOK_EOF)
+        {
+            TokenType tt = current.type;
+            if (tt == TOK_LBRACE || tt == TOK_LBRACK) { depth++; advance(); continue; }
+            if (tt == TOK_RBRACE || tt == TOK_RBRACK)
+            {
+                depth--;
+                advance();
+                if (depth == 0) break;
+                continue;
+            }
+            if (tt == TOK_NEWLINE) { advance(); continue; }
+            if (!(tt == TOK_COMMA || tt == TOK_IDENT || tt == TOK_STRING || tt == TOK_COLON ||
+                  tt == TOK_ELLIPSIS))
+            {
+                looksPat = false;
+                break;
+            }
+            advance();
+        }
+        bool isDestrAssign = (looksPat && depth == 0 && current.type == TOK_EQ);
+        if (isDestrAssign)
+        {
+            lex.restore(s0);
+            current = t0;
+            rollbackRecord();
+            recSizes = savedRec;
+            DestrPat pat0;
+            if (!parseDestrPat(pat0)) return;
+            if (current.type != TOK_EQ) return;
+            advance();   // =
+            Variant dv = parseExpr();
+            bindDestrPatAt(pat0, dv);
+            return;
+        }
+        lex.restore(s0);
+        current = t0;
+        rollbackRecord();
+        recSizes = savedRec;
+    }
+    // assert cond / assert cond, "msg"：语句形式（assert(...) 仍走内置调用）
+    if (current.type == TOK_IDENT && current.strVal == "assert")
+    {
+        Lexer::Snap s0 = lex.snapshot();
+        Token t0 = current;
+        std::vector<size_t> savedRec = recSizes;
+        markRecord();
+        advance();
+        bool exprForm = !(current.type == TOK_LPAREN || current.type == TOK_DOT ||
+                          current.type == TOK_LBRACK || current.type == TOK_EQ ||
+                          current.type == TOK_PLUS_EQ || current.type == TOK_MINUS_EQ);
+        lex.restore(s0);
+        current = t0;
+        rollbackRecord();
+        recSizes = savedRec;
+        if (exprForm)
+        {
+            advance();   // assert
+            Variant cond = parseExpr(false);
+            std::string msg = "assertion failed";
+            if (current.type == TOK_COMMA)
+            {
+                advance();
+                msg = toStr(parseExpr(false));
+            }
+            if (g_exec && !isTruthy(cond)) perr("assert failed: %s\n", msg.c_str());
+            return;
+        }
+    }
     // match expr { 模式: 值 }：语句位置直接写，值丢弃（臂体是表达式或块体）
     if (current.type == TOK_IDENT && current.strVal == "match" && peekMatchStmt())
     {
@@ -4604,6 +4784,32 @@ void Parser::parseStmt()
                 advance();
                 continue;
             }
+            if (current.type == TOK_FUNC)
+            {
+                // enum 内写方法：func describe(Color c) -> str { ... }
+                // 注册成 Color.describe，并挂进枚举字典 → Color.describe(Color.RED) 可调
+                Lexer::Snap sf = lex.snapshot();
+                Token tf = current;
+                std::vector<size_t> savedRec2 = recSizes;
+                markRecord();
+                advance();
+                std::string fname;
+                bool okf = (current.type == TOK_IDENT);
+                if (okf) fname = current.strVal;
+                lex.restore(sf);
+                current = tf;
+                rollbackRecord();
+                recSizes = savedRec2;
+                if (!okf)
+                {
+                    perr("need a method name in enum %s\n", en.c_str());
+                    advance();
+                    continue;
+                }
+                parseFunc(en + ".");
+                if (g_exec) ed[fname] = Variant::makeFunc(en + "." + fname);
+                continue;
+            }
             if (current.type != TOK_IDENT)
             {
                 perr("need a member name in enum %s\n", en.c_str());
@@ -4811,6 +5017,8 @@ void Parser::parseStmt()
         //   var x, y = pair() 右边只有一个数组 → 按位置解构
         std::vector<std::string> dnames;
         std::vector<Variant> dvals;
+        std::vector<DestrPat> dpats;      // 名字位置也可以是嵌套模式：int a, {b, c} = xs
+        std::vector<bool> dIsPat;
         auto convDecl = [&](Variant v) -> Variant
         {
             if (nullableDecl) return v;                               // int? x：允许原样存 null
@@ -4833,13 +5041,28 @@ void Parser::parseStmt()
                 skipTypeArgs();
                 if (current.type == TOK_QUESTION) advance();
             }
-            if (current.type != TOK_IDENT)
+            // 名字位置：普通名字，或者嵌套解构模式 {b, c} / [b, c]
+            DestrPat sp;
+            bool isPat = false;
+            if (current.type == TOK_LBRACE || current.type == TOK_LBRACK)
+            {
+                if (!parseDestrPat(sp)) return;
+                isPat = true;
+            }
+            else if (current.type == TOK_IDENT)
+            {
+                sp.kind = 0;
+                sp.name = current.strVal;
+                advance();
+            }
+            else
             {
                 perr("need var name after ','\n");
                 return;
             }
-            dnames.push_back(current.strVal);
-            advance();
+            dnames.push_back(isPat ? std::string() : sp.name);
+            dpats.push_back(sp);
+            dIsPat.push_back(isPat);
             if (current.type == TOK_EQ)
             {
                 advance();
@@ -4866,6 +5089,13 @@ void Parser::parseStmt()
         }
         if (!g_exec) return;
         // 名字 N 个、值 M 个：等量就一一对应；只有一个数组则解构；值少于名字的，剩下的给类型默认值
+        if (dnames.size() > 1 && dvals.size() == 1 && dvals[0].tag == Variant::TAG_DICT)
+        {
+            // 字典不能按位置解构：int x, y = d 以前会静默把整个字典给 x、y 给 0
+            perr("a dict cannot be destructured by position; write var {\"k\": v} = d "
+                 "(or int a, b = {values})\n");
+            return;
+        }
         std::vector<Variant> dfl;
         if (dnames.size() > 1 && dvals.size() == 1 && dvals[0].tag == Variant::TAG_ARRAY)
         {
@@ -4900,6 +5130,7 @@ void Parser::parseStmt()
         }
         for (size_t k = 0; k < dnames.size(); k++)
         {
+            if (k < dIsPat.size() && dIsPat[k]) { bindDestrPat(dpats[k], dfl[k]); continue; }
             if (g_nsDict) (*g_nsDict)[dnames[k]] = dfl[k];   // namespace 里的变量住导出表
             else declareLocal(dnames[k], dfl[k]);
         }
@@ -7225,6 +7456,9 @@ static bool bcCompile(const std::string &scriptPath, std::string &blob)
     while (!cbase.empty() && (cbase.back() == '/' || cbase.back() == '\\')) cbase.pop_back();
     std::string cacheDir = (cbase.empty() ? std::string(".") : cbase) + "/.esc_cache/";
     int hit = 0, total = 0;
+    // token 缓存的格式版本：TokenType 枚举一变，旧缓存里存的编号就和新二进制对不上，
+    // 必须换 key（改枚举时把这个数字加一），否则会出现「直接跑正常、读缓存报错」
+    static const char *BC_FMT_VER = "escbc-4";
 
     g_bcUnits.clear();
 
@@ -7234,7 +7468,7 @@ static bool bcCompile(const std::string &scriptPath, std::string &blob)
         // 小文件词法本来就毫秒级，读缓存的 IO 反而更贵，只给 2KB 以上的走缓存
         if (useCache && s.size() >= 2048)
         {
-            std::string cf = cacheDir + bcHex64(bcHash64(s)) + ".tok";
+            std::string cf = cacheDir + bcHex64(bcHash64(std::string(BC_FMT_VER) + "|" + s)) + ".tok";
             if (bcCacheLoad(cf, toks)) { hit++; return true; }
             if (!bcLexAll(s, toks)) return false;
             if (makeDirsRec(cacheDir)) bcCacheSave(cf, toks);
@@ -8124,7 +8358,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.53.0";
+static const char *ESC_VERSION = "0.54.0";
 
 static void printUsage()
 {

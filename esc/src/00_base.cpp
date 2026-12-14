@@ -120,6 +120,7 @@ enum TokenType {
     TOK_SHL_EQ, TOK_SHR_EQ, TOK_BITAND_EQ, TOK_BITOR_EQ, TOK_XOR_EQ,
     TOK_PLUSPLUS, TOK_MINUSMINUS,
     TOK_GT, TOK_LT, TOK_GE, TOK_LE, TOK_EQEQ, TOK_NEQ,
+    TOK_CMP3,        // <=> 三路比较
     TOK_MATCH, TOK_NMATCH,
     TOK_AND, TOK_OR, TOK_BITAND, TOK_BITOR, TOK_NOT,
     TOK_XOR, TOK_TILDE, TOK_SHL, TOK_SHR, TOK_QUESTION,
@@ -165,7 +166,7 @@ inline bool isStdOpSym(const std::string &s)
         "+", "-", "*", "/", "%", "=", "==", "!=", "<", ">", "<=", ">=",
         "&&", "||", "&", "|", "^", "~", "!", "?", "??", "**", "<<", ">>",
         "->", "=>", "=~", "!~", "+=", "-=", "*=", "/=", "%=", "++", "--",
-        ".", "..", "...", "..=", ":", ";", ",", "(", ")", "[", "]", "{", "}"};
+        ".", "..", "...", "..=", ":", ";", ",", "(", ")", "[", "]", "{", "}", "<=>"};
     return std.count(s) > 0;
 }
 

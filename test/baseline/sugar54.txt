@@ -1,0 +1,34 @@
+5
+a-2
+3.14
+mid
+empty
+nonempty
+7
+8
+5
+6
+7
+big
+mid
+int caught
+str caught
+assert ok
+true
+true
+true
+true
+true
+color=1
+75025
+42
+true
+true
+-1
+-1
+gt5
+yes
+12
+5
+3
+[a, b, c]

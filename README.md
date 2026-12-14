@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.53.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.54.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -50,7 +50,7 @@ Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c+
 装完会把 `%LOCALAPPDATA%\EasyScript` 追加进用户 PATH，并把 `.esc` 关联到 `esc.exe`；新开一个终端敲 `esc -v` 就能验证。
 卸载走「设置 → 应用 → 已安装的应用」，或者 `msiexec /x install-EasyScript.msi`，目录、PATH 追加项、文件关联都会回滚。
 想继续用解压即用的老路子，zip 版照旧。
-Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.53.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.53.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
+Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.54.0-linux-x64`（g++ 11 静态链接，`chmod +x` 就能跑）和 `esc-0.54.0-macos-arm64`（Apple Silicon，动态链系统库）；推 `v*` tag 时 CI 的 `release-binaries` 矩阵自己编这两份并传到 Release，也可以自己编一条命令：`bash esc/build.sh`。CI 每次 push 都把三个平台的二进制作为 artifact 上传（`esc-windows-x64` / `esc-linux-x64` / `esc-macos-arm64`），并顺带跑性能护栏（`bench/loop.esc` 30 万轮空转：Windows 500 ms、Linux·macOS 700 ms 上限，超了直接红）。
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
@@ -2745,6 +2745,53 @@ print((b - a) / 86400000)   # 从元旦到今天过了多少天
 import lib/time.esc as tm
 str f = tm.fileStamp(now()) + ".save"
 writeFile(f, "玩家名字：happ")
+```
+
+### 模式、类型与装饰器（0.54.0 补齐）
+
+```esc
+# 字符串 % 格式化（左操作数是字符串时不再当取模）
+print("%d" % 5)                    # 5
+print("%s-%d" % {"a", 2})          # a-2
+print("%.2f" % 3.14159)            # 3.14
+
+# match：| 当「或」、{} 匹配空容器、when 与 if 都是守卫
+print(match 3 { 1 | 2: "small"; 3 | 4: "mid"; default: "other" })
+print(match {} { {}: "empty"; default: "nonempty" })
+print(match 7 { n when n > 5: "gt5"; default: "le5" })
+
+# 解构：声明侧可嵌套，赋值侧写到已有变量
+int a = 0
+int b = 0
+{a, b} = {7, 8}
+int p, {q, r} = {5, {6, 7}}
+
+# if 当表达式
+str s = if 10 > 3 { "big" } elif 2 > 1 { "mid" } else { "small" }
+
+# 内置类型判断、类型转换
+print({1, 2} is array)
+print("s" is str)
+print("12" as int)
+print("abc" as array)              # 按字符拆成 [a, b, c]
+
+# catch 联合类型；assert 语句形式
+try { throw 42 } catch (int|str e) { print("got", e) }
+assert 2 > 1, "sanity"
+
+# 三路比较与严格等于
+print(2 <=> 5)                     # -1
+print(3 === 3)                     # true
+
+# enum 里的方法：注册成 Color.describe，显式传枚举值
+enum Color { RED, GREEN; func describe(Color c) -> str { return "color=" + str(c) } }
+print(Color.describe(Color.GREEN))
+
+# @memo 缓存；async/await（当前同步执行，真并发用 thread）
+@memo
+func fib(int n) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }
+async func twice(int x) -> int { return x * 2 }
+print(await twice(21))
 ```
 
 ## 标准库

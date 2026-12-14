@@ -6,7 +6,7 @@ it parses and executes as it goes. Strings are UTF-8 native (length and indexing
 not bytes), braces and indentation are interchangeable, and 38 standard-library modules ship as
 plain `.esc` files.
 
-Current version `0.53.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
+Current version `0.54.0` (`esc -v`). Change log: [CHANGELOG.md](CHANGELOG.md).
 中文说明：[README.md](README.md).
 
 ## Quick start
@@ -162,6 +162,36 @@ print(match 5 { 1, 2, 3..=5: "small", _: "big" })       # small
 Exceptions use `Error` subclasses with `try` / `catch` / `finally`; `throw`, `defer`,
 named arguments, `int?` nullables, three-way comparators and method references are all in the
 Chinese README with runnable examples.
+
+### Patterns, types and decorators (0.54.0)
+
+```esc
+print("%d" % 5)                    # 5 — string on the left means printf-style formatting
+print("%s-%d" % {"a", 2})          # a-2
+print(match 3 { 1 | 2: "small"; 3 | 4: "mid"; default: "other" })
+print(match {} { {}: "empty"; default: "nonempty" })
+print(match 7 { n when n > 5: "gt5"; default: "le5" })   # `when` is a guard like `if`
+
+int a = 0
+int b = 0
+{a, b} = {7, 8}                    # destructuring assignment into existing vars
+int p, {q, r} = {5, {6, 7}}        # nested patterns in a declaration
+
+str s = if 10 > 3 { "big" } elif 2 > 1 { "mid" } else { "small" }   # if as an expression
+print({1, 2} is array)             # builtin type test
+print("12" as int)                 # cast: str/int/float/chr/array/dict/class
+try { throw 42 } catch (int|str e) { print("got", e) }
+assert 2 > 1, "sanity"             # statement form, assert(...) still works
+print(2 <=> 5)                     # -1 (three-way compare); === / !== also accepted
+
+enum Color { RED, GREEN; func describe(Color c) -> str { return "color=" + str(c) } }
+print(Color.describe(Color.GREEN))
+
+@memo
+func fib(int n) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }
+async func twice(int x) -> int { return x * 2 }
+print(await twice(21))             # async/await parse and run synchronously; use thread for real concurrency
+```
 
 ## Standard library
 

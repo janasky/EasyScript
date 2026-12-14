@@ -2,6 +2,41 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.54.0 — 2026-12-13
+
+**语法缺口全补：A 档（静默错）+ B 档（缺语法）**
+
+A 档——以前不报错，结果还是错的：
+
+- `"%d" % 5`：左操作数是字符串时 `%` 走 C 风格格式化（`%d %i %u %x %X %o %f %s %%` 和 `{}` 都认），
+  右操作数可以是数组：`"%s-%d" % {"a", 2}` → `a-2`。以前被算术取模抢走，静默出 `0` 或报
+  `modulo by zero`。
+- `match 2 { 1 | 2: … }`：臂内 `|` 当「或」分隔符，不再被位或吃掉（以前直接落到 `default`）。
+- `match {} { {}: … }`：`{}` 空模式匹配空数组 / 空字典（以前永远不命中）。
+- `int x, y = d`（右值是字典）：显式报错并提示改用 `var {"k": v} = d`，不再静默「x 拿到整个字典、y 给 0」。
+
+B 档——新增语法：
+
+- 赋值侧解构：`{a, b} = xs` / `[a, b] = xs`，写到已有变量，未声明报 `undefined var`。
+- 声明侧嵌套解构：`int a, {b, c} = {1, {2, 3}}`。
+- `if` 当表达式：`str s = if c { "a" } elif c2 { "b" } else { "c" }`。
+- `catch (int|str e)`：联合类型，类名也能混写 `catch (MyError|int e)`。
+- `assert cond, "msg"` 语句形式（`assert(...)` 调用形式保持原样）。
+- `x is array<int>` / `x is dict` / `x is str` / `x is int`：内置类型判断（只看外层类型）。
+- `enum` 内写方法：`enum Color { RED; func describe(Color c) -> str { … } }`，
+  注册成 `Color.describe(Color.RED)`。
+- `@memo` 装饰器：按实参缓存返回值（`@memo` 下面跟 `func fib(n)`，fib(30) 从秒级降到瞬时）；
+  `@deprecated` 定义时打一行警告，其它装饰器静默忽略。
+- `async` / `await`：语法走通，**当前按同步执行**（真并发仍用 `thread` 内置）。
+- `===` / `!==`（同 `==` / `!=`）、`<=>` 三路比较（返回 -1/0/1，类内可写 `func <=>(P o)` 重载）。
+- `match case v when cond:`：`when` 与 `if` 同为守卫关键字，解构模式后面也能用。
+- `5 as str` / `"12" as int` / `3 as float` / `"abc" as array` / `x as Point` 类型转换。
+
+顺带修：`.esc_cache` 的 token 缓存 key 混入格式版本号 `BC_FMT_VER` —— 以后改 `TokenType`
+枚举不会再让旧缓存读错位（这次现象正是「直接跑正常、读缓存报 `need a struct name`」）。
+
+回归：Windows `206/206`（负例 52）、CLI 33 项、fuzz 12/0、fmt 254 文件 0 非幂等、IR 8/8、LSP 10/10。
+
 ## 0.53.0 — 2026-12-13
 
 **补四条语法糖 + 两个 CLI 工具**

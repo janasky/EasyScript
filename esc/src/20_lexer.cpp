@@ -549,6 +549,21 @@ public:
         }
         if (c == '\'')
             return readChar();
+        // @memo / @deprecated：装饰器，整个 "@名字" 当一个 token（strVal 存 "@memo"）
+        // 只认 @ 后面紧跟标识符的情况；@@ / @= 这类仍走自定义运算符那条路
+        if (c == '@' && (isalpha((unsigned char)peekNext()) || peekNext() == '_' ||
+                         (unsigned char)peekNext() >= 0x80))
+        {
+            advance();
+            std::string nm;
+            while (pos < (int)src.size() &&
+                   (isalnum((unsigned char)peek()) || peek() == '_' || (unsigned char)peek() >= 0x80))
+            {
+                nm.push_back(peek());
+                advance();
+            }
+            return Token(TOK_USEROP, 0.0, "@" + nm);
+        }
         if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80)
             return readIdent();
         if (isdigit(c) || (c == '.' && isdigit(peekNext())))
@@ -660,7 +675,7 @@ public:
                 if (peek() == '>') { advance(); return Token(TOK_PIPE); }   // x |> f
                 return Token(TOK_BITOR);
             case '!':
-                if (peek() == '=') { advance(); return Token(TOK_NEQ); }
+                if (peek() == '=') { advance(); if (peek() == '=') advance(); return Token(TOK_NEQ); }   // !== 同 !=
                 if (peek() == '~') { advance(); return Token(TOK_NMATCH); }
                 return Token(TOK_NOT);
             case '>':
@@ -673,7 +688,12 @@ public:
                 }
                 return Token(TOK_GT);
             case '<':
-                if (peek() == '=') { advance(); return Token(TOK_LE); }
+                if (peek() == '=')
+                {
+                    advance();
+                    if (peek() == '>') { advance(); return Token(TOK_CMP3); }   // <=> 三路比较
+                    return Token(TOK_LE);
+                }
                 if (peek() == '<')
                 {
                     advance();
@@ -702,7 +722,8 @@ public:
                 }
                 return Token(TOK_QUESTION);
             case '=':
-                if (peek() == '=') { advance(); return Token(TOK_EQEQ); }
+                // === 与 !== 当同类型比较用（语言里没有区分类型的相等，直接归到 == / !=）
+                if (peek() == '=') { advance(); if (peek() == '=') advance(); return Token(TOK_EQEQ); }
                 if (peek() == '>') { advance(); return Token(TOK_FATARROW); }
                 if (peek() == '~') { advance(); return Token(TOK_MATCH); }
                 return Token(TOK_EQ);
@@ -1119,9 +1140,24 @@ Variant opDiv(Variant a, Variant b)
     return Variant(toInt(a) / toInt(b));   // 整除，向零截断
 }
 
+Variant fmtArgs(std::vector<Variant> &args);   // 定义在后面（format 内置）
+
 Variant opMod(Variant a, Variant b)
 {
     { Variant ov(0LL); if (tryOpOverload(a, b, "%", ov)) return ov; }
+    // 字符串 % 值：C 风格格式化（"%d" % 5 / "%s-%d" % {"a", 2} / "{}" % 3）
+    if (a.tag == Variant::TAG_STR)
+    {
+        std::vector<Variant> fargs;
+        fargs.push_back(a);
+        if (b.tag == Variant::TAG_ARRAY)
+        {
+            ArrayT &ba = arrOf(b);
+            for (size_t i = 0; i < ba.size(); i++) fargs.push_back(ba[i]);
+        }
+        else fargs.push_back(b);
+        return fmtArgs(fargs);
+    }
     if (b.tag == Variant::TAG_BIG && std::get<std::shared_ptr<BigInt>>(b.data)->sign == 0)
     {
         if (g_exec) perr("modulo by zero\n");
