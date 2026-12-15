@@ -45,6 +45,40 @@ public:
         else pos = p;
     }
 
+    // 当前 token 之后的那个 token 大概长什么样，用来决定还要不要做「调用 / 静态调用」探测：
+    //   '(' '.' '<' → 确定是这三个；1 → 确定是别的字符；0 → 拿不准（走原来的完整探测）
+    // 只在能确定时才给答案，判断不了就返回 0，语义上永远不回退。
+    int peekSigChar() const
+    {
+        // 回放模式一律走原来的完整探测：回放序列是走「快路径」时另存的 token，
+        // 和源缓冲里的位置不一定对得上，这里的便宜不值得冒险。
+        if (replayMode) return 0;
+        if (!pending.empty()) return 0;
+        int p = pos;
+        int n = (int)src.size();
+        while (p < n)
+        {
+            char c = src[p];
+            if (c == ' ' || c == '\t' || c == '\r') { p++; continue; }
+            if (c == '\n') return 1;        // 下一步是 NEWLINE / INDENT，不可能是调用
+            if (c == '#') return 1;         // 行注释
+            if (c == '/' && p + 1 < n)
+            {
+                if (src[p + 1] == '/') return 1;
+                if (src[p + 1] == '*')
+                {
+                    size_t e = src.find("*/", (size_t)p + 2);
+                    if (e == std::string::npos) return 0;
+                    p = (int)e + 2;
+                    continue;
+                }
+            }
+            if (c == '\\') return 0;        // 续行这类特殊写法交给原来的探测
+            return c;
+        }
+        return 1;
+    }
+
     // 完整的词法状态快照（括号深度 / 缩进 / 待发队列都得一起回滚）
     struct Snap
     {
@@ -1565,32 +1599,36 @@ Variant makeChr(Variant v)
 // ---------- 字符串 / 通用内建 ----------
 bool isBuiltinName(const std::string &n)
 {
-    return n == "len" || n == "substr" || n == "upper" || n == "lower" ||
-           n == "split" || n == "join" || n == "find" || n == "trim" || n == "replace" ||
-           n == "writeFile" || n == "appendFile" || n == "readText" || n == "import" ||
-           n == "exit" || n == "type" || n == "typeof" || n == "format" ||
-           n == "getenv" || n == "readDir" || n == "exists" || n == "fileSize" ||
-           n == "removeFile" || n == "renameFile" || n == "mkdir" ||
-           n == "now" || n == "nowMs" || n == "timeParts" || n == "sleep" ||
-           n == "makeTime" || n == "cwd" || n == "isDir" || n == "isFile" || n == "ord" ||
-           n == "abs" || n == "min" || n == "max" || n == "pow" || n == "decimal" || n == "dec" || n == "floor" ||
-           n == "ceil" || n == "round" || n == "sqrt" || n == "clamp" || n == "assert" || n == "panic" ||
-           n == "sin" || n == "cos" || n == "tan" || n == "asin" || n == "acos" || n == "atan" ||
-           n == "atan2" || n == "hypot" ||
-           n == "ln" || n == "log" || n == "log2" || n == "log10" || n == "exp" || n == "cbrt" ||
-           n == "factorial" || n == "fac" || n == "gcd" || n == "lcm" || n == "comb" || n == "binom" ||
-           n == "perm" || n == "isPrime" || n == "nextPrime" ||
-           n == "limit" ||
-           n == "winSupported" || n == "winOpen" || n == "winClose" || n == "winClosed" || n == "winPoll" || n == "winClear" ||
-           n == "winRect" || n == "winLine" || n == "winCircle" || n == "winText" || n == "winFlip" ||
-           n == "winKey" || n == "winMouseX" || n == "winMouseY" || n == "winMouseDown" || n == "winClick" ||
-           n == "winWidth" || n == "winHeight" || n == "winTime" || n == "winFps" || n == "winTitle" ||
-           n == "range" || n == "enumerate" || n == "zip" || n == "sorted" || n == "sum" ||
-           n == "rand" || n == "randInt" || n == "lastError" || n == "stackTrace" ||
-           n == "reMatch" || n == "reFullMatch" || n == "reFind" || n == "reFindAll" ||
-           n == "reReplace" || n == "reReplaceFirst" || n == "reSplit" || n == "reGroups" ||
-           n == "gc" || n == "thread" || n == "threadWait" || n == "threadRunning" ||
-           n == "download" || n == "fetch";
+    // 以前是一长串 n == "..." 比较：每个标识符都要走 100 多次 strcmp，
+    // 循环里逐个标识符探测时这是最大的一笔固定开销。改成哈希表查一次。
+    static const std::unordered_set<std::string> kSet{
+        "len", "substr", "upper", "lower",
+        "split", "join", "find", "trim", "replace",
+        "writeFile", "appendFile", "readText", "import",
+        "exit", "type", "typeof", "format",
+        "getenv", "readDir", "exists", "fileSize",
+        "removeFile", "renameFile", "mkdir",
+        "now", "nowMs", "timeParts", "sleep",
+        "makeTime", "cwd", "isDir", "isFile", "ord",
+        "abs", "min", "max", "pow", "decimal", "dec", "floor",
+        "ceil", "round", "sqrt", "clamp", "assert", "panic",
+        "sin", "cos", "tan", "asin", "acos", "atan",
+        "atan2", "hypot",
+        "ln", "log", "log2", "log10", "exp", "cbrt",
+        "factorial", "fac", "gcd", "lcm", "comb", "binom",
+        "perm", "isPrime", "nextPrime",
+        "limit",
+        "winSupported", "winOpen", "winClose", "winClosed", "winPoll", "winClear",
+        "winRect", "winLine", "winCircle", "winText", "winFlip",
+        "winKey", "winMouseX", "winMouseY", "winMouseDown", "winClick",
+        "winWidth", "winHeight", "winTime", "winFps", "winTitle",
+        "range", "enumerate", "zip", "sorted", "sum",
+        "rand", "randInt", "lastError", "stackTrace",
+        "reMatch", "reFullMatch", "reFind", "reFindAll",
+        "reReplace", "reReplaceFirst", "reSplit", "reGroups",
+        "gc", "thread", "threadWait", "threadRunning",
+        "download", "fetch"};
+    return kSet.find(n) != kSet.end();
 }
 
 // ---------- 子进程（thread：每个「线程」一个独立解释器）---------

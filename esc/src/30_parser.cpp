@@ -4864,10 +4864,20 @@ Variant Parser::parsePrimary()
     }
 
     Variant bt(0LL);
-    if (tryStaticCall(bt)) return parsePostfix(bt);    // Counter.make(3)
-    if (tryStructInit(bt)) return parsePostfix(bt);   // Point(1, 2)
-    if (tryBuiltin(bt)) return parsePostfix(bt);      // len / substr / upper ... 这些内建
-    if (tryCallFunc(bt)) return parsePostfix(bt);     // 用户定义的 func（结果还能 .len() 之类）
+    // 后面的字符一眼能看出来时只走必要的那条探测：以前每个标识符都把四条全试一遍，
+    // 失败路径上的快照 / 录制回滚是循环里最大的一笔固定开销。
+    // static 必须有 '.'，构造 / 内置 / 用户函数必须有 '('（泛型构造和泛型函数还能是 '<'）。
+    int __pk = lex.peekSigChar();
+    bool __any = (__pk == 0 || __pk == '(' || __pk == '<' || __pk == '.');
+    if (__any)
+    {
+        // 静态调用也认泛型实参：Maker<int>.make(9) 的 '<' 后面还是静态调用
+        if ((__pk == 0 || __pk == '.' || __pk == '<') && tryStaticCall(bt)) return parsePostfix(bt);   // Counter.make(3)
+        // 构造也认「限定名」：m.Point(1, 2) 要先由 tryStructInit 扫过模块前缀，所以 '.' 不能跳
+        if ((__pk == 0 || __pk == '(' || __pk == '<' || __pk == '.') && tryStructInit(bt)) return parsePostfix(bt);   // Point(1, 2)
+        if ((__pk == 0 || __pk == '(') && tryBuiltin(bt)) return parsePostfix(bt);      // len / substr / upper ...
+        if ((__pk == 0 || __pk == '(' || __pk == '<') && tryCallFunc(bt)) return parsePostfix(bt);      // 用户函数
+    }
     // 变量（含下标）单独走一条路：这样 a++ / a-- 能直接改左值，并返回「加之前」的值
     if (current.type == TOK_IDENT)
     {
