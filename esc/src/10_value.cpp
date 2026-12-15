@@ -880,12 +880,25 @@ struct FuncDef {
     std::vector<std::string> paramTypeName;                  // 形参类型描述："T" / "array<T>" / "int" / ""（没写）
     bool hasYield = false;                                   // 函数体里有 yield：调用时只造生成器，不执行
     bool memo = false;                                       // @memo：按实参缓存返回值
+    bool isAsync = false;                                    // async func：调用时丢到子进程真并行跑，返回任务句柄
 };
 // @memo 装饰器：下一个 func 定义要带缓存
 bool g_memoNext = false;
+bool g_asyncNext = false;  // async func：下一个定义是异步函数
 bool g_deprNext = false;   // @deprecated：定义时打一行警告
 // @memo 函数的返回值缓存：函数名 → (实参拼出的 key → 返回值)
 std::map<std::string, std::map<std::string, Variant>> g_memoCache;
+// 单个函数的缓存条目上限：到顶整批清空，内存不会无界增长
+static const size_t kMemoMax = 4096;
+// @deprecated 的函数名集合（定义时登记，调用点静态提醒一次）
+std::set<std::string> g_deprFuncs;
+std::set<std::string> g_deprWarned;
+// 当前正在执行的脚本路径（async 子进程要用同一个文件重跑）
+std::string g_scriptFile;
+// 浏览器 playground（wasm）：脚本源码不来自文件，由导出的 esc_run 直接塞进来
+#ifdef ESC_WASM
+const char *g_wasmSrc = nullptr;
+#endif
 // deque 而不是 vector：扩容不搬已有元素，调用点可以放心拿着 FuncDef 的引用
 std::deque<FuncDef> funcs;
 
@@ -1749,6 +1762,11 @@ std::set<std::string> g_enumTypes;
 std::map<std::string, std::set<long long>> g_enumVals;
 std::map<std::string, std::set<std::string>> g_enumStrVals;   // enum Color { RED = "red" } 这种字符串值
 
+// 枚举值带上方法用（Color.RED.name() / .ordinal() / .value()）：
+// 成员名 ↔ 值 双向表，顺序表记声明先后。
+std::map<std::string, std::map<std::string, Variant>> g_enumMembers;   // 枚举名 → 成员名 → 值
+std::map<std::string, std::vector<std::string>> g_enumOrder;           // 枚举名 → 成员名（声明顺序）
+
 const StructDef *findStructRaw(const std::string &nm)
 {
     for (size_t i = 0; i < structs.size(); i++)
@@ -2227,7 +2245,7 @@ struct GenState
 GenState *g_curGen = nullptr;                                    // 当前正在跑的生成器（yield 时切回调用方）
 void *g_curFiberHandle = nullptr;                                // 当前代码跑在哪个 fiber 上（生成器嵌套用）
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(ESC_WASM)
 // ---------- POSIX 协程（ucontext）----------
 // Windows 的 SwitchToFiber 自己知道「从谁切到谁」，ucontext 要显式给两个上下文，
 // 所以每次切换都把「当前在谁身上」记进 g_curFiberHandle，切回来再设回自己：
@@ -2304,6 +2322,13 @@ static void escFiberDelete(void *h)
     if (f->stack) free(f->stack);
     delete f;
 }
+#elif defined(ESC_WASM)
+// wasm 里没有 ucontext 也没有 fiber：生成器一律不可用。
+// 42_runtime 建生成器时拿到 nullptr 会报「创建生成器协程失败」，不会崩。
+static void *escFiberNewThread() { return nullptr; }
+static void *escFiberCreate(size_t, void (*)(void *), void *) { return nullptr; }
+static void escFiberSwitch(void *) { }
+static void escFiberDelete(void *) { }
 #else
 static void *escFiberNewThread() { return ConvertThreadToFiber(nullptr); }
 static void *escFiberCreate(size_t stackSize, void (*start)(void *), void *param)

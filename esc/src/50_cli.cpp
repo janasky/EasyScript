@@ -325,34 +325,34 @@ static DocInfo scan(const std::string &text)
         }
         else
         {
-            // 变量：类型 名字（类型可能是已知类名）
+            // 变量：类型 名字（w1 是类型，t2 是名字）；typed 泛型 array<int> x 另算
             std::string t2 = takeId(line, p);
-            if (!t2.empty())
+            if (t2.empty()) continue;
+            std::string name = t2;
+            if (p < line.size() && line[p] == '<')
             {
+                int dep = 0;
+                while (p < line.size())
+                {
+                    if (line[p] == '<') dep++;
+                    else if (line[p] == '>') { dep--; if (dep == 0) { p++; break; } }
+                    p++;
+                }
                 skipSp(line, p);
-                // 跳过泛型 array<int>
-                if (p < line.size() && line[p] == '<')
-                {
-                    int dep = 0;
-                    while (p < line.size())
-                    {
-                        if (line[p] == '<') dep++;
-                        else if (line[p] == '>') { dep--; if (dep == 0) { p++; break; } }
-                        p++;
-                    }
-                    skipSp(line, p);
-                }
-                std::string name = takeId(line, p);
-                if (!name.empty() && (isTypeWord(w1) || w1 == t2))
-                {
-                    Sym s;
-                    s.name = name;
-                    s.kind = "var";
-                    s.detail = w1 + " " + name;
-                    s.line = (int)ln;
-                    if (cls.empty()) d.vars.push_back(s);
-                    else d.members[cls].push_back(s);
-                }
+                name = takeId(line, p);
+                if (name.empty()) continue;
+            }
+            bool known = isTypeWord(w1);
+            for (auto &ty : d.types) if (ty.name == w1) { known = true; break; }
+            if (known)
+            {
+                Sym s;
+                s.name = name;
+                s.kind = "var";
+                s.detail = w1 + " " + name;
+                s.line = (int)ln;
+                if (cls.empty()) d.vars.push_back(s);
+                else d.members[cls].push_back(s);
             }
         }
         depth += braces;
@@ -539,6 +539,267 @@ static std::string lineText(const std::string &text, int line)
     return s;
 }
 
+// 光标处的标识符（返回列区间 [pb, pe)，0 基）
+static std::string wordAt(const std::string &text, int line, int ch, size_t &pb, size_t &pe)
+{
+    std::string full = lineText(text, line);
+    size_t p = (size_t)(ch < 0 ? 0 : ch);
+    if (p > full.size()) p = full.size();
+    size_t e = p;
+    while (p > 0 && isIdChar(full[p - 1])) p--;
+    while (e < full.size() && isIdChar(full[e])) e++;
+    pb = p;
+    pe = e;
+    return full.substr(p, e - p);
+}
+
+static std::string locJson(const std::string &uri, int line, int c0, int c1)
+{
+    return "{\"uri\":\"" + esc(uri) + "\",\"range\":{\"start\":{\"line\":" + std::to_string(line) +
+           ",\"character\":" + std::to_string(c0) + "},\"end\":{\"line\":" + std::to_string(line) +
+           ",\"character\":" + std::to_string(c1) + "}}}";
+}
+
+// 文档符号（平铺给 outline 用）
+static std::string documentSymbols(const std::string &text)
+{
+    DocInfo d = scan(text);
+    std::string arr;
+    auto add = [&](const Sym &s, int kind) {
+        std::string full = lineText(text, s.line);
+        size_t k = full.find(s.name);
+        int col = (k == std::string::npos) ? 0 : (int)k;
+        int end = col + (int)s.name.size();
+        if (!arr.empty()) arr += ",";
+        arr += "{\"name\":\"" + esc(s.name) + "\",\"detail\":\"" + esc(s.detail) + "\",\"kind\":" + std::to_string(kind) +
+               ",\"range\":{\"start\":{\"line\":" + std::to_string(s.line) + ",\"character\":0},\"end\":{\"line\":" +
+               std::to_string(s.line) + ",\"character\":" + std::to_string((int)full.size()) + "}}" +
+               ",\"selectionRange\":{\"start\":{\"line\":" + std::to_string(s.line) + ",\"character\":" + std::to_string(col) +
+               "},\"end\":{\"line\":" + std::to_string(s.line) + ",\"character\":" + std::to_string(end) + "}}}";
+    };
+    for (auto &s : d.funcs) add(s, 12);                 // Function
+    for (auto &s : d.types) add(s, s.kind == "struct" ? 23 : 5);  // Struct / Class
+    for (auto &s : d.vars) add(s, 13);                  // Variable
+    for (auto &s : d.imports) add(s, 2);                // Module
+    for (auto &kv : d.members)
+        for (auto &s : kv.second) add(s, 12);
+    return "[" + arr + "]";
+}
+
+// 跳转定义：同名符号的声明行
+static std::string definition(const std::string &text, const std::string &uri, int line, int ch)
+{
+    size_t pb = 0, pe = 0;
+    std::string word = wordAt(text, line, ch, pb, pe);
+    if (word.empty()) return "null";
+    DocInfo d = scan(text);
+    std::string arr;
+    auto hit = [&](const Sym &s) {
+        std::string full = lineText(text, s.line);
+        size_t k = full.find(s.name);
+        int col = (k == std::string::npos) ? 0 : (int)k;
+        if (!arr.empty()) arr += ",";
+        arr += locJson(uri, s.line, col, col + (int)s.name.size());
+    };
+    for (auto &s : d.funcs) if (s.name == word) hit(s);
+    for (auto &s : d.types) if (s.name == word) hit(s);
+    for (auto &s : d.vars) if (s.name == word) hit(s);
+    for (auto &kv : d.members)
+        for (auto &s : kv.second) if (s.name == word) hit(s);
+    return arr.empty() ? "null" : "[" + arr + "]";
+}
+
+// 引用：全文里所有同名标识符（词边界匹配，跳过注释）
+static std::string findRefs(const std::string &text, const std::string &uri, const std::string &word, bool decl)
+{
+    std::string arr;
+    size_t pos = 0;
+    int ln = 0;
+    std::vector<std::string> ls;
+    {
+        std::string cur;
+        for (size_t i = 0; i <= text.size(); i++)
+        {
+            char c = (i < text.size()) ? text[i] : '\n';
+            if (c == '\n') { ls.push_back(cur); cur.clear(); ln++; }
+            else if (c != '\r') cur += c;
+        }
+    }
+    DocInfo d = scan(text);
+    for (size_t i = 0; i < ls.size(); i++)
+    {
+        const std::string &s = ls[i];
+        // 注释后半行不算
+        size_t stop = s.size();
+        for (size_t k = 0; k < s.size(); k++)
+            if (s[k] == '#') { stop = k; break; }
+        for (size_t k = 0; k < stop; k++)
+        {
+            if (!isIdChar(s[k])) continue;
+            size_t st = k;
+            while (k < stop && isIdChar(s[k])) k++;
+            std::string w = s.substr(st, k - st);
+            if (w != word) continue;
+            if (!decl)
+            {
+                bool isDecl = false;
+                for (auto &x : d.funcs) if (x.name == word && x.line == (int)i) isDecl = true;
+                for (auto &x : d.types) if (x.name == word && x.line == (int)i) isDecl = true;
+                for (auto &x : d.vars) if (x.name == word && x.line == (int)i) isDecl = true;
+                if (isDecl) continue;
+            }
+            if (!arr.empty()) arr += ",";
+            arr += locJson(uri, (int)i, (int)st, (int)k);
+        }
+    }
+    return arr;
+}
+
+static std::string references(const std::string &text, const std::string &uri, int line, int ch, bool includeDecl)
+{
+    size_t pb = 0, pe = 0;
+    std::string word = wordAt(text, line, ch, pb, pe);
+    if (word.empty()) return "null";
+    std::string arr = findRefs(text, uri, word, includeDecl);
+    return arr.empty() ? "null" : "[" + arr + "]";
+}
+
+// 重命名：把所有引用处换成新名字
+static std::string rename(const std::string &text, const std::string &uri, int line, int ch, const std::string &newName)
+{
+    size_t pb = 0, pe = 0;
+    std::string word = wordAt(text, line, ch, pb, pe);
+    if (word.empty() || newName.empty()) return "null";
+    std::string arr = findRefs(text, uri, word, true);
+    if (arr.empty()) return "null";
+    // 切成 TextEdit 数组
+    std::string edits;
+    size_t pos = 0;
+    int n = 0;
+    // findRefs 输出的是 Location 数组，这里重跑一遍取位置更直接
+    std::vector<std::pair<int, std::pair<int, int>>> spots;
+    {
+        std::vector<std::string> ls;
+        std::string cur;
+        for (size_t i = 0; i <= text.size(); i++)
+        {
+            char c = (i < text.size()) ? text[i] : '\n';
+            if (c == '\n') { ls.push_back(cur); cur.clear(); }
+            else if (c != '\r') cur += c;
+        }
+        for (size_t i = 0; i < ls.size(); i++)
+        {
+            const std::string &s = ls[i];
+            size_t stop = s.size();
+            for (size_t k = 0; k < s.size(); k++)
+                if (s[k] == '#') { stop = k; break; }
+            for (size_t k = 0; k < stop; k++)
+            {
+                if (!isIdChar(s[k])) continue;
+                size_t st = k;
+                while (k < stop && isIdChar(s[k])) k++;
+                if (s.substr(st, k - st) == word) spots.push_back({(int)i, {(int)st, (int)k}});
+            }
+        }
+    }
+    for (auto &sp : spots)
+    {
+        if (!edits.empty()) edits += ",";
+        edits += "{\"range\":{\"start\":{\"line\":" + std::to_string(sp.first) + ",\"character\":" +
+                 std::to_string(sp.second.first) + "},\"end\":{\"line\":" + std::to_string(sp.first) +
+                 ",\"character\":" + std::to_string(sp.second.second) + "}},\"newText\":\"" + esc(newName) + "\"}";
+        n++;
+    }
+    (void)pos;
+    if (n == 0) return "null";
+    return "{\"changes\":{\"" + esc(uri) + "\":[" + edits + "]}}";
+}
+
+// 参数提示：光标前最近的未闭合 '(' 前面的函数名
+static std::string signatureHelp(const std::string &text, int line, int ch)
+{
+    std::string full = lineText(text, line);
+    size_t p = (size_t)(ch < 0 ? 0 : ch);
+    if (p > full.size()) p = full.size();
+    int depth = 0, arg = 0;
+    size_t i = p;
+    size_t open = std::string::npos;
+    while (i > 0)
+    {
+        i--;
+        char c = full[i];
+        if (c == ')') depth++;
+        else if (c == '(')
+        {
+            if (depth == 0) { open = i; break; }
+            depth--;
+        }
+    }
+    if (open == std::string::npos) return "null";
+    size_t q = open;
+    while (q > 0 && isIdChar(full[q - 1])) q--;
+    std::string fn = full.substr(q, open - q);
+    if (fn.empty()) return "null";
+    for (size_t k = open + 1; k < p; k++)
+        if (full[k] == ',') arg++;
+    DocInfo d = scan(text);
+    for (auto &f : d.funcs)
+    {
+        if (f.name != fn) continue;
+        // detail 形如 func name(a, b)
+        std::string ps;
+        size_t a = f.detail.find('(');
+        size_t b = f.detail.rfind(')');
+        if (a != std::string::npos && b != std::string::npos && b > a) ps = f.detail.substr(a + 1, b - a - 1);
+        std::vector<std::string> params;
+        std::string cur;
+        for (char c : ps)
+        {
+            if (c == ',') { params.push_back(cur); cur.clear(); }
+            else if (c != ' ') cur += c;
+        }
+        if (!cur.empty()) params.push_back(cur);
+        std::string lab = fn + "(" + ps + ")";
+        std::string sig = "{\"label\":\"" + esc(lab) + "\",\"parameters\":[";
+        for (size_t k = 0; k < params.size(); k++)
+        {
+            if (k) sig += ",";
+            sig += "{\"label\":\"" + esc(params[k]) + "\"}";
+        }
+        sig += "]}";
+        return "{\"signatures\":[" + sig + "],\"activeSignature\":0,\"activeParameter\":" + std::to_string(arg) + "}";
+    }
+    return "null";
+}
+
+// 格式化：复用 --fmt 的那套 fmtLines，整篇替换
+static std::string formatting(const std::string &text)
+{
+    std::vector<std::string> ls;
+    std::string cur;
+    for (size_t i = 0; i <= text.size(); i++)
+    {
+        char c = (i < text.size()) ? text[i] : '\n';
+        if (c == '\n') { ls.push_back(cur); cur.clear(); }
+        else if (c != '\r') cur += c;
+    }
+    if (!ls.empty() && ls.back().empty()) ls.pop_back();
+    std::string out = fmtLines(ls);
+    if (out == text) return "[]";
+    // 数一下原文件多少行（end 位置）
+    int endLine = 0, endCh = 0;
+    {
+        std::string c2;
+        for (size_t i = 0; i < text.size(); i++)
+        {
+            if (text[i] == '\n') { endLine++; endCh = 0; }
+            else if (text[i] != '\r') endCh++;
+        }
+    }
+    return "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" + std::to_string(endLine) +
+           ",\"character\":" + std::to_string(endCh) + "}},\"newText\":\"" + esc(out) + "\"}]";
+}
+
 static std::string hover(const std::string &text, int line, int ch)
 {
     DocInfo d = scan(text);
@@ -700,8 +961,16 @@ static int lspRun(int argc, char **argv)
         lsp::JP params = req->get("params");
         if (method == "initialize")
         {
-            std::string caps = "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]},"
-                               "\"hoverProvider\":true},\"serverInfo\":{\"name\":\"esc-lsp\",\"version\":\"" + std::string(ESC_VERSION) + "\"}}";
+            std::string caps = "{\"capabilities\":{\"textDocumentSync\":1,"
+                               "\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]},"
+                               "\"hoverProvider\":true,"
+                               "\"definitionProvider\":true,"
+                               "\"referencesProvider\":true,"
+                               "\"documentSymbolProvider\":true,"
+                               "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
+                               "\"documentFormattingProvider\":true,"
+                               "\"renameProvider\":{\"prepareProvider\":true}}"
+                               ",\"serverInfo\":{\"name\":\"esc-lsp\",\"version\":\"" + std::string(ESC_VERSION) + "\"}}";
             reply(caps);
         }
         else if (method == "shutdown")
@@ -745,20 +1014,68 @@ static int lspRun(int argc, char **argv)
             docs.erase(u);
             notify("textDocument/publishDiagnostics", "{\"uri\":\"" + lsp::esc(u) + "\",\"diagnostics\":[]}");
         }
-        else if (method == "textDocument/completion" || method == "textDocument/hover")
+        else if (method == "textDocument/documentSymbol")
+        {
+            lsp::JP td = params ? params->get("textDocument") : lsp::JP();
+            lsp::JP uri = td ? td->get("uri") : lsp::JP();
+            std::string u = (uri && uri->kind == 3) ? uri->s : "";
+            std::string text = docs.count(u) ? docs[u] : std::string();
+            reply(lsp::documentSymbols(text));
+        }
+        else if (method == "textDocument/completion" || method == "textDocument/hover" ||
+                 method == "textDocument/definition" || method == "textDocument/references" ||
+                 method == "textDocument/signatureHelp" || method == "textDocument/formatting" ||
+                 method == "textDocument/rename" || method == "textDocument/prepareRename")
         {
             lsp::JP td = params ? params->get("textDocument") : lsp::JP();
             lsp::JP pos = params ? params->get("position") : lsp::JP();
-            if (!td || !pos) { reply("null"); continue; }
+            if (!td) { reply("null"); continue; }
+            if (!pos && method != "textDocument/formatting") { reply("null"); continue; }
             lsp::JP uri = td->get("uri");
             std::string u = (uri && uri->kind == 3) ? uri->s : "";
-            int L = (int)(pos->get("line") ? pos->get("line")->n : 0);
-            int C = (int)(pos->get("character") ? pos->get("character")->n : 0);
+            int L = pos && pos->get("line") ? (int)pos->get("line")->n : 0;
+            int C = pos && pos->get("character") ? (int)pos->get("character")->n : 0;
             std::string text = docs.count(u) ? docs[u] : std::string();
             if (method == "textDocument/completion")
                 reply("{\"isIncomplete\":false,\"items\":" + lsp::completion(text, L, C) + "}");
-            else
+            else if (method == "textDocument/hover")
                 reply(lsp::hover(text, L, C));
+            else if (method == "textDocument/definition")
+                reply(lsp::definition(text, u, L, C));
+            else if (method == "textDocument/references")
+            {
+                // context.includeDeclaration 决定要不要连声明一起列
+                bool inc = true;
+                lsp::JP ctx = params->get("context");
+                if (ctx)
+                {
+                    lsp::JP iv = ctx->get("includeDeclaration");
+                    if (iv && iv->kind == 1) inc = iv->b;
+                }
+                reply(lsp::references(text, u, L, C, inc));
+            }
+            else if (method == "textDocument/signatureHelp")
+                reply(lsp::signatureHelp(text, L, C));
+            else if (method == "textDocument/formatting")
+                reply(lsp::formatting(text));
+            else if (method == "textDocument/rename")
+            {
+                std::string nn;
+                lsp::JP nv = params->get("newName");
+                if (nv && nv->kind == 3) nn = nv->s;
+                reply(lsp::rename(text, u, L, C, nn));
+            }
+            else
+            {
+                // prepareRename：回光标处标识符的范围，编辑器据此弹重命名框
+                size_t pb = 0, pe = 0;
+                std::string w = lsp::wordAt(text, L, C, pb, pe);
+                if (w.empty()) reply("null");
+                else
+                    reply("{\"range\":{\"start\":{\"line\":" + std::to_string(L) + ",\"character\":" + std::to_string((int)pb) +
+                          "},\"end\":{\"line\":" + std::to_string(L) + ",\"character\":" + std::to_string((int)pe) +
+                          "}},\"placeholder\":\"" + lsp::esc(w) + "\"}");
+            }
         }
         else if (!idraw.empty())
         {
@@ -767,6 +1084,327 @@ static int lspRun(int argc, char **argv)
     }
     return 0;
 }
+
+// ===================== 调试适配器（DAP，esc --dap） =====================
+// VS Code 的 esc 调试类型直接把这个进程当 debug adapter：stdio 上按 DAP 收发消息。
+// 断点 / 单步由 40_runtime 的 dbgHook 转到 dap::pauseAt，暂停时同步读下一条请求。
+namespace dap
+{
+static bool g_on = false;            // 会话还开着（结束时发 exited / terminated）
+static long long g_seq = 1;          // 我方消息序号
+static std::string g_program;        // launch 里的 program（UTF-8 路径）
+static bool g_stepPending = false;   // 单步状态：下一条语句就停
+static bool g_terminate = false;     // 客户端要断开：脚本用 EscFatal 收掉
+static int g_curLine = 0;            // 当前停在哪一行
+
+static void send(const std::string &body)
+{
+    std::cout << "Content-Length: " << body.size() << "\r\n\r\n" << body;
+    std::cout.flush();
+}
+
+static void event(const std::string &name, const std::string &bjson)
+{
+    std::string b = "{\"seq\":" + std::to_string(g_seq++) + ",\"type\":\"event\",\"event\":\"" + name + "\"";
+    if (!bjson.empty()) b += ",\"body\":" + bjson;
+    b += "}";
+    send(b);
+}
+
+static void resp(long long rs, const std::string &cmd, const std::string &bjson)
+{
+    std::string b = "{\"seq\":" + std::to_string(g_seq++) + ",\"type\":\"response\",\"request_seq\":" + std::to_string(rs) +
+                    ",\"success\":true,\"command\":\"" + lsp::esc(cmd) + "\"";
+    if (!bjson.empty()) b += ",\"body\":" + bjson;
+    b += "}";
+    send(b);
+}
+
+static void fail(long long rs, const std::string &cmd, const std::string &why)
+{
+    std::string b = "{\"seq\":" + std::to_string(g_seq++) + ",\"type\":\"response\",\"request_seq\":" + std::to_string(rs) +
+                    ",\"success\":false,\"command\":\"" + lsp::esc(cmd) + "\",\"message\":\"" + lsp::esc(why) + "\"}";
+    send(b);
+}
+
+// print / 报错在会话里必须走 output 事件，否则会插进协议流把客户端搞崩
+static void outHook(const std::string &s, int cat)
+{
+    if (s.empty()) return;
+    event("output", std::string("{\"category\":\"") + (cat == 2 ? "stderr" : "stdout") + "\",\"output\":\"" +
+                       lsp::esc(s) + "\"}");
+}
+
+static bool readMsg(std::string &body)
+{
+    body.clear();
+    size_t len = 0;
+    bool any = false;
+    std::string line;
+    while (true)
+    {
+        int c = std::cin.get();
+        if (c == EOF) return false;
+        if (c == '\n')
+        {
+            std::string l = line;
+            if (!l.empty() && l.back() == '\r') l.pop_back();
+            if (l.empty()) break;
+            if (l.size() > 15 && l.compare(0, 15, "Content-Length:") == 0) len = (size_t)atoll(l.c_str() + 15);
+            any = true;
+            line.clear();
+        }
+        else line += (char)c;
+    }
+    if (!any || len == 0) return true;   // 空包：交给上层当无动作
+    body.resize(len);
+    std::cin.read(&body[0], (std::streamsize)len);
+    return (size_t)std::cin.gcount() == len;
+}
+
+static std::string baseName(const std::string &p)
+{
+    size_t k = p.find_last_of("/\\");
+    return k == std::string::npos ? p : p.substr(k + 1);
+}
+
+// 某一层的局部变量：ref 1 = 最内层（frames.back()），其它层先不展开（esc 的帧不等于调用栈）
+static std::string varsJson(int ref)
+{
+    std::string arr;
+    auto add = [&](const Var &v) {
+        if (!arr.empty()) arr += ",";
+        arr += "{\"name\":\"" + lsp::esc(v.name) + "\",\"value\":\"" + lsp::esc(toStr(varValue(v))) +
+               "\",\"variablesReference\":0}";
+    };
+    if (ref > 1) return arr;
+    if (!frames.empty())
+        for (auto &v : frames.back()) add(v);
+    else
+        for (auto &v : scope) add(v);
+    return arr;
+}
+
+static std::string stackJson()
+{
+    int cs = (int)g_callStack.size();
+    int depth = std::min(std::max(cs, 1), 20);
+    std::string arr;
+    for (int i = 0; i < depth; i++)
+    {
+        std::string fn = "<顶层>";
+        int ln = g_curLine;
+        if (cs > i)
+        {
+            fn = g_callStack[cs - 1 - i].func;
+            if (i > 0) ln = g_callStack[cs - 1 - i].line;
+        }
+        if (!arr.empty()) arr += ",";
+        arr += "{\"id\":" + std::to_string(i) + ",\"name\":\"" + lsp::esc(fn) + "\",\"line\":" + std::to_string(ln) +
+               ",\"column\":1,\"source\":{\"name\":\"" + lsp::esc(baseName(g_program)) + "\",\"path\":\"" +
+               lsp::esc(g_program) + "\"}}";
+    }
+    return arr;
+}
+
+static std::string evalExpr(const std::string &expr)
+{
+    // 求值失败的报错走 output 事件就够，别把它算进会话的错误数（那会让退出码变脏）
+    int savedErr = g_errorCount;
+    std::string out = "<求值失败>";
+    try
+    {
+        Lexer le(expr);
+        Parser pe(le);
+        Variant v = pe.parseExpr();
+        out = toStr(v);
+    }
+    catch (...)
+    {
+    }
+    g_errorCount = savedErr;
+    return out;
+}
+
+enum { A_NONE = 0, A_CONTINUE, A_STEP, A_TERM };
+
+static int handle(const std::string &body)
+{
+    lsp::Parser jp(body);
+    lsp::JP m = jp.val();
+    if (!m || m->kind != 5) return A_NONE;
+    lsp::JP cmdv = m->get("command");
+    lsp::JP seqv = m->get("seq");
+    std::string cmd = (cmdv && cmdv->kind == 3) ? cmdv->s : "";
+    long long rs = (seqv && seqv->kind == 2) ? (long long)seqv->n : 0;
+    lsp::JP a = m->get("arguments");
+
+    if (cmd == "initialize")
+    {
+        resp(rs, cmd, "{\"supportsConfigurationDoneRequest\":true,\"supportsEvaluateForHovers\":true,"
+                      "\"supportsTerminateRequest\":true,\"supportsConditionalBreakpoints\":false}");
+        return A_NONE;
+    }
+    if (cmd == "launch" || cmd == "attach")
+    {
+        if (a)
+        {
+            lsp::JP p = a->get("program");
+            if (p && p->kind == 3 && !p->s.empty()) g_program = p->s;
+        }
+        resp(rs, cmd, "");
+        event("initialized", "");
+        return A_NONE;
+    }
+    if (cmd == "setBreakpoints")
+    {
+        g_breakpoints.clear();
+        std::string verified;
+        if (a)
+        {
+            lsp::JP src = a->get("source");
+            if (src)
+            {
+                lsp::JP p = src->get("path");
+                if (p && p->kind == 3 && g_program.empty()) g_program = p->s;
+            }
+            lsp::JP bps = a->get("breakpoints");
+            if (bps && bps->kind == 4)
+                for (auto &b : bps->arr)
+                {
+                    lsp::JP ln = b->get("line");
+                    if (!ln || ln->kind != 2) continue;
+                    int L = (int)ln->n;
+                    if (L > 0) g_breakpoints.insert(L);
+                    if (!verified.empty()) verified += ",";
+                    verified += "{\"verified\":true,\"line\":" + std::to_string(L) + "}";
+                }
+        }
+        resp(rs, cmd, "{\"breakpoints\":[" + verified + "]}");
+        return A_NONE;
+    }
+    if (cmd == "setExceptionBreakpoints" || cmd == "setFunctionBreakpoints")
+    {
+        resp(rs, cmd, "{\"breakpoints\":[]}");
+        return A_NONE;
+    }
+    if (cmd == "source" || cmd == "loadedSources")
+    {
+        resp(rs, cmd, "");
+        return A_NONE;
+    }
+    if (cmd == "configurationDone")
+    {
+        resp(rs, cmd, "");
+        return A_NONE;
+    }
+    if (cmd == "threads")
+    {
+        resp(rs, cmd, "{\"threads\":[{\"id\":1,\"name\":\"main\"}]}");
+        return A_NONE;
+    }
+    if (cmd == "stackTrace")
+    {
+        resp(rs, cmd, "{\"stackFrames\":[" + stackJson() + "],\"totalFrames\":" +
+                           std::to_string(std::max((int)g_callStack.size(), 1)) + "}");
+        return A_NONE;
+    }
+    if (cmd == "scopes")
+    {
+        long long fid = 0;
+        if (a) { lsp::JP f = a->get("frameId"); if (f && f->kind == 2) fid = (long long)f->n; }
+        resp(rs, cmd, "{\"scopes\":[{\"name\":\"局部\",\"variablesReference\":" + std::to_string((int)fid + 1) +
+                       ",\"expensive\":false}]}");
+        return A_NONE;
+    }
+    if (cmd == "variables")
+    {
+        long long ref = 1;
+        if (a) { lsp::JP r = a->get("variablesReference"); if (r && r->kind == 2) ref = (long long)r->n; }
+        resp(rs, cmd, "{\"variables\":[" + varsJson((int)ref) + "]}");
+        return A_NONE;
+    }
+    if (cmd == "evaluate")
+    {
+        std::string ex;
+        if (a) { lsp::JP e = a->get("expression"); if (e && e->kind == 3) ex = e->s; }
+        resp(rs, cmd, "{\"result\":\"" + lsp::esc(evalExpr(ex)) + "\",\"variablesReference\":0}");
+        return A_NONE;
+    }
+    if (cmd == "continue")
+    {
+        resp(rs, cmd, "{\"allThreadsContinued\":true}");
+        return A_CONTINUE;
+    }
+    if (cmd == "next" || cmd == "stepIn" || cmd == "stepOut")
+    {
+        resp(rs, cmd, "");
+        return A_STEP;
+    }
+    if (cmd == "pause")
+    {
+        fail(rs, cmd, "esc 只在语句之间暂停，运行中收到 pause 无法响应");
+        return A_NONE;
+    }
+    if (cmd == "disconnect" || cmd == "terminate")
+    {
+        resp(rs, cmd, "");
+        return A_TERM;
+    }
+    resp(rs, cmd, "");   // 其它请求一律回成功空包，别让客户端卡住
+    return A_NONE;
+}
+
+// 启动前握手：一直处理到 configurationDone（期间会收到 launch / setBreakpoints）
+static bool prelude()
+{
+    g_on = true;
+    while (true)
+    {
+        std::string b;
+        if (!readMsg(b)) return false;
+        if (b.empty()) continue;
+        lsp::Parser jp(b);
+        lsp::JP m = jp.val();
+        if (!m || m->kind != 5) continue;
+        lsp::JP cmdv = m->get("command");
+        std::string cmd = (cmdv && cmdv->kind == 3) ? cmdv->s : "";
+        if (cmd == "configurationDone") { handle(b); return true; }
+        handle(b);
+    }
+}
+
+// 语句钩子：断点命中或单步时停下，同步处理客户端请求
+static void pauseAt(int line)
+{
+    if (!g_on) return;
+    if (g_terminate) throw EscFatal{0};
+    bool bp = g_breakpoints.count(line) > 0;
+    if (!bp && !g_stepPending) return;
+    g_stepPending = false;
+    g_curLine = line;
+    event("stopped", std::string("{\"reason\":\"") + (bp ? "breakpoint" : "step") +
+                         "\",\"threadId\":1,\"allThreadsStopped\":true}");
+    while (true)
+    {
+        std::string b;
+        if (!readMsg(b)) { g_terminate = true; throw EscFatal{0}; }
+        if (b.empty()) continue;
+        int act = handle(b);
+        if (act == A_CONTINUE) return;
+        if (act == A_STEP) { g_stepPending = true; return; }
+        if (act == A_TERM) { g_terminate = true; throw EscFatal{0}; }
+    }
+}
+
+static void finish(int code)
+{
+    if (!g_on) return;
+    g_on = false;
+    event("exited", "{\"exitCode\":" + std::to_string(code) + "}");
+    event("terminated", "");
+}
+}   // namespace dap
 
 static int escMain(int argc, char **argv)
 {
@@ -805,7 +1443,10 @@ static int escMain(int argc, char **argv)
     bool doPack = false;
     bool doCheck = false;
     bool doDiag = false;    // --diagnose：JSON 诊断（VS Code 扩展用）
+    bool doDap = false;     // --dap：VS Code 调试适配器（stdio 上按 DAP 收发）
 bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC）
+    std::string asyncRunName;   // --async-run <函数>：子进程模式，只解析顶层再单独调这个函数
+    std::string asyncOutFile;   // --async-out <文件>：async 结果写这里（父进程 await 读回）
     bool doTrialRun = false;   // --run：配 --diagnose 用，真跑一遍把运行期错误也收进诊断
     bool doFmt = false;
     bool doLintMode = false;
@@ -843,6 +1484,11 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
             doLsp = true;
             continue;
         }
+        if (a == "--dap")   // 调试适配器：VS Code 的 esc 调试类型连这个
+        {
+            doDap = true;
+            continue;
+        }
         if (a == "--diagnose")   // 只解析不执行，把问题以 JSON 打给扩展
         {
             doDiag = true;
@@ -852,6 +1498,8 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
             continue;
         }
         if (a == "--fmt") { doFmt = true; continue; }
+        if (a == "--async-run" && i + 1 < argc) { asyncRunName = argv[++i]; continue; }
+        if (a == "--async-out" && i + 1 < argc) { asyncOutFile = argv[++i]; continue; }
         if (a == "--run") { doTrialRun = true; continue; }   // 配 --diagnose：试跑一遍找运行期错误（无副作用）
         if (a == "--verify") { fmtVerify = true; continue; }   // 配 --fmt：只报告是否需要格式化，不动文件
         if (a == "--lint") { doLintMode = true; continue; }
@@ -904,6 +1552,18 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
 
     if (doLsp) return lspRun(argc, argv);
 
+    // --dap：先在 stdio 上和编辑器握完手（走掉 launch / setBreakpoints / configurationDone），
+    // 拿到脚本路径后照常往下跑，断点由 dbgHook 转到 dap::pauseAt
+    if (doDap)
+    {
+        g_dapMode = true;
+        g_debugMode = true;
+        g_dapOut = dap::outHook;
+        g_dapPauseHook = dap::pauseAt;
+        if (!dap::prelude()) return 0;
+        if (!dap::g_program.empty()) rest.insert(rest.begin(), dap::g_program);
+    }
+
     // --pack 出来的 exe：脚本在自己的尾部，rest 里全是脚本参数
     bool packedSelf = false;
     if (g_bcMainUnit < 0)
@@ -915,6 +1575,10 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
             packedSelf = true;
         }
     }
+
+#ifdef ESC_WASM
+    if (g_wasmSrc) rest.push_back("<playground>");   // 有源码了：别掉进交互模式
+#endif
 
     if (rest.empty() && !packedSelf)
     {
@@ -1093,6 +1757,14 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     std::string scriptArg;
     std::string src;
     size_t argStart = 1;   // args 从 rest 的第几个开始（打包 exe 没有脚本名，从 0 起）
+#ifdef ESC_WASM
+    if (g_wasmSrc)   // playground：源码直接给进来，不读文件、不进交互模式
+    {
+        scriptArg = "<playground>";
+        src = g_wasmSrc;
+    }
+    else
+#endif
     if (packedSelf)
     {
         scriptArg = g_bcUnits[0].path;
@@ -1116,7 +1788,9 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
         }
         else if (!loadSourceFile(scriptArg, src))
         {
-            printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), scriptArg.c_str());
+            char tmp[600];
+            snprintf(tmp, sizeof tmp, trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), scriptArg.c_str());
+            outEmit(tmp, 2);
             return 1;
         }
     }
@@ -1165,11 +1839,13 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
             else if (ch != '\r') cur.push_back(ch);
         }
         if (!cur.empty()) g_dbgSrcLines.push_back(cur);
-        printf("[debug] %s  ·  断点 %d 个  ·  h 看命令，n 下一步，c 继续，q 退出\n",
-               scriptArg.c_str(), (int)g_breakpoints.size());
+        if (!g_dapMode)
+            printf("[debug] %s  ·  断点 %d 个  ·  h 看命令，n 下一步，c 继续，q 退出\n",
+                   scriptArg.c_str(), (int)g_breakpoints.size());
     }
     g_scriptDir = packedSelf ? dirOfPath(argv[0]) : dirOfPath(scriptArg);   // import 相对路径按脚本所在目录找
     g_diagFile = scriptArg;   // --diagnose 的 file 字段
+    g_scriptFile = packedSelf ? std::string() : scriptArg;   // async 子进程拿它重跑同一份脚本
 
     // 命令行参数：esc x.esc a b c  ->  args = {"a","b","c"}、argc = 3
     ArrayT argvList;
@@ -1177,6 +1853,8 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     scope.push_back(makeVar("args", Variant(argvList)));
     scope.push_back(makeVar("argc", Variant((long long)argvList.size())));
     if (doCheck) { g_exec = false; g_checkMode = true; }   // --check：只解析、预扫，不执行任何语句
+    // --async-run：只把顶层解析掉（不执行），函数定义都登记好，随后单独调目标函数
+    if (!asyncRunName.empty()) { g_exec = false; g_checkMode = true; g_stopOnError = false; }
     if (doDiag && doTrialRun)
     {
         // --diagnose --run：真跑一遍，但 print/input/sleep/exit 吞掉、写盘开窗假成功，
@@ -1216,8 +1894,8 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     }
     catch (const EvalError &e)
     {
-        printf("%s\n", e.msg.c_str());
-        if (!e.stack.empty()) printf("%s", e.stack.c_str());
+        outEmit(e.msg + "\n", 2);
+        if (!e.stack.empty()) outEmit(e.stack, 2);
         g_errorCount++;
     }
     catch (const TrialStop &)
@@ -1231,6 +1909,62 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     catch (const ExitSignal &x)
     {
         return x.code;   // exit(n) 的返回码
+    }
+
+    if (!asyncRunName.empty())
+    {
+        // 顶层已经解析完（没执行），这里把目标函数真跑一遍，结果按 "类型\n值" 写进 --async-out
+        g_exec = true;
+        g_checkMode = false;
+        g_diags.clear();
+        g_errorCount = 0;
+        if (!asyncOutFile.empty())
+        {
+            // 函数里的 print / 报错别插进父进程终端：转到旁边的日志文件
+            freopen((asyncOutFile + ".log").c_str(), "w", stdout);
+            freopen((asyncOutFile + ".log").c_str(), "a", stderr);
+        }
+        std::vector<Variant> av;
+        for (size_t i = argStart; i < rest.size(); i++) av.push_back(asyncDecArg(rest[i]));
+        bool found = false;
+        Variant r(0LL);
+        std::string errMsg;
+        try
+        {
+            r = callFuncByName(asyncRunName, av, found);
+        }
+        catch (const EvalError &e) { errMsg = e.msg; }
+        catch (const ExitSignal &) { errMsg = "exit() called inside async func"; }
+        catch (...) { errMsg = "async func threw"; }
+        if (g_errorCount > 0 && errMsg.empty())
+        {
+            // 报错已经写进日志了，捞第一条 error: 原文回传给父进程
+            fflush(stdout);
+            fflush(stderr);
+            errMsg = "runtime error in async func";
+            if (!asyncOutFile.empty())
+            {
+                std::ifstream fi(ioPath(asyncOutFile + ".log").c_str());
+                std::string ln, firstErr, firstAny;
+                while (std::getline(fi, ln))
+                {
+                    while (!ln.empty() && (ln.back() == '\r' || ln.back() == ' ')) ln.pop_back();
+                    if (ln.empty()) continue;
+                    if (firstAny.empty()) firstAny = ln;
+                    if (ln.find("error:") != std::string::npos) { firstErr = ln; break; }
+                }
+                if (!firstErr.empty()) errMsg = firstErr;
+                else if (!firstAny.empty()) errMsg = firstAny;
+            }
+        }
+        std::string txt = errMsg.empty() ? asyncEncResult(r) : ("e\n" + errMsg);
+        if (!found) txt = "e\nasync: no such func " + asyncRunName;
+        if (!asyncOutFile.empty())
+        {
+            std::ofstream fo(ioPath(asyncOutFile).c_str(), std::ios::binary);
+            if (fo) fo.write(txt.data(), txt.size());
+        }
+        return found ? 0 : 3;
     }
 
 #ifndef ESC_EMBED_SCRIPT
@@ -1248,6 +1982,8 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
         out += "]}";
         printf("%s\n", out.c_str());
     }
+    if (!g_dapMode)
+    {
     if (doCheck && !doDiag)
     {
         if (g_errorCount == 0) printf(trMsg("syntax OK: %s\n", "语法通过: %s\n"), scriptArg.c_str());
@@ -1271,6 +2007,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     if (g_errOverflow > 0)
         printf(trMsg("[%d more issue(s) not shown]\n",
                      "[还有 %d 处错误未显示]\n"), g_errOverflow);
+    }
 #endif
 
 #ifdef _WIN32
@@ -1313,13 +2050,19 @@ static void *escRunThread(void *p)
 
 int main(int argc, char **argv)
 {
-#ifdef _WIN32
+#ifdef ESC_WASM
+    // 浏览器里没有线程/大栈那套：直接在当前栈上跑（playground 的脚本都是小脚本）
+    int rc0 = escMain(argc, argv);
+    dap::finish(rc0);
+    return rc0;
+#elif defined(_WIN32)
     EscRunCtx ctx{argc, argv, 0};
     void *h = CreateThread(nullptr, 256ull * 1024ull * 1024ull, escRunThread, &ctx, 0, nullptr);
     if (h)
     {
         WaitForSingleObject(h, 0xFFFFFFFFu);
         CloseHandle(h);
+        dap::finish(ctx.rc);
         return ctx.rc;
     }
 #else
@@ -1346,11 +2089,42 @@ int main(int argc, char **argv)
     if (started)
     {
         pthread_join(th, nullptr);
+        dap::finish(ctx.rc);
         return ctx.rc;
     }
 #endif
-    return escMain(argc, argv);
+    int rc = escMain(argc, argv);
+    dap::finish(rc);
+    return rc;
 }
+
+#ifdef ESC_WASM
+// ---------- 浏览器 playground 的入口 ----------
+// 前端每次「运行」都新建一个 wasm 实例（模块可缓存），再把源码字符串写进 wasm 内存传进来：
+//   const p = wasi.allocString(src); exports.esc_run(p, 0);
+// 输出走 WASI 的 fd 1/2，前端 shim 捕获后渲染；返回值就是 esc 的退出码（0 成功）。
+extern "C" __attribute__((export_name("esc_run"))) int esc_run(const char *src, const char *errLang);
+// 前端要往 wasm 线性内存里塞源码，得有块可写的内存：直接借 libc 的 malloc
+extern "C" __attribute__((export_name("esc_alloc"))) void *esc_alloc(unsigned long n);
+extern "C" __attribute__((export_name("esc_free"))) void esc_free(void *p);
+
+extern "C" void *esc_alloc(unsigned long n) { return malloc((size_t)n); }
+extern "C" void esc_free(void *p) { free(p); }
+
+extern "C" int esc_run(const char *src, const char *errLang)
+{
+    static char *wargv[] = {(char *)"esc", nullptr};
+    g_wasmSrc = src ? src : "";
+    if (errLang && errLang[0])
+    {
+        std::string u(errLang);
+        for (auto &ch : u) ch = (char)tolower((unsigned char)ch);
+        if (u == "zh-cn" || u == "zh" || u == "cn" || u == "chinese") g_errorLang = 1;
+        else g_errorLang = 0;
+    }
+    return escMain(1, wargv);
+}
+#endif
 
 
 

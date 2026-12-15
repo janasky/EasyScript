@@ -1,0 +1,7 @@
+6
+8
+a
+line 2: warning: old is deprecated
+line 3: warning: old is deprecated
+line 7: warning: ancient is deprecated
+line 8: warning: ancient is deprecated

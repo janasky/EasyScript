@@ -332,6 +332,8 @@ static inline void profAddFast(const std::string &k, long long t0)
 // 调用路径共用：命中就返回 true（结果已放进 out），否则 false 走原逻辑
 static bool tryFastReturn(size_t fidx, const FuncDef &def, std::vector<Variant> &args, Variant &out)
 {
+    // 调试会话必须能停进函数体，快路径跳过了语句循环 → 断点/单步全失效；--trace 同理
+    if (g_debugMode || g_trace) return false;
     const FastRetPlan &plan = retPlanFor(fidx, def);
     if (!plan.ok) return false;
     long long t0 = g_profMode ? profNowNs() : 0;
@@ -1802,10 +1804,12 @@ void Parser::parseFunc(std::string namePrefix)
     FuncDef fd;
     fd.name = namePrefix + current.strVal;
     if (g_memoNext) { fd.memo = true; g_memoNext = false; }   // @memo 装饰
+    if (g_asyncNext) { fd.isAsync = true; g_asyncNext = false; }   // async func
     if (g_deprNext)
     {
         g_deprNext = false;
-        printf(trMsg("warning: %s is deprecated\n", "警告：%s 已标记为过时\n"), fd.name.c_str());
+        g_deprFuncs.insert(fd.name);                          // 调用点提醒用
+        pwarn("%s is deprecated\n", fd.name.c_str());
     }
     advance();
     fd.typeParams = collectTypeParams(&fd.typeCons);   // func f<T>(...)：记下类型参数名
@@ -2143,6 +2147,12 @@ bool Parser::tryCallFunc(Variant &out)
         }
     }
     if (fidx == funcs.size()) return false;
+    // @deprecated：调用点静态提醒一次（--check 也走这条路，所以不执行也能看到）
+    if (g_deprFuncs.count(nm) && !g_deprWarned.count(nm))
+    {
+        g_deprWarned.insert(nm);
+        pwarn("%s is deprecated\n", nm.c_str());
+    }
     Lexer::Snap snap = lex.snapshot();
     Token saveTok = current;
     markRecord();
@@ -2365,6 +2375,24 @@ bool Parser::tryCallFunc(Variant &out)
         return true;
     }
 
+    // async func：丢给子进程真并行跑，这里只返回任务句柄（await 时才等结果）
+    if (g_exec && !g_trial && def.isAsync)
+    {
+        int tid = asyncSpawn(def.name, args);
+        if (tid < 0)
+        {
+            perr("async: cannot start worker process for %s\n", def.name.c_str());
+            out = Variant(0LL);
+            g_voidCall = false;
+            return true;
+        }
+        DictT td;
+        td["__task__"] = Variant((long long)tid);
+        out = Variant(td);
+        g_voidCall = false;
+        return true;
+    }
+
     // 含 yield 的函数：调用时只造一个生成器返回，函数体等第一次 next 才跑（惰性）
     if (g_exec && def.hasYield)
     {
@@ -2456,7 +2484,13 @@ bool Parser::tryCallFunc(Variant &out)
 
     g_voidCall = ((def.retType == TOK_IDENT && def.retTypeName.empty()) || def.retType == TOK_VOID);   // 没写返回类型 / 写的 void = 空函数
     Variant finalV = yieldResult(ret, __ys.buf);
-    if (def.memo && !def.hasYield) g_memoCache[def.name][memoKey] = finalV;
+    if (def.memo && !def.hasYield)
+    {
+        // 缓存上限：到顶就整批丢掉，防止长跑时内存一路涨（命中率换内存）
+        auto &slot = g_memoCache[def.name];
+        if (slot.size() >= kMemoMax) slot.clear();
+        slot[memoKey] = finalV;
+    }
     out = finalV;
     return true;
 }
@@ -3985,6 +4019,10 @@ bool g_debugBusy = false;        // 正在 REPL 里（防重入）
 bool g_debugEOF = false;         // stdin 断了：后面不再停，直接跑完
 std::vector<std::string> g_dbgSrcLines;
 
+// DAP（VS Code 调试适配器）模式：dbgHook 不做小 REPL，改交给 50_cli 里的协议主循环
+bool g_dapMode = false;
+void (*g_dapPauseHook)(int ln) = nullptr;
+
 static void dbgHelp()
 {
     printf("  n / s        下一步（进函数）\n");
@@ -4112,6 +4150,7 @@ static void dbgRepl(int ln)
 // 语句执行前的钩子：断点命中或「下一步」就停
 static void dbgHook(int ln)
 {
+    if (g_dapMode && g_dapPauseHook) { g_dapPauseHook(ln); return; }
     if (!g_debugMode || g_debugEOF || g_debugBusy) return;
     bool hit = g_breakpoints.count(ln) > 0;
     if (!hit && !g_debugStepOnce) return;
@@ -4155,7 +4194,9 @@ void Parser::parseStmt()
         if (isFunc)
         {
             advance();    // async
+            g_asyncNext = true;
             parseFunc();  // func ...
+            g_asyncNext = false;
             return;
         }
     }
@@ -4728,7 +4769,7 @@ void Parser::parseStmt()
                 if (i) line += " ";               // 多参数用空格隔开
                 line += toStr(vals[i]);
             }
-            std::cout << line << "\n";
+            outEmit(line + "\n");
         }
         return;
     }
@@ -4776,6 +4817,8 @@ void Parser::parseStmt()
         advance();
         DictT ed;
         std::vector<Variant> enumVals;
+        std::map<std::string, Variant> memVals;      // 成员名 → 值（给 .name()/.ordinal() 反查用）
+        std::vector<std::string> memOrder;
         Variant nextVal((long long)0);
         while (current.type != TOK_RBRACE && current.type != TOK_EOF)
         {
@@ -4827,6 +4870,8 @@ void Parser::parseStmt()
                 g_exec = savedG;
             }
             ed[mn] = nextVal;
+            memVals[mn] = nextVal;
+            memOrder.push_back(mn);
             if (g_exec)
             {
                 // namespace 里的枚举成员只进本命名空间，不往全局漏
@@ -4857,6 +4902,8 @@ void Parser::parseStmt()
             }
             g_enumVals[en] = nums;
             g_enumStrVals[en] = strs;
+            g_enumMembers[en] = memVals;
+            g_enumOrder[en] = memOrder;
         }
         return;
     }
@@ -5891,6 +5938,47 @@ static bool cmpIsThreeWay(const std::string &fname, const ArrayT &arr)
         return (v1 < 0 || v1 > 1 || v2 < 0 || v2 > 1);
     }
     return false;
+}
+
+// 枚举值上的方法：Color.RED.name() / .ordinal() / .value()
+// 值语义不带类型信息，只能按「值 == 某个枚举成员的值」反查；多个枚举撞值时取先声明的那支。
+Variant applyEnumValMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok)
+{
+    ok = false;
+    if (m != "name" && m != "ordinal" && m != "value") return Variant(0LL);
+    if (!args.empty())
+    {
+        perr(".%s takes no arguments\n", m.c_str());
+        ok = true;
+        return Variant(0LL);
+    }
+
+    std::string mn;
+    int ord = -1, enOrd = -1;
+    for (auto &kv : g_enumMembers)
+    {
+        std::vector<std::string> &order = g_enumOrder[kv.first];
+        enOrd = -1;
+        for (size_t i = 0; i < order.size(); i++)
+        {
+            auto it = kv.second.find(order[i]);
+            if (it == kv.second.end()) continue;
+            const Variant &v = it->second;
+            bool same = false;
+            if (v.tag == Variant::TAG_INT || v.tag == Variant::TAG_BIG)
+                same = (slot->tag == Variant::TAG_INT || slot->tag == Variant::TAG_BIG) && toInt(v) == toInt(*slot);
+            else if (v.tag == Variant::TAG_STR)
+                same = (slot->tag == Variant::TAG_STR) && toStr(v) == toStr(*slot);
+            if (same) { mn = order[i]; ord = (int)i; enOrd = 1; break; }
+        }
+        if (enOrd > 0) break;
+    }
+    if (mn.empty()) return Variant(0LL);   // 不是枚举值：交回原方法表报错
+
+    ok = true;
+    if (m == "name") return Variant(mn);
+    if (m == "ordinal") return Variant((long long)ord);
+    return *slot;                          // value()
 }
 
 // slot 指向真正的数组（变量本身或某个元素），所以 push/pop 这些能改到原数组
@@ -7904,11 +7992,11 @@ static int watchRun(const std::string &self, const std::string &file)
         last = fileStampOf(file);
         while (true)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            escSleepMs(400);
             long long now2 = fileStampOf(file);
             if (now2 < 0) continue;                    // 编辑器中保存瞬间可能读不到，等下一轮
             if (now2 == last) continue;
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));   // 等写盘落定
+            escSleepMs(150);   // 等写盘落定
             long long again = fileStampOf(file);
             if (again == now2) break;
             last = again;
@@ -8358,7 +8446,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.54.0";
+static const char *ESC_VERSION = "0.55.0";
 
 static void printUsage()
 {

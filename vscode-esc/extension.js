@@ -582,6 +582,7 @@ function kindOf(kind) {
 // PATH 常常失灵（VS Code 比 PATH 改动更早启动，扩展宿主沿用的是旧环境变量），
 // 所以 Windows 上再补一趟注册表里的用户级 Path，逐个目录探 esc.exe
 let escExeCache = null;
+let debugFactory = null;   // 断点调试的 DebugAdapterDescriptorFactory
 function escExe() {
   const cfg = vscode.workspace.getConfiguration('esc');
   const manual = cfg.get('executable');
@@ -1210,6 +1211,17 @@ function activate(context) {
         return;
       }
       await ed.document.save();          // 调试跑的是磁盘上的文件
+      // 优先走 DAP：F9 的断点、单步、变量面板、悬停求值都能用
+      if (vscode.debug && vscode.debug.startDebugging && debugFactory) {
+        const started = await vscode.debug.startDebugging(undefined, {
+          type: 'esc',
+          request: 'launch',
+          name: '调试当前 EasyScript 文件',
+          program: ed.document.uri.fsPath
+        });
+        if (started) return;
+      }
+      // 回退：终端里跑 esc --debug，光标行当断点
       const line = ed.selection.active.line + 1;
       const term = vscode.window.createTerminal({ name: 'esc debug', cwd: path.dirname(ed.document.uri.fsPath) });
       term.show();
@@ -1347,6 +1359,22 @@ function activate(context) {
       }
     })
   );
+
+  // 断点调试：把 esc --dap 当成 Debug Adapter 直接喂给 VS Code
+  if (vscode.debug && vscode.debug.registerDebugAdapterDescriptorFactory && vscode.DebugAdapterExecutable) {
+    const factory = {
+      createDebugAdapterDescriptor(session) {
+        const exe = escExe();
+        if (!exe) {
+          vscode.window.showErrorMessage('找不到 esc 解释器，无法调试。请在设置里填 esc.executable。');
+          return undefined;
+        }
+        return new vscode.DebugAdapterExecutable(exe, ['--dap']);
+      }
+    };
+    debugFactory = factory;
+    context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory('esc', factory));
+  }
 }
 
 function deactivate() {
@@ -1354,6 +1382,7 @@ function deactivate() {
     diagCol.dispose();
     diagCol = null;
   }
+  if (debugFactory) debugFactory = null;   // 注册句柄已在 subscriptions 里，由 VS Code 统一释放
 }
 
 module.exports = {

@@ -220,7 +220,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.54.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.55.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -239,7 +239,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.54.0-win64.zip">下载 esc-0.54.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.55.0-win64.zip">下载 esc-0.55.0-win64.zip</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
     </div>
@@ -319,7 +319,11 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
 
-    <div class="card"><span class="tag">语法</span><h4>0.54.0：A 档静默错全修</h4><p><span><code>"%d" % 5</code> 走 printf 式格式化（<code>%s-%d" % {"a", 2}</code> 也行），不再被取模抢走；<code>match 2 { 1 | 2: … }</code> 里 <code>|</code> 当「或」，<code>match {} { {}: … }</code> 匹配空容器；<code>int x, y = 字典</code> 现在直接报错并提示改用 <code>var {"k": v}</code>，不再静默给 x 整个字典、y 给 0。</span></p></div>
+    <div class="card"><span class="tag">性能</span><h4>0.55.0：函数调用快 27%</h4><p><span>内置名判定改成哈希表，<code>parseAtom</code> 按标识符后面的字符分派，常见调用形态不再逐个试错。20 万次调用 <strong>27%</strong> 提升，<code>fib(22)</code> <strong>24%</strong> 提升。</span></p></div>
+<div class="card"><span class="tag">工具链</span><h4>0.55.0：真调试器（DAP）</h4><p><span><code>esc --dap</code> 对接 Debug Adapter Protocol：VS Code 里 F5 断点、单步、调用栈、局部变量、调试控制台求值全都能用。断点按行号命中，程序输出走 <code>output</code> 事件，不和协议流串台。</span></p></div>
+<div class="card"><span class="tag">工具链</span><h4>0.55.0：LSP 补齐六项</h4><p><span>跳定义、找引用、重命名、文档符号、参数提示、格式化。顺带修掉变量扫描的老 bug——<code>int x = 1</code> 以前永远收集不到变量，导致补全和跳转都找不到 x。</span></p></div>
+<div class="card"><span class="tag">语言</span><h4>0.55.0：enum 值方法、memo 上限、async 真并发</h4><p><span><code>Color.RED.name()</code> / <code>.ordinal()</code> / <code>.value()</code> 按值反查成员；<code>@memo</code> 缓存到 4096 条自动清理，<code>@deprecated</code> 第一次调用打一行警告；<code>async</code> 改成子进程真并发，两路 150 万次循环实测 <strong>3783ms → 1197ms</strong>，异常也能跨进程抛回来被 <code>try/catch</code> 接住。</span></p></div>
+<div class="card"><span class="tag">语法</span><h4>0.54.0：A 档静默错全修</h4><p><span><code>"%d" % 5</code> 走 printf 式格式化（<code>%s-%d" % {"a", 2}</code> 也行），不再被取模抢走；<code>match 2 { 1 | 2: … }</code> 里 <code>|</code> 当「或」，<code>match {} { {}: … }</code> 匹配空容器；<code>int x, y = 字典</code> 现在直接报错并提示改用 <code>var {"k": v}</code>，不再静默给 x 整个字典、y 给 0。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.54.0：解构、if 表达式、as</h4><p><span>赋值侧 <code>{a, b} = xs</code>、声明侧嵌套 <code>int a, {b, c} = {1, {2, 3}}</code>、<code>if</code> 当表达式（含 <code>elif</code>）、<code>catch (int|str e)</code> 联合类型、<code>assert cond, "msg"</code> 语句形式、<code>x is array&lt;int&gt;</code> 内置类型判断、<code>5 as str</code> / <code>"abc" as array</code> 转换。另外 <code>===</code> / <code>!==</code> 与 <code>&lt;=&gt;</code> 三路比较（返回 -1/0/1，类内可 <code>func &lt;=&gt;</code> 重载）。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.54.0：enum 方法、@memo、async/await</h4><p><span>enum 内能写方法，注册成 <code>Color.describe(Color.RED)</code>；<code>@memo</code> 按实参缓存返回值（fib(30) 从秒级降到瞬时），<code>@deprecated</code> 打一行警告；<code>async</code> / <code>await</code> 语法走通（当前同步执行，真并发仍用 <code>thread</code>）；<code>match case v when cond</code> 的 <code>when</code> 与 <code>if</code> 同为守卫。</span></p></div>
     <div class="card"><span class="tag">工具链</span><h4>0.54.0：token 缓存带格式版本</h4><p><span><code>.esc_cache</code> 的 key 里混入 <code>BC_FMT_VER</code>，以后改 <code>TokenType</code> 枚举不会再让旧缓存读错位（此前现象是「直接跑正常、读缓存报 need a struct name」）。</span></p></div>    <div class="card"><span class="tag">语法</span><h4>0.53.0：字典推导与循环过滤</h4><p><span>字典推导 <code>{k: v * 2 for k, v in d}</code>，可带 <code>if</code>；键按字符串存，和 <code>d[1]</code> / <code>d["1"]</code> 同一个键。<code>for x in xs if cond { }</code> 也通了，数组、字典、字符串直接预筛成副本，生成器先抽干再筛（上限 20 万项）。</span></p></div>
@@ -529,10 +533,10 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>esc-0.54.0-win64.zip</h3>
+      <h3>esc-0.55.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.54.0-win64.zip">下载 zip</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.55.0-win64.zip">下载 zip</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.52.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>

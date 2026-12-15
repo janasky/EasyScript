@@ -3,6 +3,12 @@
 #define _XOPEN_SOURCE 700
 #endif
 
+// wasm 目标（浏览器 playground）：wasi-sdk 直接编，或者 emscripten 的 standalone wasm。
+// 两者都没有 ucontext / fiber / 子进程，相关能力在下面用 ESC_WASM 分支退化成「不可用 + 明确报错」
+#if (defined(__wasi__) || defined(__EMSCRIPTEN__)) && !defined(ESC_WASM)
+#define ESC_WASM 1
+#endif
+
 #include <iostream>
 #include <string>
 #include <vector>
@@ -25,7 +31,9 @@
 #include <functional>
 #include <chrono>
 #include <regex>
-#include <thread>
+#ifndef ESC_WASM
+#include <thread>   // wasi-sysroot 的 libc++ 编的时候没开线程支持，<thread> 直接 #error
+#endif
 #include <ctime>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -64,8 +72,10 @@
 #define ESC_WIN_GUI 1   // windows.h 已经在手，下面的 kernel32 手写声明不用再来一遍
 #else
 #include <unistd.h>
-#include <ucontext.h>
+#ifndef ESC_WASM
+#include <ucontext.h>     // wasi 没有协程上下文：生成器在 wasm 下走「不可用」分支
 #include <pthread.h>
+#endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>   // macOS 没有 /proc/self/exe，取 exe 路径要用这个
 #endif
@@ -109,6 +119,17 @@ extern "C" __declspec(dllimport) void *__stdcall CreateFiber(unsigned __int64 st
 extern "C" __declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
 extern "C" __declspec(dllimport) void __stdcall DeleteFiber(void *fiber);
 #endif
+
+// 睡一会儿（sleep 内置函数、watch 重试间隔都走它）。
+// wasm 里没有线程也不能阻塞浏览器主线程：直接返回，语义退化成「不睡」。
+inline void escSleepMs(double ms)
+{
+#ifdef ESC_WASM
+    (void)ms;
+#else
+    if (ms > 0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(ms));
+#endif
+}
 
 enum TokenType {
     TOK_NUMBER,
@@ -324,7 +345,7 @@ std::string stackText()
 // 回放模式（token 数组）没有 src，自动跳过，只留原来的行号提示。
 class Lexer;
 Lexer *g_curLex = nullptr;
-void printErrLineCtx(const char *msg);
+std::string errLineCtxText(const char *msg);
 bool fixupErrToIdent(const char *msg);
 
 // ---------- 错误消息本地化（--errorlang EN-US|ZH-CN）----------
@@ -705,6 +726,16 @@ static void printProfile(double totalMs)
         printf("  %-30s %8lld %11.3f %11.3f %6.1f%%\n", v[i].first.c_str(), v[i].second.calls, selfMs, totMs, share);
     }
 }
+// ---------- 输出分流：DAP 调试会话里 print / 报错得走 output 事件，混进 stdout 会撕坏协议流 ----------
+extern bool g_dapMode;                                       // 定义在 40_runtime（调试段）
+extern bool g_debugMode;                                     // 同上
+void (*g_dapOut)(const std::string &s, int cat) = nullptr;   // 1 = stdout，2 = stderr
+inline void outEmit(const std::string &s, int cat = 1)
+{
+    if (g_dapOut) { g_dapOut(s, cat); return; }
+    fwrite(s.data(), 1, s.size(), cat == 2 ? stderr : stdout);
+}
+
 // 报错统一入口：自动带上行号
 void perr(const char *fmt, ...)
 {
@@ -759,15 +790,38 @@ void perr(const char *fmt, ...)
     if (!g_errSeenKeys.insert(key).second) { g_errDupHidden++; return; }
     if ((int)g_errSeenKeys.size() > kErrPrintMax) { g_errOverflow++; g_errorCount++; return; }
 
-    printf("line %d:%d: error: ", g_errLine, g_errCol);
-    printf("%s", buf);
-    printErrLineCtx(buf);
+    char head[64];
+    snprintf(head, sizeof head, "line %d:%d: error: ", g_errLine, g_errCol);
+    std::string out = head;
+    out += buf;
+    out += errLineCtxText(buf);
     // 出错时把函数调用链打出来（太深会自动省略中间层）
     std::string st = stackText();
-    if (!st.empty()) printf("%s", st.c_str());
+    if (!st.empty()) out += st;
+    outEmit(out, 2);
 
     g_errorCount++;
     if (g_stopOnError && g_exec) throw EscFatal{2};   // 停在这里，别再拿 0 往下跑
+}
+
+// 警告统一入口：带行号，但不计错误数、不进 --diagnose 的诊断列表
+void pwarn(const char *fmt, ...)
+{
+    if (g_suppressErr) return;
+    char buf[1024];
+    const char *fmtUse = fmt;
+    if (g_errorLang == 1)
+    {
+        const char *z = errMsgZh(fmt);
+        if (z) fmtUse = z;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmtUse, ap);
+    va_end(ap);
+    std::string s = "line " + std::to_string(g_errLine) + ": warning: " + std::string(buf);
+    if (s.empty() || s.back() != '\n') s += "\n";
+    outEmit(s, 2);   // 走 stderr：不吃 --diagnose 的 JSON，也不撕 DAP 协议流
 }
 
 // JSON 字符串转义（--diagnose 的输出；UTF-8 字节原样透传）

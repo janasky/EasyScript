@@ -1,0 +1,6 @@
+a=449985000
+b=42
+c=14
+worker says 5
+d=6
+caught: line 8:34: error: divide by zero

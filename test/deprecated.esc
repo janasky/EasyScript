@@ -1,0 +1,8 @@
+@deprecated
+func old(int x) -> int { return x * 2 }
+print(old(3))
+print(old(4))
+
+@deprecated
+func ancient() -> str { return "a" }
+print(ancient())

@@ -2595,11 +2595,21 @@ Variant Parser::parseAtom()
 {
     // if 当表达式：var x = if cond { a } else { b }
     if (current.type == TOK_IF) return parseIfExpr();
-    // await 表达式：等异步结果（当前实现同步执行，直接取值）
+    // await 表达式：等异步结果
+    // 值是 async 任务（dict 里带 __task__ 句柄）就真等子进程跑完并取回结果；
+    // 普通值原样返回，这样 await 套在同步调用上也不会报错
     if (current.type == TOK_IDENT && current.strVal == "await")
     {
         advance();
-        return parseAtom();
+        Variant v = parseAtom();
+        if (v.tag == Variant::TAG_DICT)
+        {
+            DictT &d = dictOf(v);
+            auto it = d.find("__task__");
+            if (it != d.end() && (it->second.tag == Variant::TAG_INT))
+                return asyncAwait((int)std::get<long long>(it->second.data));
+        }
+        return v;
     }
     // switch 当表达式：var n = switch (x) { case 1: 10 case 2: 20 }
     if (current.type == TOK_SWITCH) return parseSwitchExpr();
@@ -2804,6 +2814,13 @@ Variant Parser::parseAtom()
             // 没命中的分支里不读输入；试跑时也不等键盘，免卡住。
             // 但交互脚本（while true 里反复 input）会拿空串无限转圈把诊断刷爆，所以调 8 次后刹车。
             if (g_trial && ++g_trialInputs > 8) throw TrialStop{};
+            return Variant(std::string(""));
+        }
+
+        if (g_dapMode)
+        {
+            // 调试会话的 stdin 归协议用，这里不能抢，直接给空串
+            outEmit("input 在调试会话里不会读键盘，返回空字符串\n", 2);
             return Variant(std::string(""));
         }
 
@@ -4748,11 +4765,19 @@ void Parser::bindDestrPatAt(const DestrPat &p, const Variant &src)
 // 单元后面可以接任意多个 [index]，支持 arr[0]、arr[1][2]
 Variant Parser::parsePrimary()
 {
-    // await expr：等异步结果（当前实现同步执行，直接取值）
+    // await expr：等异步结果（值是任务句柄就真等子进程，否则原样返回）
     if (current.type == TOK_IDENT && current.strVal == "await")
     {
         advance();
-        return parsePrimary();   // 后面那串（含调用、下标链）照常解析
+        Variant v = parsePrimary();   // 后面那串（含调用、下标链）照常解析
+        if (v.tag == Variant::TAG_DICT)
+        {
+            DictT &d = dictOf(v);
+            auto it = d.find("__task__");
+            if (it != d.end() && it->second.tag == Variant::TAG_INT)
+                return asyncAwait((int)std::get<long long>(it->second.data));
+        }
+        return v;
     }
     // match 表达式：match x { 1: "one"; 2, 3: "few"; default: "many" }
     if (current.type == TOK_IDENT && current.strVal == "match") return parseMatch();
@@ -6018,10 +6043,20 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
         else if (m == "reset") { perr("a generator cannot be restarted, call the func again\n"); res = Variant::makeNull(); }
         else { perr("gen has no method %s (only next() and done())\n", m.c_str()); res = Variant(0LL); }
     }
-    else if (slot && (slot->tag == Variant::TAG_STR || slot->tag == Variant::TAG_CHR))
-        res = applyStrMethod(m, slot, args, ok);
     else
-        res = applyArrayMethod(m, slot, args, ok);
+    {
+        // 枚举值的 name()/ordinal()/value()：先按枚举成员反查，认不出再走原来的方法表
+        bool enumOk = false;
+        if (slot && (slot->tag == Variant::TAG_INT || slot->tag == Variant::TAG_BIG || slot->tag == Variant::TAG_STR))
+            res = applyEnumValMethod(m, slot, args, enumOk);
+        if (!enumOk)
+        {
+            if (slot && (slot->tag == Variant::TAG_STR || slot->tag == Variant::TAG_CHR))
+                res = applyStrMethod(m, slot, args, ok);
+            else
+                res = applyArrayMethod(m, slot, args, ok);
+        }
+    }
     if (root && root != slot) *root = *slot;   // 改过的容器同步回根槽（a.b.push(x) 才改得到字段）
     g_methodCall = true;
     return parsePostfix(res);           // 结果还能继续 .xxx / [i]

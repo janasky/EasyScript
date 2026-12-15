@@ -1,0 +1,12 @@
+// dap 冒烟测试脚本：断点设在第 5 行（add 里的 return），三次 add 调用都会停
+print("start")
+
+func add(a, b) {
+    return a + b
+}
+
+int s = 0
+foreach i in {1, 2, 3} {
+    s = s + add(i, 1)
+}
+print("sum", s)

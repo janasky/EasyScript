@@ -1,0 +1,10 @@
+enum Color { RED, GREEN = 10, BLUE }
+print(Color.RED.name(), Color.GREEN.ordinal(), Color.BLUE.value())
+print(Color.BLUE.name())
+Color c = Color.GREEN
+print(c.name(), c.ordinal())
+enum Http { OK = 200, NOTFOUND = 404 }
+print(Http.OK.name(), Http.NOTFOUND.ordinal())
+print(Color.RED.value() + 1)
+enum Str { A = "aa", B = "bb" }
+print(Str.B.name(), Str.B.value())

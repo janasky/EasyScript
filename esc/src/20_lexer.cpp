@@ -1635,7 +1635,7 @@ bool isBuiltinName(const std::string &n)
 // 解释器的执行状态全是全局变量（frames / g_* / 生成器栈），真开 std::thread 会互相踩。
 // 所以 thread() 起的是独立的 esc 进程：状态天然隔离、输出直接进同一个控制台，
 // 代价是每个线程一份解释器内存（几十 MB 级），换来的是零改动、零风险的真并行。
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(ESC_WASM)
 #include <spawn.h>
 #include <sys/wait.h>
 extern char **environ;
@@ -1656,7 +1656,9 @@ static bool childValid(int id) { return id >= 1 && id <= (int)g_childs.size() &&
 static std::string childSelfPath()
 {
     char buf[4096];
-#ifdef _WIN32
+#ifdef ESC_WASM
+    (void)buf;   // 浏览器里没有「可执行的自己」，thread/async 用不了
+#elif defined(_WIN32)
     unsigned long n = GetModuleFileNameA(nullptr, buf, sizeof(buf) - 1);
 #elif defined(__APPLE__)
     uint32_t sz = (uint32_t)sizeof(buf) - 1;
@@ -1664,9 +1666,13 @@ static std::string childSelfPath()
 #else
     long n = (long)readlink("/proc/self/exe", buf, sizeof(buf) - 1);
 #endif
+#if !defined(ESC_WASM)
     if (n <= 0) return std::string();
     buf[n] = 0;
     return ansiToUtf8(std::string(buf));
+#else
+    return std::string();
+#endif
 }
 
 static int childSpawn(const std::string &script, const std::vector<std::string> &extra)
@@ -1683,6 +1689,9 @@ static int childSpawn(const std::string &script, const std::vector<std::string> 
     if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return -1;
     CloseHandle(pi.hThread);
     g_childs.push_back(ChildProc{true, false, 0, (long long)(intptr_t)pi.hProcess});
+#elif defined(ESC_WASM)
+    (void)script; (void)extra;
+    return -1;   // wasm 里起不了子进程
 #else
     std::vector<char *> av;
     av.push_back((char *)self.c_str());
@@ -1703,7 +1712,9 @@ static int childWait(int id)
     ChildProc &c = g_childs[id - 1];
     if (c.reaped) return c.code;
     int code = -1;
-#ifdef _WIN32
+#ifdef ESC_WASM
+    (void)code;   // wasm 里根本起不了子进程
+#elif defined(_WIN32)
     HANDLE hp = (HANDLE)(intptr_t)c.h;
     WaitForSingleObject(hp, INFINITE);
     DWORD rc = 0;
@@ -1724,7 +1735,9 @@ static bool childRunning(int id)
     if (!childValid(id)) return false;
     ChildProc &c = g_childs[id - 1];
     if (c.reaped) return false;
-#ifdef _WIN32
+#ifdef ESC_WASM
+    return false;
+#elif defined(_WIN32)
     HANDLE hp = (HANDLE)(intptr_t)c.h;
     if (WaitForSingleObject(hp, 0) == WAIT_TIMEOUT) return true;
     DWORD rc = 0;
@@ -1739,6 +1752,171 @@ static bool childRunning(int id)
     c.reaped = true;
 #endif
     return false;
+}
+
+// ---------- async 真并发 ----------
+// 解释器状态全是全局变量，开 std::thread 会互相踩，所以 async 调用也走「独立进程」：
+// 子进程带上 --async-run <函数> --async-out <临时文件> 运行同一份脚本（只解析不执行顶层），
+// 单独调目标函数，把结果写进临时文件；父进程的 await 等到它结束再把结果读回来。
+struct AsyncTask
+{
+    bool used = false;
+    bool done = false;
+    int childId = 0;
+    std::string outFile;
+};
+static std::vector<AsyncTask> g_asyncTasks;
+
+static std::string asyncTempFile()
+{
+    const char *t = getenv("TEMP");
+    if (!t) t = getenv("TMPDIR");
+    if (!t) t = "/tmp";
+    static int seq = 0;
+    seq++;
+    return std::string(t) + "/esc_async_" + std::to_string((long long)seq) + "_" + std::to_string((long long)(size_t)&g_asyncTasks) + ".txt";
+}
+
+// 实参按 "类型:值" 编码成命令行字符串；只支持基本类型（进程间没法搬引用/对象图）
+static std::string asyncEncArg(const Variant &v)
+{
+    if (v.tag == Variant::TAG_NULL) return "z:";
+    if (v.tag == Variant::TAG_INT) return "i:" + std::to_string(std::get<long long>(v.data));
+    if (v.tag == Variant::TAG_FLOAT)
+    {
+        char b[64];
+        snprintf(b, sizeof b, "%.17g", std::get<double>(v.data));
+        return "d:" + std::string(b);
+    }
+    if (v.tag == Variant::TAG_STR) return "s:" + std::get<std::string>(v.data);
+    if (v.tag == Variant::TAG_CHR) return "s:" + std::get<std::string>(v.data);
+    return "?";   // 数组/字典/对象这类跨进程搬不动
+}
+
+Variant asyncDecArg(const std::string &s)
+{
+    if (s.size() < 2) return Variant(std::string(""));
+    std::string body = s.substr(2);
+    if (s[0] == 'i') return Variant((long long)strtoll(body.c_str(), nullptr, 10));
+    if (s[0] == 'd') return Variant(strtod(body.c_str(), nullptr));
+    if (s[0] == 'z') return Variant::makeNull();
+    return Variant(body);
+}
+
+// 结果文件格式：第一行是类型标记，后面是值
+std::string asyncEncResult(const Variant &v)
+{
+    if (v.tag == Variant::TAG_NULL) return "z:\n";
+    if (v.tag == Variant::TAG_INT) return "i\n" + std::to_string(std::get<long long>(v.data));
+    if (v.tag == Variant::TAG_FLOAT)
+    {
+        char b[64];
+        snprintf(b, sizeof b, "%.17g", std::get<double>(v.data));
+        return "d\n" + std::string(b);
+    }
+    if (v.tag == Variant::TAG_STR) return "s\n" + std::get<std::string>(v.data);
+    if (v.tag == Variant::TAG_CHR) return "s\n" + std::get<std::string>(v.data);
+    return "s\n" + toStr(v);   // 别的类型按文本回传
+}
+
+Variant asyncDecResult(const std::string &txt)
+{
+    if (txt.empty()) return Variant::makeNull();
+    size_t nl = txt.find('\n');
+    std::string tag = txt.substr(0, nl);
+    std::string body = (nl == std::string::npos) ? std::string() : txt.substr(nl + 1);
+    while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.pop_back();
+    if (tag == "i") return Variant((long long)strtoll(body.c_str(), nullptr, 10));
+    if (tag == "d") return Variant(strtod(body.c_str(), nullptr));
+    if (tag == "z") return Variant::makeNull();
+    return Variant(body);
+}
+
+int asyncSpawn(const std::string &fn, const std::vector<Variant> &args)
+{
+    std::string self = childSelfPath();
+    if (self.empty() || g_scriptFile.empty()) return -1;
+    std::string outFile = asyncTempFile();
+    std::vector<std::string> extra;
+    extra.push_back("--async-run");
+    extra.push_back(fn);
+    extra.push_back("--async-out");
+    extra.push_back(outFile);
+    for (size_t i = 0; i < args.size(); i++) extra.push_back(asyncEncArg(args[i]));
+#ifdef ESC_WASM
+    return -1;
+#elif defined(_WIN32)
+    std::string cmd = "\"" + ioPath(self) + "\" \"" + ioPath(g_scriptFile) + "\"";
+    for (size_t i = 0; i < extra.size(); i++) cmd += " \"" + ioPath(extra[i]) + "\"";
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof(si));
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return -1;
+    CloseHandle(pi.hThread);
+    g_childs.push_back(ChildProc{true, false, 0, (long long)(intptr_t)pi.hProcess});
+#else
+    std::vector<char *> av;
+    av.push_back((char *)self.c_str());
+    av.push_back((char *)g_scriptFile.c_str());
+    for (size_t i = 0; i < extra.size(); i++) av.push_back((char *)extra[i].c_str());
+    av.push_back(nullptr);
+    int pid = 0;
+    if (posix_spawn(&pid, self.c_str(), nullptr, nullptr, av.data(), environ) != 0) return -1;
+    g_childs.push_back(ChildProc{true, false, 0, (long long)pid});
+#endif
+    g_asyncTasks.push_back(AsyncTask{true, false, (int)g_childs.size(), outFile});
+    return (int)g_asyncTasks.size();
+}
+
+// await 一个任务：等子进程结束，读结果文件
+Variant asyncAwait(int id)
+{
+    if (id < 1 || id > (int)g_asyncTasks.size() || !g_asyncTasks[id - 1].used) return Variant::makeNull();
+    AsyncTask &tk = g_asyncTasks[id - 1];
+    if (!tk.done)
+    {
+        childWait(tk.childId);
+        tk.done = true;
+    }
+    std::string txt;
+    {
+        std::ifstream f(ioPath(tk.outFile).c_str(), std::ios::binary);
+        if (f) txt.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    std::string logTxt;
+    {
+        std::ifstream f(ioPath(tk.outFile + ".log").c_str(), std::ios::binary);
+        if (f) logTxt.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    std::remove(ioPath(tk.outFile).c_str());
+    std::remove(ioPath(tk.outFile + ".log").c_str());
+    // 子进程里报错：把错误原文搬回父进程抛出去，别静默变成默认值
+    if (!txt.empty() && txt[0] == 'e' && (txt.size() == 1 || txt[1] == '\n'))
+    {
+        std::string msg = txt.size() > 2 ? txt.substr(2) : std::string("async worker failed");
+        EvalError er;
+        er.msg = msg;
+        throw er;
+    }
+    // 函数里打的 print 攒在日志里，到 await 这一行才吐出来（顺序和 await 对齐）
+    if (!logTxt.empty())
+    {
+        // 子进程在 Windows 上写的是 CRLF，这里统一成 LF，跨平台 baseline 才一致
+        std::string fixed;
+        fixed.reserve(logTxt.size());
+        for (size_t i = 0; i < logTxt.size(); i++)
+        {
+            if (logTxt[i] == '\r')
+            {
+                if (i + 1 < logTxt.size() && logTxt[i + 1] == '\n') continue;
+                fixed += '\n';
+            }
+            else fixed += logTxt[i];
+        }
+        outEmit(fixed, 1);
+    }
+    return asyncDecResult(txt);
 }
 
 // str / int / float / chr 在语法里是关键字，但别名解析后要能当函数调，单独列出来
@@ -2765,7 +2943,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             if (!g_exec) return Variant(0LL);   // 预扫阶段别真睡
             if (g_trial) return Variant(0LL);   // 试跑时也不真睡，否则三秒预算全耗在这
             double s = toDouble(args[0]);
-            if (s > 0) std::this_thread::sleep_for(std::chrono::duration<double>(s));
+            if (s > 0) escSleepMs(s * 1000.0);
         }
         return Variant(0LL);
     }
@@ -3765,6 +3943,11 @@ Variant callStaticMethod(const std::string &cls, const std::string &m,
 Variant applyArrayMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 Variant applyStrMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 Variant applyDictMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
+Variant applyEnumValMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
+int asyncSpawn(const std::string &fn, const std::vector<Variant> &args);
+Variant asyncAwait(int id);
+Variant asyncDecArg(const std::string &s);
+std::string asyncEncResult(const Variant &v);
 bool isFuncName(const std::string &nm);
 
 // 报错位置对应的源码：优先按 Token 记的来源编号，取不到再退到当前 Parser 绑定的 Lexer
@@ -3806,10 +3989,12 @@ bool fixupErrToIdent(const char *msg)
 }
 
 // 出错行的源码 + 插入符：列号是字节列，这里换成显示宽度（中文等全角按 2 列、tab 按 4 对齐）
-void printErrLineCtx(const char *msg)
+// 返回拼好的文本（而不是直接 printf）：DAP 调试时要把它塞进 output 事件
+std::string errLineCtxText(const char *msg)
 {
+    std::string o;
     const std::string *ps = errSrcText();
-    if (!ps || g_errLine <= 0) return;
+    if (!ps || g_errLine <= 0) return o;
     (void)msg;
     const std::string &s = *ps;
     int ln = 1;
@@ -3819,7 +4004,7 @@ void printErrLineCtx(const char *msg)
         if (s[b] == '\n') ln++;
         b++;
     }
-    if (ln != g_errLine) return;
+    if (ln != g_errLine) return o;
     size_t e = s.find('\n', b);
     if (e == std::string::npos) e = s.size();
     std::string text = s.substr(b, e - b);
@@ -3828,7 +4013,7 @@ void printErrLineCtx(const char *msg)
     {
         text = text.substr(0, 240);
     }
-    printf("    %s\n", text.c_str());
+    o += "    " + text + "\n";
 
     int limit = (g_errCol > 0 ? g_errCol - 1 : 0);
     (void)msg;
@@ -3840,8 +4025,7 @@ void printErrLineCtx(const char *msg)
         if (c < 0x80) { width += 1; continue; }
         if ((c & 0xC0) != 0x80) width += 2;   // UTF-8 首字节：全角字符按两列
     }
-    printf("    ");
-    for (int i = 0; i < width; i++) putchar(' ');
-    printf("^\n");
+    o += "    " + std::string((size_t)width, ' ') + "^\n";
+    return o;
 }
 

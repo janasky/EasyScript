@@ -1,0 +1,20 @@
+async func slow(n) {
+    var s = 0
+    for i = 0, i < n, i++ { s = s + i }
+    return s
+}
+async func twice(x) { return x * 2 }
+async func loud(x) { print("worker says " + str(x)) return x + 1 }
+async func boom(x) { return x / 0 }
+
+var t1 = slow(30000)
+var t2 = twice(21)
+print("a=" + str(await t1))
+print("b=" + str(await t2))
+print("c=" + str(await twice(7)))
+print("d=" + str(await loud(5)))
+try {
+    print("e=" + str(await boom(1)))
+} catch err {
+    print("caught: " + str(err))
+}

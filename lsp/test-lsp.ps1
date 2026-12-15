@@ -11,9 +11,15 @@ function J([string]$s) {
     return ($s -replace '\\', '\\\\') -replace '"', '\"'
 }
 
-$doc = "func add(int a, int b) -> int { return a + b }`nint x = 1`nclass P { int v = 0 }`nprint(x)`n"
+# 0: func add...
+# 1: int x = 1
+# 2: print(x)          ← x 在 char 6/7
+# 3: int z = add(1, 2) ← char 14 落在第二参数前
+# 4: class P { int v = 0 }
+$doc = "func add(int a, int b) -> int { return a + b }`nint x = 1`nprint(x)`nint z = add(1, 2)`nclass P { int v = 0 }`n"
 $arr = "array arr = {}`narr.`n"
 $bad = "int y = = 1`n"
+$fmtSrc = "int  a=1`n"
 
 $m = @()
 $m += '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"capabilities":{}}}'
@@ -23,6 +29,14 @@ $m += '{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocu
 $m += '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.esc","languageId":"esc","version":1,"text":"' + (J $arr) + '"}}}'
 $m += '{"jsonrpc":"2.0","id":5,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///a.esc"},"position":{"line":1,"character":4}}}'
 $m += '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///bad.esc","languageId":"esc","version":1,"text":"' + (J $bad) + '"}}}'
+$m += '{"jsonrpc":"2.0","id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///t.esc"},"position":{"line":2,"character":7}}}'
+$m += '{"jsonrpc":"2.0","id":6,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///t.esc"},"position":{"line":1,"character":5},"context":{"includeDeclaration":true}}}'
+$m += '{"jsonrpc":"2.0","id":7,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///t.esc"}}}'
+$m += '{"jsonrpc":"2.0","id":8,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///t.esc"},"position":{"line":3,"character":14}}}'
+$m += '{"jsonrpc":"2.0","id":10,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///t.esc"},"position":{"line":2,"character":7},"newName":"y"}}'
+$m += '{"jsonrpc":"2.0","id":11,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///t.esc"},"position":{"line":2,"character":7}}}'
+$m += '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///f.esc","languageId":"esc","version":1,"text":"' + (J $fmtSrc) + '"}}}'
+$m += '{"jsonrpc":"2.0","id":12,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///f.esc"},"options":{"tabSize":4,"insertSpaces":true}}}'
 $m += '{"jsonrpc":"2.0","id":9,"method":"shutdown","params":null}'
 $m += '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -39,17 +53,32 @@ $fail = 0
 function Check([string]$name, [bool]$ok, [string]$extra = '') {
     if ($ok) { Write-Host "  ok   $name" } else { Write-Host "  FAIL $name  $extra"; $script:fail++ }
 }
+function ById([string]$id) { return ($bodies | Where-Object { $_ -match ('"id":' + $id + ',') }) }
 
-Check '回了 8 条消息' ($bodies.Count -ge 8) "实际 $($bodies.Count)"
-Check 'initialize 回 capabilities' (($bodies | Where-Object { $_ -match '"id":1' }) -match '"completionProvider"')
+Check '回了足够多的消息' ($bodies.Count -ge 13) "实际 $($bodies.Count)"
+Check 'initialize 回 capabilities' ((ById 1) -match '"completionProvider"')
+Check 'capabilities 带 definitionProvider' ((ById 1) -match '"definitionProvider":true')
+Check 'capabilities 带 referencesProvider' ((ById 1) -match '"referencesProvider":true')
+Check 'capabilities 带 documentSymbolProvider' ((ById 1) -match '"documentSymbolProvider":true')
+Check 'capabilities 带 signatureHelpProvider' ((ById 1) -match '"signatureHelpProvider"')
+Check 'capabilities 带 documentFormattingProvider' ((ById 1) -match '"documentFormattingProvider":true')
+Check 'capabilities 带 renameProvider' ((ById 1) -match '"renameProvider"')
 Check 'didOpen 后发 publishDiagnostics' ([bool]($bodies | Where-Object { $_ -match 'publishDiagnostics' }))
-Check '补全里有 func add' (($bodies | Where-Object { $_ -match '"id":2' }) -match '"label":"add"')
-Check '补全里有 builtin abs' (($bodies | Where-Object { $_ -match '"id":2' }) -match '"label":"abs"')
-Check '补全里有关键字 func' (($bodies | Where-Object { $_ -match '"id":2' }) -match '"label":"func"')
-Check 'arr. 之后给 push' (($bodies | Where-Object { $_ -match '"id":5' }) -match '"label":"push"')
-Check 'hover 认出 func add' (($bodies | Where-Object { $_ -match '"id":3' }) -match 'func add')
+Check '补全里有 func add' ((ById 2) -match '"label":"add"')
+Check '补全里有 builtin abs' ((ById 2) -match '"label":"abs"')
+Check '补全里有关键字 func' ((ById 2) -match '"label":"func"')
+Check 'arr. 之后给 push' ((ById 5) -match '"label":"push"')
+Check 'hover 认出 func add' ((ById 3) -match 'func add')
 Check '错误文件报出诊断' ([bool]($bodies | Where-Object { $_ -match '"severity":1' }))
-Check 'shutdown 回 null' (($bodies | Where-Object { $_ -match '"id":9' }) -match 'null')
+Check 'definition 跳到 x 的声明（第 2 行）' ((ById 4) -match '"line":1')
+Check 'references 给两处 x' ((ById 6) -match '"line":1' -and (ById 6) -match '"line":2')
+Check 'documentSymbol 列出 add/x/P' ((ById 7) -match '"name":"add"' -and (ById 7) -match '"name":"x"' -and (ById 7) -match '"name":"P"')
+Check 'signatureHelp 认出 add' ((ById 8) -match '"label":"add\(int a, int b\)"')
+Check 'signatureHelp 第二参数' ((ById 8) -match '"activeParameter":1')
+Check 'rename 给出两处替换' ((ById 10) -match '"changes"' -and (ById 10) -match '"newText":"y"')
+Check 'prepareRename 回范围' ((ById 11) -match '"placeholder":"x"')
+Check 'formatting 回编辑数组' ((ById 12) -match '"newText"')
+Check 'shutdown 回 null' ((ById 9) -match 'null')
 
 Write-Host "LSP 冒烟：失败 $fail 项"
 if ($fail -gt 0) { exit 1 }
