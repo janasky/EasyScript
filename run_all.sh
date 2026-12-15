@@ -59,9 +59,12 @@ for f in $(ls "$TESTDIR"/*.esc | sort); do
   limit=$TIMEOUT_SEC
   [ "$base" = "perf" ] && limit=60
 
-  ( cd "$TESTDIR" && run_with_timeout "$limit" "$ESC" "$f" < /dev/null 2>&1 ) > "$out"
+  # stdout / stderr 分开捕获后再拼接（和 run_all.ps1 的 $o + $e 保持一致）：
+  # 直接 2>&1 合并时顺序取决于缓冲，stderr 无缓冲会插到 stdout 前面，基线会假 DIFF
+  ( cd "$TESTDIR" && run_with_timeout "$limit" "$ESC" "$f" < /dev/null > "$out" 2> "$out.err" )
   rc=$?
-  text="$(cat "$out")"
+  text="$(cat "$out" "$out.err")"
+  rm -f "$out.err"
   status=""
 
   if [ $rc -eq 124 ]; then
