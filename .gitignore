@@ -21,3 +21,11 @@ fuzz/sample.esc
 fuzz/cases/
 fuzz/fail/
 .esc_cache/
+
+# wasm 构建产物（docs/esc.wasm 入库供 Pages 用；这里的中间物不入库）
+wasm/esc.wasm
+wasm/_t*.esc
+wasm/_pgcheck.mjs
+wasm/wasi-sdk/
+wasm/wasi-sysroot/
+esc/esc_new2.exe

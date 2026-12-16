@@ -2,6 +2,26 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.56.0 — 2026-12-16
+
+**浏览器里直接跑：esc.wasm 出来了**
+
+- **`esc.wasm` 真编出来了**（5.0 MB），导出 `_initialize / esc_alloc / esc_free / esc_run`，
+  用 `-mexec-model=reactor` 编，所以浏览器不跑 `_start`（那会掉进 REPL 等 stdin），
+  而是自己往线性内存里塞源码再调 `esc_run`。
+- **自带一份带异常的 wasm 运行时**：`wasm\libc++abi.a` + `wasm\libunwind.a`，由 llvm-project 20.1.8
+  以 `-fwasm-exceptions` 自编（wasi-sdk 官方 sysroot 里的 `libc++abi.a` 没有 `__cxa_throw`，
+  而本解释器的 `EscFatal` / `EvalError` / 语言层 `try/catch` 全压在 C++ 异常上）。
+  构建过程写在 `wasm\README.md`，`build-wasm.ps1` 会自动把这两个 `.a` 装进 sysroot 再编译。
+- **在线 Playground**：`docs\playground.html` 可以直接在 Pages 上跑脚本——深色编辑器、
+  行号、四个示例、Ctrl/Cmd+Enter 运行；WASI preview1 用一个 100 行的 shim 自己实现
+  （少实现的导入一律回 `NOSYS`，避免 `LinkError`），每次运行新建实例 = 干净进程。
+- **两个只在浏览器里才现形的 bug 顺手修掉**：源码按 UTF-8 字节数分配（之前用 UTF-16
+  码元数，中文脚本会被砍掉尾巴，报「print 少了 )」）；`run()` 的输出缓冲提到 `try` 外面
+  （出错分支里 `flush` 原本在作用域外，一报错就 `ReferenceError`）。
+- **wasm 下退化的能力**：线程 / 子进程 / `system()` / `download` 全部走空实现，
+  `stdout` / `stderr` 在 `esc_run` 返回前强制 `fflush`（否则浏览器只看到第一行输出）。
+
 ## 0.55.0 — 2026-12-15
 
 **性能、调试、语言服务器、枚举语义、并发，一次到位**

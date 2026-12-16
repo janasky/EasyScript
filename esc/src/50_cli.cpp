@@ -2122,7 +2122,12 @@ extern "C" int esc_run(const char *src, const char *errLang)
         if (u == "zh-cn" || u == "zh" || u == "cn" || u == "chinese") g_errorLang = 1;
         else g_errorLang = 0;
     }
-    return escMain(1, wargv);
+    int rc = escMain(1, wargv);
+    // escMain 正常跑完是 return 而不是 exit()，stdout/stderr 的缓冲还没落地；
+    // 不在这里 flush，浏览器里只能看到第一行（print 自己 flush 过一次）
+    fflush(stdout);
+    fflush(stderr);
+    return rc;
 }
 #endif
 

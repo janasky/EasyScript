@@ -1,15 +1,22 @@
 # 把 EasyScript 解释器编成 wasm32-wasi（浏览器 playground 用）
 #
-# 依赖：wasi-sdk 24（clang + wasi-sysroot）。找的顺序：
+# 依赖：wasi-sdk 24/26（clang + wasi-sysroot）。找的顺序：
 #   1. -SdkPath 参数
 #   2. 环境变量 WASI_SDK_PATH
 #   3. 仓库里的 wasm/wasi-sdk
-#   4. E:\tools\wasi-sdk（本机常用位置）
+#   4. E:\tools\wasi-sdk
 # 只拿到 wasi-sysroot 也行：本机已有的 clang.exe + wasm-ld.exe 配上它就能用（-Clang 参数指定）。
+#
+# 关键：wasi-sdk 官方 sysroot 里的 libc++abi.a 是「无异常版」（没有 __cxa_throw /
+# __cxa_allocate_exception），而本解释器的 EscFatal / EvalError / 语言层 try/catch
+# 全依赖 C++ 异常。所以本仓库自带一份带异常的运行时（wasm\libc++abi.a + wasm\libunwind.a，
+# 由 llvm-project 20.1.8 用 -fwasm-exceptions 自编，构建方法见 wasm\README.md），
+# 脚本会把它装进 sysroot 再编译。
 #
 # 用法：
 #   .\wasm\build-wasm.ps1                 # 产出 wasm\esc.wasm
 #   .\wasm\build-wasm.ps1 -OutDocs        # 同时把 esc.wasm + playground 拷进 docs\（GitHub Pages）
+#   node wasm\run-wasm.mjs [脚本]         # 本地验证（node 18+ 内置 WASI）
 param(
     [string]$SdkPath = "",
     [string]$Clang = "",
@@ -67,7 +74,6 @@ if (-not $clangExe) {
     }
 }
 if (-not $clangExe) {
-    # 本机 LLVM 常见位置
     foreach ($p in @('E:\tools\LLVM\bin\clang.exe', 'E:\tools\LLVM\bin\clang++.exe')) {
         if (Test-Path $p) { $clangExe = $p; break }
     }
@@ -77,11 +83,29 @@ if (-not $clangExe) { throw "找不到 clang++：用 -Clang 指定路径，或�
 Write-Output "clang   : $clangExe"
 Write-Output "sysroot : $sysroot"
 
+# ---------- 装带异常的 C++ 运行时 ----------
+$ehAbi = Join-Path $outDir 'libc++abi.a'
+$ehUnwind = Join-Path $outDir 'libunwind.a'
+if (-not (Test-Path $ehAbi) -or -not (Test-Path $ehUnwind)) {
+    throw @"
+缺带异常的运行时：$ehAbi / $ehUnwind
+这两个是用 llvm-project 20.1.8 自编的（wasi-sdk 官方不带异常支持），
+构建步骤见 wasm\README.md，或从 Release 附件 ehrt-wasm32.tar.gz 解压到 wasm\。
+"@
+}
+$sysLib = Join-Path $sysroot 'lib\wasm32-wasi'
+$abiBackup = Join-Path $sysLib 'libc++abi.a.orig'
+if (-not (Test-Path $abiBackup)) { Copy-Item (Join-Path $sysLib 'libc++abi.a') $abiBackup }
+Copy-Item -Force $ehAbi (Join-Path $sysLib 'libc++abi.a')
+Copy-Item -Force $ehUnwind (Join-Path $sysLib 'libunwind.a')
+Write-Output "已装入异常运行时（原 libc++abi.a 备份为 libc++abi.a.orig）"
+
 # ---------- 编译 ----------
 # 关键链接参数：
-#   --no-entry    不生成 _start（否则 wasm 启动就跑 main → 掉进 REPL 读 stdin）
-#   --export-*    只暴露 playground 需要的三个入口
-#   -z stack      解释器是深递归（无 AST），默认 64KB 栈根本不够
+#   -mexec-model=reactor   导出 _initialize 而不是 _start：浏览器里没人给 stdin，
+#                          跑 _start 会掉进 REPL；reactor 模式下前端自己调 esc_run
+#   -fwasm-exceptions      C++ 异常走 wasm EH 提案（VM 自己展开栈），需要上面那套运行时
+#   -z stack               解释器是深递归（无 AST），默认 64KB 栈根本不够
 #   --initial-memory 给 libc 的堆留够空间（wasm 内存只能涨不能缩，一次给足）
 $stackSize = 16 * 1024 * 1024
 $initMem = 96 * 1024 * 1024
@@ -92,10 +116,12 @@ $args = @(
     '-O2',
     '-DESC_WASM',
     '-fno-rtti',
+    '-fwasm-exceptions',
+    '-mexec-model=reactor',
     # 只放 sysroot（不是整包 wasi-sdk）时 clang 不会自动挑 libc++，要显式链接
     '-lc++',
     '-lc++abi',
-    '-Wl,--no-entry',
+    '-lunwind',
     '-Wl,--export=esc_run',
     '-Wl,--export=esc_alloc',
     '-Wl,--export=esc_free',

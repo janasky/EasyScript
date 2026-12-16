@@ -131,6 +131,31 @@ inline void escSleepMs(double ms)
 #endif
 }
 
+#ifdef ESC_WASM
+// wasm 目标缺两个东西，只在这里补垫片：
+//   1) system：wasi-libc 声明了但没有实现（没法 fork/exec）。playground 里
+//      --run / g++ 编译 / git 这些能力本来就不可用，一律返回 -1 让调用处照常报错。
+//   2) pthread_mutex_lock/unlock：无线程版 sysroot 的 libc++abi 的 fallback_malloc 会调它们，
+//      单线程下拿锁永远成功，直接返回 0。
+// 注意：只有异常版 libc++abi 才需要这里，见 wasm\README-wasm.md。
+#include <pthread.h>
+extern "C" int system(const char *cmd)
+{
+    (void)cmd;
+    return -1;
+}
+extern "C" int pthread_mutex_lock(pthread_mutex_t *m)
+{
+    (void)m;
+    return 0;
+}
+extern "C" int pthread_mutex_unlock(pthread_mutex_t *m)
+{
+    (void)m;
+    return 0;
+}
+#endif
+
 enum TokenType {
     TOK_NUMBER,
     TOK_STRING,

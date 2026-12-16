@@ -54,6 +54,15 @@ Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.54.0
 
 
 自己重新生成：`installer\gen-msi.ps1`（需 .NET SDK + `dotnet tool install --global wix --version 5.0.2`）、`installer\gen-setup.ps1`（需 MinGW g++）；`installer\verify-msi.ps1` / `installer\verify-setup.ps1` 跑装→查→卸。
+
+## 浏览器里直接跑（WASM）
+
+不想先下载也行：[Playground](https://janasky.github.io/EasyScript/playground.html) 把整个解释器编成 `esc.wasm`（5.0 MB，wasi 目标）在页面里跑，代码不出浏览器，编辑器有行号 / 示例 / Ctrl+Enter。
+
+自己编：`.\wasm\build-wasm.ps1`（要 wasi-sdk 24+ 的 sysroot）。坑在于官方 sysroot 里的 `libc++abi.a` 不带 `__cxa_throw`，而本解释器的报错全压在 C++ 异常上——所以仓库自带一份用 llvm-project 20.1.8 以 `-fwasm-exceptions` 自编的 `wasm\libc++abi.a` + `wasm\libunwind.a`，脚本会自动装进 sysroot；完整构建步骤见 `wasm\README.md`。本地验证：`node wasm\run-wasm.mjs 脚本.esc`。
+
+浏览器里没有 stdin / 子进程 / 文件系统：`input()` 拿到空串，`thread` / `async` / `download` 退化成报错或空实现。
+
 ## 命令行
 
 | 命令 | 作用 |
