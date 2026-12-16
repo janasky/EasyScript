@@ -61,7 +61,17 @@ Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.54.0
 
 自己编：`.\wasm\build-wasm.ps1`（要 wasi-sdk 24+ 的 sysroot）。坑在于官方 sysroot 里的 `libc++abi.a` 不带 `__cxa_throw`，而本解释器的报错全压在 C++ 异常上——所以仓库自带一份用 llvm-project 20.1.8 以 `-fwasm-exceptions` 自编的 `wasm\libc++abi.a` + `wasm\libunwind.a`，脚本会自动装进 sysroot；完整构建步骤见 `wasm\README.md`。本地验证：`node wasm\run-wasm.mjs 脚本.esc`。
 
-浏览器里没有 stdin / 子进程 / 文件系统：`input()` 拿到空串，`thread` / `async` / `download` 退化成报错或空实现。
+页面上除了跑脚本还能用三个工具按钮，它们和命令行是同一套实现（`esc_fmt` / `esc_doc` / `esc_lint` 三个导出，源码当成 `mem://` 内存文件）：
+
+| 按钮 | 等于 | 行为 |
+|---|---|---|
+| 格式化 | `esc --fmt` | 结果直接写回编辑器 |
+| 文档 | `esc --doc` | 注释 + 声明导成 markdown，显示在输出面板 |
+| 检查 | `esc --lint` | TAB / 行尾空白 / 超长行 / 缩进，显示在输出面板 |
+
+`input()` 读「输出」上方那个 stdin 框（预填，逐行喂给 `fd_read`），留空就是 EOF。仓库里的 wasm 是 `docs\esc.wasm.gz`（5.0 MB → 1.3 MB，浏览器用 `DecompressionStream` 自己解），这样每版只为仓库增加 1.3 MB 历史。
+
+浏览器里没有子进程和协程：`thread`、`async` 退化成报错，`yield` 生成器需要切栈（wasm 没有 ucontext / Fiber），会明确报「生成器需要协程，wasm 没有；请把值收进数组，或者用原生版跑」。
 
 ## 命令行
 
@@ -159,7 +169,7 @@ EasyScript/
 ├─ lsp/            语言服务器冒烟测试（test-lsp.ps1 / test-lsp.sh）
 ├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
-├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.20.vsix
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.25.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
 └─ run_all.ps1     真正的跑测逻辑，结果写 _run\
 ```
@@ -377,7 +387,8 @@ print(0 - a < a)      # true
 |---|---|
 | 算术 | `+ - * / % **`（`**` 是幂） |
 | 比较 | `== != < > <= >=`，可以链着写：`1 < x < 5` 等价于 `1 < x && x < 5` |
-| 归属 | `x in 数组` · `key in 字典` · `子串 in 字符串` · `n in 1..5`（区间，`..` 右开 / `..=` 右闭），值是 `true`/`false`（内部就是 1/0） |
+| 归属 | `x in 数组` · `key in 字典` · `子串 in 字符串` · `n in 1..5`（区间，`..` 右开 / `..=` 右闭），值是 `true`/`false`（内部就是 1/0）；取反两种写法都行：`x not in xs`（`not` 在 `in` 前面）、`x is not A`（`not` 在 `is` 后面） |
+| 类型 | `o is A` 判运行时类型（子类算）；`x is array<int>` 判内置类型（只看外层）；`o is not A` 取反 |
 | 正则 | `s =~ 模式` · `s !~ 模式`（等价于 `reMatch`，中文按字符） |
 | 逻辑 | `&&`（与）· `\|\|`（或）· `!`（非），都短路（`&&` `\|\|` 不支持重载，`!` 可以）；另有等价的 `and` `or` `not` |
 | 位运算 | `<< >> & \| ^ ~` |

@@ -2,6 +2,34 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.57.0 — 2026-12-16
+
+**Playground 变成在线 IDE；`not in` / `is not`；wasm 体积砍到 1.3 MB**
+
+- **Playground 三个工具**：新增 `esc_fmt` / `esc_doc` / `esc_lint` 三个导出，直接调命令行的
+  同一套实现（`fmtLines` / `docCommand` / `doLint`）。做法是让 `readLinesOf` 认
+  `mem://` 伪路径、直接返回前端塞进来的源码，于是「没有文件系统」也能跑完整文件接口；
+  输出里的 `mem://` 前缀由 `displayPath()` 摘掉，显示成 `playground.esc`。
+  实测三个工具各 **2ms** 出结果，格式化结果直接写回编辑器。
+- **`input()` 能用了**：`playground.js` 的 WASI shim 加了一层 stdin 缓冲，
+  `fd_read` 只对 fd 0 供数据、按 iov 尽量灌满、读完给 EOF，末行缺换行自动补 `\n`；
+  页面上多一个 64px 的 stdin 文本框（预填，留空就是 EOF）。
+- **wasm 从 5.0 MB 降到 1.3 MB**：仓库里改为存 `docs\esc.wasm.gz`（1,328,985 字节，26%），
+  前端 `fetch` 后走 `DecompressionStream("gzip")` 解压（Chrome 80 / Safari 16.4 / Firefox 113 起支持），
+  `build-wasm.ps1 -OutDocs` 用 .NET `GzipStream` 以 `SmallestSize` 生成。
+  每版给仓库增加的历史从 5 MB 变成 1.3 MB。
+- **`-Os` / `-Oz` 实测否决**：`-Os -flto` 4,660,031 字节（-10%）但 `fib(25)` 3112ms（比 `-O2` 的
+  2506ms 慢 **24%**）；`-Oz -flto` 4,342,029 字节（-16.5%）却 4642ms（慢 **73%**）。结论是保留 `-O2`。
+- **`yield` 在 wasm 下明确报错**：生成器要切栈，wasm 既没有 ucontext 也没有 Fiber，
+  报「生成器需要协程切栈，而 wasm 没有协程；请把值收进数组，或者用原生版跑」，
+  不再报原来那句含糊的「无法把当前线程切到协程」。
+- **`not in` / `is not`**：`x not in xs`（`not` 在 `in` 前）、`x is not A`（`not` 在 `is` 后），
+  比较链、区间、字典、内置类型判断全都通。实现上 `not` 早在 lexer 就被映射成 `TOK_NOT`
+  （不是标识符），所以靠 `peekNotOp()` 嗅下一个 token 来决定是不是取反。
+- **扩展 0.9.25**：右键菜单加「在浏览器 Playground 里打开当前文件」——源码 base64url
+  塞进 URL 的 `#code=&name=`，不经过任何服务器；页面 `loadFromHash()` 解出来填进编辑器。
+  超过约 45 KB 时只打开空白页并提醒。
+
 ## 0.56.0 — 2026-12-16
 
 **浏览器里直接跑：esc.wasm 出来了**

@@ -22,10 +22,15 @@ fuzz/cases/
 fuzz/fail/
 .esc_cache/
 
-# wasm 构建产物（docs/esc.wasm 入库供 Pages 用；这里的中间物不入库）
+# wasm 构建产物（入库的是 docs/esc.wasm.gz，供 Pages 用；这里的中间物不入库）
 wasm/esc.wasm
 wasm/_t*.esc
 wasm/_pgcheck.mjs
+wasm/_hashcheck.mjs
+wasm/_p_*.esc
+wasm/esc_os.wasm
+wasm/esc_oz.wasm
 wasm/wasi-sdk/
 wasm/wasi-sysroot/
 esc/esc_new2.exe
+docs/esc.wasm

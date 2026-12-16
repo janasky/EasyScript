@@ -423,7 +423,14 @@ static bool genNext(std::shared_ptr<GenState> gsp)
         if (!g_curFiberHandle) g_curFiberHandle = escFiberNewThread();
         if (!g_curFiberHandle)
         {
+#ifdef ESC_WASM
+            // 浏览器里没有协程上下文（wasm 没有 ucontext / Fiber），生成器只能报不可用。
+            // 报错里直接给替代写法，省得用户以为是语法写错了。
+            perr("generators need a fiber to switch stacks, and wasm has none; "
+                 "collect the values into an array instead (or run this natively)\n");
+#else
             perr("cannot switch this thread to a fiber, generator unavailable\n");
+#endif
             g->done = true;
             return false;
         }
@@ -7864,6 +7871,14 @@ static int buildExe(int argc, char **argv)
 // ---------- --doc：把源码里的 class / struct / enum / func 连同上方 // 注释导成 markdown ----------
 static std::vector<std::string> readLinesOf(const std::string &path);   // 定义在下面（--fmt 那一节）
 
+// wasm playground：源码来自内存，用伪路径 mem://playground.esc 走通「读文件」这条接口；
+// 打印给人看的时候把前缀摘掉，不要露出 mem://
+static std::string displayPath(const std::string &p)
+{
+    if (p.rfind("mem://", 0) == 0) return p.substr(6);
+    return p;
+}
+
 static std::string nowStampOf()
 {
     std::time_t tt = std::time(nullptr);
@@ -7886,7 +7901,7 @@ static int docCommand(const std::string &file)
         printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), file.c_str());
         return 1;
     }
-    printf("# %s\n", file.c_str());
+    printf("# %s\n", displayPath(file).c_str());
     std::string doc;        // 紧贴声明的连续 // 注释
     std::string curClass;
     for (size_t i = 0; i < lines.size(); i++)
@@ -8010,7 +8025,14 @@ static std::vector<std::string> readLinesOf(const std::string &path)
 {
     std::vector<std::string> out;
     std::string src;
+#ifdef ESC_WASM
+    // 浏览器里没有文件系统：前端把源码写进 wasm 内存，用伪路径 mem:// 指过来，
+    // 于是 --doc / --fmt / --lint 在 playground 里能完整复用命令行那一套
+    if (path.rfind("mem://", 0) == 0) src = g_wasmSrc ? g_wasmSrc : "";
+    else if (!loadSourceFile(path, src)) return out;
+#else
     if (!loadSourceFile(path, src)) return out;
+#endif
     std::string cur;
     for (char c : src)
     {
@@ -8357,7 +8379,13 @@ static int doLint(const std::string &path)
 {
     std::vector<std::string> lines = readLinesOf(path);
     std::string raw;
+#ifdef ESC_WASM
+    // playground 里没有文件：mem:// 伪路径的「文件内容」就是前端塞进来的源码
+    bool canRead = path.rfind("mem://", 0) == 0 ? true : loadSourceFile(path, raw);
+    if (path.rfind("mem://", 0) == 0) raw = g_wasmSrc ? g_wasmSrc : "";
+#else
     bool canRead = loadSourceFile(path, raw);
+#endif
     if (!canRead)
     {
         printf(trMsg("error: cannot open file %s\n", "error: 打不开文件 %s\n"), path.c_str());
@@ -8367,7 +8395,7 @@ static int doLint(const std::string &path)
     int issues = 0, errs = 0, fixes = 0;
     auto say = [&](int ln, const char *lv, const std::string &m)
     {
-        printf("%s:%d: %s %s\n", path.c_str(), ln, lv, m.c_str());
+        printf("%s:%d: %s %s\n", displayPath(path).c_str(), ln, lv, m.c_str());
         issues++;
         if (lv[0] == 'E') errs++;
         else if (lv[0] == 'F') fixes++;
@@ -8441,12 +8469,12 @@ static int doLint(const std::string &path)
         }
     }
 
-    if (issues == 0) printf("lint OK: %s（%d 行）\n", path.c_str(), (int)lines.size());
+    if (issues == 0) printf("lint OK: %s（%d 行）\n", displayPath(path).c_str(), (int)lines.size());
     else printf("lint: %d 个问题（%d 个必须改，%d 个可自动修）\n", issues, errs, fixes);
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.56.0";
+static const char *ESC_VERSION = "0.57.0";
 
 static void printUsage()
 {

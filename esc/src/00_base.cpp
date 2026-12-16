@@ -451,6 +451,7 @@ static const ErrMsgPair g_errMsgTable[] = {
     {"cannot open file %s\n", "打不开文件 %s\n"},
     {"cannot read %s\n", "读不了 %s\n"},
     {"cannot switch this thread to a fiber, generator unavailable\n", "无法把当前线程切到协程，生成器不可用\n"},
+    {"generators need a fiber to switch stacks, and wasm has none; collect the values into an array instead (or run this natively)\n", "生成器需要协程切栈，而 wasm 没有协程；请把值收进数组，或者用原生版跑\n"},
     {"cannot write %s: '%c' is not allowed in Windows file names (use '-' or '_')\n", "写不了 %s：Windows 文件名里不能有 '%c'（换成 '-' 或 '_'）\n"},
     {"cannot write %s\n", "写不了 %s\n"},
     {"catch missing )\n", "catch 少了 )\n"},

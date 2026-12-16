@@ -140,8 +140,20 @@ Write-Output ("产出 {0}  ({1:N0} 字节 / {2:N1} KB)" -f $outWasm, $size, ($si
 
 if ($OutDocs) {
     $docs = Join-Path $root 'docs'
-    Copy-Item -Force $outWasm (Join-Path $docs 'esc.wasm')
+    # wasm 进仓库时压成 gz（5.0 MB → 1.3 MB，仓库每版少背约 4 MB 历史），
+    # 浏览器侧用 DecompressionStream('gzip') 自己解，Pages 不需要配 Content-Encoding
+    $gzPath = Join-Path $docs 'esc.wasm.gz'
+    if (Test-Path $gzPath) { Remove-Item -Force $gzPath }
+    $bytes = [IO.File]::ReadAllBytes($outWasm)
+    $fs = [IO.File]::Create($gzPath)
+    try {
+        $gzs = New-Object IO.Compression.GzipStream($fs, [IO.Compression.CompressionLevel]::SmallestSize)
+        $gzs.Write($bytes, 0, $bytes.Length)
+        $gzs.Dispose()
+    }
+    finally { $fs.Dispose() }
+    $gzSize = (Get-Item $gzPath).Length
     Copy-Item -Force (Join-Path $outDir 'playground.html') (Join-Path $docs 'playground.html')
     Copy-Item -Force (Join-Path $outDir 'playground.js') (Join-Path $docs 'playground.js')
-    Write-Output "已拷进 docs\：esc.wasm / playground.html / playground.js"
+    Write-Output ("已拷进 docs\：esc.wasm.gz（{0:N0} 字节，{1:P0} 压缩率）/ playground.html / playground.js" -f $gzSize, ($gzSize / $size))
 }

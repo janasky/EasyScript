@@ -105,3 +105,40 @@ ex.esc_run(p, langPtr);              // 第二个参数是报错语言，字符�
 
 `esc_run` 返回前会 `fflush(stdout/stderr)`（`50_cli.cpp` 里的 wasm 分支），
 否则缓冲没落地，页面只看到第一行。
+
+## 三个工具导出（`esc_doc` / `esc_fmt` / `esc_lint`）
+
+Playground 上的「格式化 / 文档 / 检查」按钮和命令行是同一套实现，不是另写一份：
+
+```cpp
+// 50_cli.cpp 的 ESC_WASM 段
+extern "C" __attribute__((export_name("esc_fmt"))) int esc_fmt(const char *src, const char *lang)
+{
+    g_wasmSrc = src;                 // 前端塞进来的源码
+    ...                              // 调 fmtLines / docCommand / doLint
+    fflush(stdout); fflush(stderr);  // 结果走 fd_write
+    return 0;
+}
+```
+
+关键在于 `40_runtime.cpp` 的 `readLinesOf` / `doLint` 认 `mem://` 伪路径：
+拿到以 `mem://` 开头的文件名就直接返回 `g_wasmSrc`，于是「读一个文件」这套接口
+在完全没有文件系统的 wasm 里也成立。输出里的 `mem://` 前缀由 `displayPath()` 摘掉，
+显示成 `playground.esc`。
+
+## 存进仓库的是 gz，不是 5 MB 的 wasm
+
+`docs\esc.wasm.gz`（1.3 MB，26%）是入库的那份，浏览器 `fetch` 之后用
+`DecompressionStream("gzip")` 解回来（Chrome 80 / Safari 16.4 / Firefox 113 起支持，
+不支持时页面会直接说换浏览器）。`-OutDocs` 用 .NET `GzipStream` 的 `SmallestSize` 生成。
+
+为什么不用 `-Os` / `-Oz` 换体积：实测 `-Os -flto` 4,660,031 字节（-10%）但 `fib(25)`
+3112ms，比 `-O2` 的 2506ms 慢 24%；`-Oz -flto` 4,342,029 字节（-16.5%）却要 4642ms，
+慢 73%。解释器的瓶颈在求值循环的指令数上，砍优化等于砍性能，所以体积交给压缩解决。
+
+## wasm 里跑不了什么
+
+- **生成器 `yield`**：要切栈，wasm 既没有 `ucontext` 也没有 Windows Fiber，
+  会明确报「生成器需要协程切栈，而 wasm 没有协程；请把值收进数组，或者用原生版跑」。
+- **`thread` / `async`**：没有子进程，退化成报错。
+- **`download` / `fetch` / `system()`**：没有网络与子进程，走空实现。

@@ -60,6 +60,13 @@
     font: 13px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace;
     background: #0c0f15; color: #cfd6e2;
   }
+  .bar .spacer { flex: 1; }
+  .bar button { padding: 3px 9px; font-size: 12px; border-radius: 5px; background: #1b2130; }
+  .stdin {
+    flex: 0 0 64px; margin: 0; padding: 7px 12px; border: 0; border-bottom: 1px solid var(--line);
+    background: #10151f; color: #9fe0cf; outline: none; resize: none;
+    font: 12px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
   footer {
     padding: 6px 14px; border-top: 1px solid var(--line); background: var(--panel);
     color: var(--dim); font-size: 12px;
@@ -96,14 +103,21 @@
       </div>
     </section>
     <section class="pane run">
-      <div class="bar">输出</div>
+      <div class="bar">输出
+        <span class="spacer"></span>
+        <button id="tool-fmt" class="tool" title="esc --fmt：按层级重排缩进，结果写回编辑器">格式化</button>
+        <button id="tool-doc" class="tool" title="esc --doc：把 class / struct / enum / func 连同 // 注释导成 markdown">文档</button>
+        <button id="tool-lint" class="tool" title="esc --lint：TAB、行尾空白、超长行、缩进">检查</button>
+      </div>
+      <textarea id="stdin" spellcheck="false" placeholder="stdin：input() 逐行读这里（留空 = 读到 EOF）"></textarea>
       <pre id="out"></pre>
     </section>
   </main>
   <footer>
     整个解释器编成了 <code>esc.wasm</code>（wasi 目标），在浏览器里跑，不联网、不上传代码。
-    浏览器里没有 stdin / 子进程 / 协程：<code>input()</code> 拿到空串，<code>thread</code>、<code>async</code>
-    和含 <code>yield</code> 的生成器会明确报「不可用」。
+    <code>input()</code> 读「输出」上方那个 stdin 框；浏览器里没有子进程和协程：
+    <code>thread</code>、<code>async</code> 和含 <code>yield</code> 的生成器会明确报「不可用」。
+    右侧三个按钮就是 <code>esc --fmt</code> / <code>--doc</code> / <code>--lint</code>，同一套实现。
   </footer>
   <script src="playground.js"></script>
 </body>

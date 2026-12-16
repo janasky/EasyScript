@@ -6230,12 +6230,29 @@ Variant Parser::parseCompare()
     bool chained = false;      // 已经比较过一次：后面再来比较符就走链式（1<x<5）
     bool allTrue = true;
     Variant prevRhs = val;
+    // x not in xs：not 夹在中间，不是一元运算符，也不能当标识符读。
+    // 先用 lexer 的快照嗅一下「not 后面是不是 in / is」，是才把这一轮交给比较循环。
+    auto peekNotOp = [&]() -> bool
+    {
+        if (current.type != TOK_NOT) return false;
+        Lexer::Snap s = lex.snapshot();
+        Token saved = current;
+        advance();
+        bool ok = (current.type == TOK_IN || current.type == TOK_IS);
+        lex.restore(s);
+        current = saved;
+        return ok;
+    };
     while (current.type == TOK_GT || current.type == TOK_LT ||
            current.type == TOK_GE || current.type == TOK_LE ||
            current.type == TOK_EQEQ || current.type == TOK_NEQ ||
            current.type == TOK_MATCH || current.type == TOK_NMATCH ||
-           current.type == TOK_IS || current.type == TOK_IN || current.type == TOK_CMP3)
+           current.type == TOK_IS || current.type == TOK_IN || current.type == TOK_CMP3 ||
+           peekNotOp())
     {
+        // 前置 not：not in / not is
+        bool negOp = false;
+        if (current.type == TOK_NOT) { negOp = true; advance(); }
         // a <=> b：三路比较，给 -1 / 0 / 1（用户定义过 operator <=> 就走用户的）
         if (current.type == TOK_CMP3)
         {
@@ -6295,6 +6312,7 @@ Variant Parser::parseCompare()
                 hit = (v >= lo && (incl ? v <= h : v < h));
             }
             else hit = containsIn(rhs, lhs);
+            if (negOp) hit = !hit;                 // x not in xs
             allTrue = allTrue && hit;
             prevRhs = lhs;
             chained = true;
@@ -6302,10 +6320,13 @@ Variant Parser::parseCompare()
             continue;
         }
 
-        // o is B：右边是类名，判断运行时类型（子类算）
+        // o is B：右边是类名，判断运行时类型（子类算）；a is not A 取反
         if (current.type == TOK_IS)
         {
             advance();
+            bool negIs = false;
+            if (current.type == TOK_NOT) { negIs = true; advance(); }
+            negIs = negIs || negOp;
             // 内置类型判断：x is array<int> / x is dict<str,int> / x is str（只看外层类型）
             std::string builtin;
             switch (current.type)
@@ -6326,6 +6347,7 @@ Variant Parser::parseCompare()
                 if (current.type == TOK_LT) eatTypeArgsSuffix();
                 Variant lhs = chained ? prevRhs : val;
                 bool hit = (variantTypeName(lhs) == builtin);
+                if (negIs) hit = !hit;
                 allTrue = allTrue && hit;
                 prevRhs = lhs;
                 chained = true;
@@ -6347,6 +6369,7 @@ Variant Parser::parseCompare()
             if (!target.empty() && current.type == TOK_LT) target += eatTypeArgsSuffix();   // x is Box<int>
             Variant lhs = chained ? prevRhs : val;
             bool hit = (lhs.tag == Variant::TAG_OBJ) && isA(std::get<ObjT>(lhs.data).type, target);
+            if (negIs) hit = !hit;
             allTrue = allTrue && hit;
             prevRhs = lhs;
             chained = true;

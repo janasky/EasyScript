@@ -2129,6 +2129,42 @@ extern "C" int esc_run(const char *src, const char *errLang)
     fflush(stderr);
     return rc;
 }
+
+// ---------- playground 的「工具」按钮 ----------
+// 三个都走命令行那套（docCommand / fmtLines / doLint），只是把源码当成内存文件：
+// readLinesOf 认 mem:// 伪路径，直接返回 g_wasmSrc 的行。
+// 返回值同命令行：0 正常，1 有问题。
+#define ESC_WASM_MEMFILE "mem://playground.esc"
+
+extern "C" __attribute__((export_name("esc_doc"))) int esc_doc(const char *src)
+{
+    g_wasmSrc = src ? src : "";
+    int rc = docCommand(ESC_WASM_MEMFILE);
+    fflush(stdout);
+    fflush(stderr);
+    return rc;
+}
+
+extern "C" __attribute__((export_name("esc_fmt"))) int esc_fmt(const char *src)
+{
+    g_wasmSrc = src ? src : "";
+    std::vector<std::string> lines = readLinesOf(ESC_WASM_MEMFILE);
+    std::string out = fmtLines(lines);
+    fputs(out.c_str(), stdout);
+    if (!out.empty() && out.back() != '\n') fputc('\n', stdout);
+    fflush(stdout);
+    fflush(stderr);
+    return 0;
+}
+
+extern "C" __attribute__((export_name("esc_lint"))) int esc_lint(const char *src)
+{
+    g_wasmSrc = src ? src : "";
+    int rc = doLint(ESC_WASM_MEMFILE);
+    fflush(stdout);
+    fflush(stderr);
+    return rc;
+}
 #endif
 
 

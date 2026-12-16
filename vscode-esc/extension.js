@@ -1229,6 +1229,31 @@ function activate(context) {
     })
   );
 
+  // 在浏览器 Playground 里打开当前文件：源码走 URL hash（#code=base64url），
+  // 不经过任何服务器，页面自己解出来填进编辑器，点一下就能跑
+  context.subscriptions.push(
+    vscode.commands.registerCommand('esc.openInPlayground', async () => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed || ed.document.languageId !== 'esc') {
+        vscode.window.showInformationMessage('先打开一个 .esc 文件');
+        return;
+      }
+      const text = ed.document.getText();
+      const b64 = Buffer.from(text, 'utf8').toString('base64')
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      // 浏览器地址栏和 openExternal 都有长度上限，超过就只带空页面并提醒
+      if (b64.length > 60000) {
+        vscode.window.showWarningMessage('源码太长，Playground 只能吞下约 45 KB；已打开空白页面');
+        await vscode.env.openExternal(vscode.Uri.parse('https://janasky.github.io/EasyScript/playground.html'));
+        return;
+      }
+      const name = path.basename(ed.document.fileName);
+      const url = 'https://janasky.github.io/EasyScript/playground.html' +
+        '#code=' + b64 + '&name=' + encodeURIComponent(name);
+      await vscode.env.openExternal(vscode.Uri.parse(url));
+    })
+  );
+
   // 跳转定义
   context.subscriptions.push(
     vscode.languages.registerDefinitionProvider(sel, {
