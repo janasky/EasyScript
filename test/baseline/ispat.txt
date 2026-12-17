@@ -1,0 +1,10 @@
+绑定: 12 / 9
+无绑定: circle / square
+内置 array: 是
+内置 dict: 不是
+内置 str: 是
+父类也算: 1
+语句版 square 3
+顺序: 1
+case when: big
+裸 when: big

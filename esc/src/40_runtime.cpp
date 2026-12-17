@@ -1133,16 +1133,55 @@ void Parser::parseSwitch()
             continue;
         }
 
+        size_t bindBase = 0;
+        bool bound = false;
+
         // ---------- 标签 ----------
         if (current.type == TOK_CASE)
         {
             advance();
             bool hit = false;
+            std::string bindName;   // case is Circle c: 里的 c
             // case _: 通配，等价 default（前面没有 case 命中才生效）
             if (current.type == TOK_IDENT && current.strVal == "_")
             {
                 advance();
                 if (!anyHit) hit = true;
+            }
+            else if (current.type == TOK_IS)
+            {
+                // 类型模式：case is Circle: / case is Circle c: / case is array:
+                advance();
+                std::string pt;
+                switch (current.type)
+                {
+                    case TOK_ARRAY: pt = "array"; advance(); break;
+                    case TOK_DICT:  pt = "dict";  advance(); break;
+                    case TOK_INT:   pt = "int";   advance(); break;
+                    case TOK_FLOAT: pt = "float"; advance(); break;
+                    case TOK_STR:   pt = "str";   advance(); break;
+                    case TOK_CHR:   pt = "chr";   advance(); break;
+                    case TOK_PTR:   pt = "ptr";   advance(); break;
+                    case TOK_FUNC:  pt = "func";  advance(); break;
+                    default: break;
+                }
+                if (pt.empty())
+                {
+                    pt = scanClassPath();
+                    if (pt.empty() && current.type == TOK_IDENT)
+                    {
+                        pt = current.strVal;
+                        advance();
+                    }
+                }
+                if (!pt.empty() && current.type == TOK_LT) pt += eatTypeArgsSuffix();
+                if (current.type == TOK_IDENT) { bindName = current.strVal; advance(); }
+                if (!broken && outer && typePatternHit(sw, pt)) hit = true;
+            }
+            else if (current.type == TOK_IDENT && current.strVal == "when")
+            {
+                // case when 条件: —— case 后直接 when，当纯条件分支使
+                hit = true;
             }
             else while (true)
             {
@@ -1183,6 +1222,16 @@ void Parser::parseSwitch()
             {
                 matched = true;
                 anyHit = true;
+            }
+            // 类型模式的绑定名：只在本分支体里可见，体执行完弹掉
+            if (matched && !broken && !bindName.empty())
+            {
+                bindBase = scope.size();
+                Var bv;
+                bv.name = bindName;
+                bv.val = sw;
+                scope.push_back(bv);
+                bound = true;
             }
         }
         else if (current.type == TOK_DEFAULT || current.type == TOK_ELSE)
@@ -1232,6 +1281,8 @@ void Parser::parseSwitch()
             g_exec = outer && matched && g_flow == FLOW_NORMAL;
             parseStmt();
         }
+
+        if (bound) scope.resize(bindBase);   // 分支体结束，绑定名出作用域
 
         // break 只跳出 switch：后面的分支只解析不执行
         if (g_flow == FLOW_BREAK)
@@ -8474,7 +8525,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.57.0";
+static const char *ESC_VERSION = "0.57.1";
 
 static void printUsage()
 {

@@ -643,6 +643,27 @@ print(switch (n) { when n > 9: "huge" when n > 5: "big" default: "small" })   # 
 switch n { case 1: print("one") when n > 5: print("big") default: print("small") }
 ```
 
+`case is 类型` 按运行时类型分派（子类算父类，`is` 后面能写内置类型），后面跟一个名字就把命中的值绑到这个分支里：
+
+```esc
+class Shape { }
+class Circle extends Shape { int r = 2 }
+
+func area(Shape sh) -> int {
+  return switch (sh) {
+    case is Circle c: c.r * c.r * 3      # c 就是那个 Circle，出分支就没这个名了
+    case is Shape: 0                     # 父类兜底写在子类后面
+    default: 0
+  }
+}
+
+var xs = {1, 2, 3}
+print(switch (xs) { case is array: "数组" default: "别的" })    # 数组
+print(switch (xs) { case is dict: 1 default: 0 })              # 0
+```
+
+语句式 `switch` 也一样支持，`case when 条件:` 是 `when 条件:` 的等长写法（`case` 后直接跟 `when` 就不再比值，纯按条件选）。
+
 `throw` 也能当表达式（写在 `?:` / `??` / 运算的右边）：
 
 ```esc

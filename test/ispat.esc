@@ -1,0 +1,51 @@
+// is 模式：case is Type: / case is Type name:（语句版 switch 与 switch 表达式都支持）
+class Shape { }
+class Circle extends Shape { int r = 2 }
+class Square extends Shape { int s = 3 }
+
+func area(Shape sh) -> int {
+  return switch (sh) {
+    case is Circle c: c.r * c.r * 3
+    case is Square q: q.s * q.s
+    default: 0
+  }
+}
+
+Shape a = Circle()
+Shape b = Square()
+print("绑定: " + str(area(a)) + " / " + str(area(b)))
+
+func kind(Shape sh) -> str {
+  return switch (sh) {
+    case is Circle: "circle"
+    case is Square: "square"
+    default: "?"
+  }
+}
+print("无绑定: " + kind(a) + " / " + kind(b))
+
+var xs = {1, 2, 3}
+print("内置 array: " + switch (xs) { case is array: "是" default: "不是" })
+print("内置 dict: " + switch (xs) { case is dict: "是" default: "不是" })
+print("内置 str: " + switch ("abc") { case is str: "是" default: "不是" })
+print("父类也算: " + str(switch (a) { case is Shape: 1 default: 0 }))
+
+// 语句版
+switch (b) {
+  case is Circle c:
+    print("语句版 circle " + str(c.r))
+    break
+  case is Square q:
+    print("语句版 square " + str(q.s))
+    break
+  default:
+    print("语句版 other")
+}
+
+// 先命中先生效
+print("顺序: " + str(switch (a) { case is Shape: 1 case is Circle: 2 default: 3 }))
+
+// case when 与 when 两种写法
+int n = 7
+print("case when: " + str(switch (n) { case when n > 5: "big" default: "small" }))
+print("裸 when: " + str(switch (n) { when n > 5: "big" default: "small" }))

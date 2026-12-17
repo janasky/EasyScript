@@ -1,0 +1,8 @@
+// 绑定的名字只在 case 分支里有效，出来后必须报「未定义的变量」
+class Shape { }
+class Circle extends Shape { int r = 2 }
+
+Shape s = Circle()
+int v = switch (s) { case is Circle c: c.r default: 0 }
+print("v=" + str(v))
+print("c 应该不存在: " + str(c))

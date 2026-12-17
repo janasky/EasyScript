@@ -2,6 +2,24 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.57.1 — 2026-12-17
+
+**`case is 类型`：按类型分派，还能顺手绑定**
+
+- **类型模式**：`switch` 里可以写 `case is Circle:`（子类算父类），内置类型也认
+  （`case is array:` / `str` / `dict` / `int` / `float` / `chr` / `ptr` / `func`），
+  语句式和表达式式 `switch` 都支持。
+- **绑定**：`case is Circle c:` 把命中的那个值绑成 `c`，只在这个分支里可见，
+  出分支就没了（绑定是引用同一份对象，改字段能传出去）。
+- **`case when 条件:`** 现在等价于 `when 条件:`：`case` 后面直接跟 `when` 就不再比值，
+  纯按条件选。以前这么写会报「未定义的变量 when」。
+- **修掉 switch 表达式误报**：`func f(int a) { return switch (a) { … } }` 以前会多报一条
+  「未定义的变量 a」——解析条件时强开了 `g_exec`，预扫描函数体时参数还没进帧。
+  现在按外层状态解析，值不变、报错不再误发。顺手把 `default` 用的 `anyHit` 语义和
+  语句版的 `case when` 对齐。
+- 新增 `test\ispat.esc`（覆盖绑定 / 无绑定 / 内置类型 / 父类兜底 / 先后顺序 / 两种 when）
+  与负例 `test\ispat_error.esc`（绑定名出分支必须报未定义）。
+
 ## 0.57.0 — 2026-12-16
 
 **Playground 变成在线 IDE；`not in` / `is not`；wasm 体积砍到 1.3 MB**

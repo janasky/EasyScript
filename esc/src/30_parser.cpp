@@ -2417,6 +2417,15 @@ Variant Parser::doThrowVal(Variant v)
 
 // switch 当表达式：var n = switch (x) { case 1: 10 case 2: 20 default: 0 }
 // 每个 case 后面跟一个表达式，取第一个命中的值；都不命中给 null
+// case 的类型模式：v 是不是类型 t（t 是类名，或 array/dict/int/... 这类内置类型名）
+static bool typePatternHit(const Variant &v, const std::string &t)
+{
+    if (t == "array" || t == "dict" || t == "int" || t == "float" ||
+        t == "str" || t == "chr" || t == "ptr" || t == "func")
+        return variantTypeName(v) == t;
+    return v.tag == Variant::TAG_OBJ && isA(std::get<ObjT>(v.data).type, t);
+}
+
 Variant Parser::parseSwitchExpr()
 {
     advance();   // switch
@@ -2427,9 +2436,9 @@ Variant Parser::parseSwitchExpr()
     }
     advance();
     bool outer = g_exec;
-    g_exec = true;
+    // 条件按外层 g_exec 解析：以前这里强开 true，导致预扫描函数体时
+    // switch (参数) 被当成「真的在执行」，参数还没进帧，白报一条 undefined var
     Variant sw = parseExpr();
-    g_exec = outer;
     if (current.type != TOK_RPAREN)
     {
         perr("need ')' after switch subject\n");
@@ -2452,9 +2461,46 @@ Variant Parser::parseSwitchExpr()
             continue;
         }
         bool hit = false;
+        std::string bindName;          // case is Circle c: 里的 c
         if (current.type == TOK_CASE)
         {
             advance();
+            if (current.type == TOK_IS)
+            {
+                // 类型模式：case is Circle: / case is Circle c: / case is array:
+                advance();
+                std::string pt;
+                switch (current.type)
+                {
+                    case TOK_ARRAY: pt = "array"; advance(); break;
+                    case TOK_DICT:  pt = "dict";  advance(); break;
+                    case TOK_INT:   pt = "int";   advance(); break;
+                    case TOK_FLOAT: pt = "float"; advance(); break;
+                    case TOK_STR:   pt = "str";   advance(); break;
+                    case TOK_CHR:   pt = "chr";   advance(); break;
+                    case TOK_PTR:   pt = "ptr";   advance(); break;
+                    case TOK_FUNC:  pt = "func";  advance(); break;
+                    default: break;
+                }
+                if (pt.empty())
+                {
+                    pt = scanClassPath();                       // 支持 geo.Vec / a.b.C
+                    if (pt.empty() && current.type == TOK_IDENT)
+                    {
+                        pt = current.strVal;                    // 不认识的类名照样收下，匹配回落 false
+                        advance();
+                    }
+                }
+                if (!pt.empty() && current.type == TOK_LT) pt += eatTypeArgsSuffix();
+                if (current.type == TOK_IDENT) { bindName = current.strVal; advance(); }
+                if (!taken && outer && typePatternHit(sw, pt)) hit = true;
+            }
+            else if (current.type == TOK_IDENT && current.strVal == "when")
+            {
+                // case when 条件: —— case 后面直接跟 when，当纯条件分支使（和裸 when 等价）
+                hit = true;
+            }
+            else
             while (true)
             {
                 Variant cv = parseExpr(false);
@@ -2505,10 +2551,24 @@ Variant Parser::parseSwitchExpr()
         }
         advance();
         bool takeThis = hit && !taken;
+        // 类型模式带绑定名：把匹配到的值按名字放进作用域，分支表达式解析完再弹掉，
+        // 这样 case is Circle c: 里的 c 就是 Circle 那个对象本身（引用同一份）
+        size_t bindBase = 0;
+        bool bound = false;
+        if (takeThis && !bindName.empty())
+        {
+            bindBase = scope.size();
+            Var bv;
+            bv.name = bindName;
+            bv.val = sw;
+            scope.push_back(bv);
+            bound = true;
+        }
         bool savedG2 = g_exec;
         g_exec = outer && takeThis;
         Variant val = parseExpr();
         g_exec = savedG2;
+        if (bound) scope.resize(bindBase);
         if (outer && takeThis) { result = val; taken = true; }
     }
     if (current.type == TOK_RBRACE) advance();
