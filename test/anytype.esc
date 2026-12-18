@@ -1,0 +1,48 @@
+// any：动态类型（等价 var），可写在参数 / 返回 / 泛型实参位置
+
+any x = 5
+print("初始: " + str(x) + " / " + type(x))
+x = "换成字符串"
+print("换类型: " + x + " / " + type(x))
+x = {1, 2, 3}
+print("再换: " + str(x) + " / " + type(x))
+
+func id(any v) -> any { return v }
+print("参数返回: " + str(id(1)) + " / " + id("s") + " / " + str(id(2.5)))
+
+func brief(any v) -> str {
+  return switch (type(v)) {
+    case "int": "整数"
+    case "float": "小数"
+    case "str": "字符串"
+    case "array": "数组"
+    case "dict": "字典"
+    default: type(v)
+  }
+}
+print("按类型分派: " + brief(1) + " / " + brief(1.5) + " / " + brief("s") + " / " + brief({1}) + " / " + brief({"a": 1}))
+
+array<any> xs = {}
+xs.push(1)
+xs.push("s")
+xs.push(2.5)
+print("array<any>: " + str(xs) + " / len=" + str(len(xs)))
+
+dict<str, any> d = {}
+d["a"] = 1
+d["b"] = "s"
+print("dict<str, any>: " + str(d))
+
+any n
+print("不写初值: " + str(n) + " / " + type(n))
+
+func same<T: any>(T a) -> T { return a }
+print("泛型 T: any: " + str(same(7)) + " / " + same("q"))
+
+print("type: " + type(1) + " " + type(1.5) + " " + type("s") + " " + type('c') + " " + type({1}) + " " + type({"k": 1}) + " " + type(null))
+print("typeof 同义: " + typeof(3))
+
+class P { int v = 1 }
+any o = P()
+print("类名: " + type(o) + " / v=" + str(o.v))
+print("is 判断: " + str(x is array) + " / " + str(o is P))

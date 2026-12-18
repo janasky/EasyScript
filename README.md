@@ -169,7 +169,7 @@ EasyScript/
 ├─ lsp/            语言服务器冒烟测试（test-lsp.ps1 / test-lsp.sh）
 ├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
-├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.25.vsix
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.26.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
 └─ run_all.ps1     真正的跑测逻辑，结果写 _run\
 ```
@@ -208,6 +208,32 @@ null                    # 空值 / 空指针
 
 类型名就是上面这些关键字：`int` `float` `chr` `str` `array` `dict` `ptr` `void`（`void` 只能当返回类型）。
 `let` 也是声明关键字，作用和 `var` 一样。
+
+`any` 是「不检查类型」的动态类型，声明时和 `var` 一样，但能写在参数、返回类型、泛型实参的位置上（那些地方写 `var` 不行）：
+
+```esc
+any x = 5
+x = "换成字符串也可以"          # 换类型不报错
+print(type(x))                  # str
+
+func id(any v) -> any { return v }     # 参数和返回值都不检查
+array<any> xs = {}                     # 容器里什么都放
+xs.push(1)
+xs.push("s")
+dict<str, any> d = {}
+
+func brief(any v) -> str {
+  return switch (type(v)) {            # 运行时按类型分派
+    case "int": "整数"
+    case "str": "字符串"
+    default: type(v)
+  }
+}
+```
+
+`any` 不给初值时和 `var` 一样取 `0`；泛型约束写 `T: any` 表示不设约束（和以前一样）。
+想看手上这个值到底是什么类型，用 `type(x)` / `typeof(x)`（同一个函数），返回 `int` `float` `str`
+`chr` `array` `dict` `func` `ptr` `decimal` `gen` `null` 或类名。
 
 `string` 是 `str` 的别名，两种写法随便混用；一行还能声明多个变量，共用同一个类型：
 

@@ -3214,6 +3214,8 @@ TokenType checkKeyword(const std::string &s)
 {
     if (s == "let")    return TOK_LET;
     if (s == "var")    return TOK_VAR;
+    // any：动态类型，写法跟 var 等价；写在参数 / 返回类型 / 泛型约束的位置上表示「不做检查」
+    if (s == "any")    return TOK_VAR;
     if (s == "int")    return TOK_INT;
     if (s == "bool")   return TOK_INT;      // bool 当 int 用：bool b = true
     if (s == "float")  return TOK_FLOAT;

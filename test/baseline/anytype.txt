@@ -1,0 +1,13 @@
+初始: 5 / int
+换类型: 换成字符串 / str
+再换: [1, 2, 3] / array
+参数返回: 1 / s / 2.5
+按类型分派: 整数 / 小数 / 字符串 / 数组 / 字典
+array<any>: [1, s, 2.5] / len=3
+dict<str, any>: {a: 1, b: s}
+不写初值: 0 / int
+泛型 T: any: 7 / q
+type: int float str chr array dict null
+typeof 同义: int
+类名: P / v=1
+is 判断: true / true

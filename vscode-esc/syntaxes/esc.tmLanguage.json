@@ -210,7 +210,7 @@
         },
         {
           "name": "keyword.other.type.esc",
-          "match": "\\b(int|float|str|string|chr|array|dict|ptr|void|var|let|bool|funcref|type|typeof)\\b(?!\\s*\\()"
+          "match": "\\b(int|float|str|string|chr|array|dict|ptr|void|var|let|any|bool|funcref|type|typeof)\\b(?!\\s*\\()"
         },
         {
           "name": "constant.language.esc",
@@ -241,7 +241,7 @@
       "patterns": [
         {
           "name": "storage.type.esc",
-          "match": "\\b(int|float|str|chr|array|dict|ptr|void|var|let|bool|func)\\b"
+          "match": "\\b(int|float|str|chr|array|dict|ptr|void|var|let|any|bool|func)\\b"
         }
       ]
     },

@@ -222,7 +222,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.57.1</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.58.0</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -242,7 +242,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.57.1-win64.zip">下载 esc-0.57.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.58.0-win64.zip">下载 esc-0.57.0-win64.zip</a>
       <a class="btn btn-ghost" href="playground.html">在线试玩（不用下载）</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
@@ -323,6 +323,7 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>泛型参数能当类型</h4><p><span>泛型类方法体里 <code>T v;</code>、<code>T w = 初值</code>、<code>foreach T x in 集合:</code> 都认；值先给 <code>null</code>，元素按声明类型转换。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>关键字补全 66 → 72</h4><p><span>补 <code>extends</code> / <code>when</code> / <code>funcref</code> / <code>input</code>，每个关键字带一句中文说明（补全列表与 hover 都显示）；类头后面 <code>extends</code>、<code>case</code> 后面 <code>when</code> 自动排最前。扩展 0.9.6 → 0.9.7。</span></p></div>
 
+    <div class="card"><span class="tag">语法</span><h4>0.58.0：any 动态类型</h4><p><span><code>any</code> 既能当声明（等价 <code>var</code>，允许换类型），又能写在 <code>var</code> 写不了的地方：参数 <code>func id(any v)</code>、返回 <code>-&gt; any</code>、泛型实参 <code>array&lt;any&gt;</code> / <code>dict&lt;str, any&gt;</code>。配上 <code>type(x)</code>（早就有了，返回 <code>int</code>/<code>str</code>/<code>array</code>/类名…）就是一套完整动态写法：<code>switch (type(v)) { case "int": … }</code>。扩展同步到 0.9.26（<code>any</code> 进补全与高亮）。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.57.1：case is 类型分派</h4><p><span><code>switch</code> 里能写 <code>case is Circle:</code> 按运行时类型挑了（子类算父类，内置类型也认），后面加个名字就顺手绑定：<code>case is Circle c:</code>，<code>c</code> 只在该分支里存在。语句式和表达式式 <code>switch</code> 都支持；<code>case when 条件:</code> 现在等价于 <code>when 条件:</code>。另外修掉一个误报——函数里 <code>return switch (参数)</code> 以前会多报一条「未定义的变量」。</span></p></div>
     <div class="card"><span class="tag">WASM</span><h4>0.57.0：Playground 成了在线 IDE</h4><p><span>三个新导出 <code>esc_fmt</code> / <code>esc_doc</code> / <code>esc_lint</code> 复用命令行的同一套实现，源码当 <code>mem://</code> 内存文件读，所以在浏览器里也能「格式化 / 出文档 / 查风格」——实测各 2ms。加了 <strong>stdin 框</strong>，<code>input()</code> 终于能用了；wasm 从 5.0 MB 改成 <code>esc.wasm.gz</code> 1.3 MB（<code>DecompressionStream</code> 自己解），每版只给仓库添 1.3 MB 历史。</span></p></div>
     <div class="card"><span class="tag">编辑器</span><h4>0.57.0：扩展 0.9.25 与 not in / is not</h4><p><span>右键菜单多一项「在浏览器 Playground 里打开当前文件」：源码 base64url 编进 URL 的 <code>#code=</code>，不经过任何服务器，页面自己解出来填进编辑器（超过约 45 KB 提示太长）。语法上补了 <code>x not in xs</code>、<code>n not in 1..5</code>、<code>o is not A</code>：<code>not</code> 在 <code>in</code> 前、在 <code>is</code> 后，两种语序都照口语，比较链里也能混着用。</span></p></div>
@@ -522,7 +523,7 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       <div class="stat"><span class="num">189</span><span class="lbl">回归用例（含 45 个负例）</span></div>
       <div class="stat"><span class="num">38</span><span class="lbl">内置库</span></div>
       <div class="stat"><span class="num">65×</span><span class="lbl">空转 30 万轮提速（1111 → 17 ms）</span></div>
-      <div class="stat"><span class="num">0.9.25</span><span class="lbl">VS Code 扩展（高亮 + 补全 + 格式化）</span></div>
+      <div class="stat"><span class="num">0.9.26</span><span class="lbl">VS Code 扩展（高亮 + 补全 + 格式化）</span></div>
       <div class="stat"><span class="num">1</span><span class="lbl">exe，无运行时依赖</span></div>
     </div>
   </section>
@@ -542,11 +543,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>esc-0.57.1-win64.zip</h3>
+      <h3>esc-0.58.0-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.57.1-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.57.1" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.58.0-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.58.0" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">
@@ -568,14 +569,14 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>VS Code 扩展 esc-0.9.25.vsix</h3>
+      <h3>VS Code 扩展 esc-0.9.26.vsix</h3>
       <p>语法高亮（<code>//</code>、<code>#</code>、<code>/* */</code> 三种注释，统一斜体）、补全、悬停、大纲、格式化、断点调试，输入 <code>/*</code> 会自动补出 <code>*/</code>。zip 里也带了一份。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.9.25.vsix">下载 vsix</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.9.26.vsix">下载 vsix</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/tree/master/vscode-esc" target="_blank" rel="noopener">扩展源码</a>
       </div>
       <div class="meta">
-        <span>命令安装：<code>code --install-extension esc-0.9.25.vsix</code></span>
+        <span>命令安装：<code>code --install-extension esc-0.9.26.vsix</code></span>
         <span>或 VS Code 里「扩展 → … → 从 VSIX 安装」</span>
       </div>
     </div>

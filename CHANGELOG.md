@@ -2,6 +2,24 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.58.0 — 2026-12-18
+
+**`any` 动态类型**
+
+- **`any` 能当类型写法用了**：`any x = 5` 和 `var` 等价（不检查类型、允许换类型），
+  但它还能出现在 `var` 写不了的位置——参数 `func id(any v)`、返回 `-> any`、
+  泛型实参 `array<any>` / `dict<str, any>`。不给初值时和 `var` 一样取 `0`。
+- 实现上 `any` 在词法阶段就当 `var`（`TOK_VAR`），所以「声明起始」的所有位置、
+  参数类型、返回类型、容器类型参数一律自动认；`T: any` 泛型约束照旧等于「不设约束」
+  （约束列表为空即不约束）。
+- **`type(x)` 早就有**：返回 `int` / `float` / `str` / `chr` / `array` / `dict` / `func` /
+  `ptr` / `decimal` / `gen` / `null` 或类名，`typeof` 是同一个函数的别名，空实参回 `"null"`。
+  和 `any` 配起来就是标准的动态写法：`switch (type(v)) { case "int": … }`。
+- 配套：`keywordList` 加 `any`（LSP 补全/hover 认得），VS Code 语法高亮的两处类型词表
+  加 `any`，扩展关键字补全加 `any` 并带一句说明（0.9.26）。
+- 新增 `test\anytype.esc`：变量换类型、参数/返回 any、`array<any>` / `dict<str, any>`、
+  不写初值、`T: any`、`type()` 全类型、`typeof` 同义、类名、`is` 判断。
+
 ## 0.57.1 — 2026-12-17
 
 **`case is 类型`：按类型分派，还能顺手绑定**
