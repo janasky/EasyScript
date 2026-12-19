@@ -314,11 +314,30 @@ public:
         }
         // 小数后缀 m：1.5m 是 decimal 字面量（和 1.5 的 float 分开）
         if ((peek() == 'm' || peek() == 'M') && !(isalnum((unsigned char)peekNext()) || peekNext() == '_')) advance();
+        // 百分比字面量：37% → 0.37，12.5% → 0.125
+        // % 后面紧跟数字 / 字母 / 下划线 / 左括号 / 引号 / 负号 / 点时仍然当二元取模，
+        // 所以 5 % 2、5%2、a % b 都是取模，只有 37%、50% + 1、0% 这种才是百分比
+        bool pct = false;
+        if (peek() == '%')
+        {
+            size_t q = pos + 1;
+            while (q < src.size() && (src[q] == ' ' || src[q] == '\t')) q++;
+            char c2 = (q < src.size()) ? src[q] : '\0';
+            bool binary = isdigit((unsigned char)c2) || isalpha((unsigned char)c2) || c2 == '_' ||
+                          c2 == '(' || c2 == '"' || c2 == '\'' || c2 == '-' || c2 == '.' || c2 == '%';
+            if (!binary)
+            {
+                advance();                 // 吃掉 %
+                isFloat = true;
+                pct = true;
+            }
+        }
         std::string numStr = src.substr(start, pos - start);
         std::string clean;
-        for (char ch : numStr) if (ch != '_') clean += ch;
+        for (char ch : numStr) if (ch != '_' && ch != '%') clean += ch;
         if (clean.empty() || clean == ".") clean = "0";
         double v = std::stod(clean);
+        if (pct) v /= 100.0;
         Token t(TOK_NUMBER, v, numStr);
         t.isFloatLit = isFloat;
         if (!isFloat)
