@@ -9171,7 +9171,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.60.3";
+static const char *ESC_VERSION = "0.60.4";
 
 static void printUsage()
 {
@@ -9316,11 +9316,14 @@ static void replExec(const std::string &code)
     {
         Lexer le(code);
         Parser pe(le);
+        g_voidCall = false;              // 动作类内置（system/sleep/win*…）会把这里置 true
+        g_methodCall = false;
         Variant v = pe.parseExpr();
         if (pe.current.type == TOK_NEWLINE || pe.current.type == TOK_SEMI ||
             pe.current.type == TOK_EOF)
         {
-            if (v.tag != Variant::TAG_NULL) printf("%s\n", toStr(v).c_str());
+            if (v.tag != Variant::TAG_NULL && !g_voidCall && !g_methodCall)
+                printf("%s\n", toStr(v).c_str());
             return;
         }
         // 不是完整表达式（例如 x = 1）：下面按整句重新执行，这次读变量没有副作用

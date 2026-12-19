@@ -3968,6 +3968,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     // system：输出直通终端，返回退出码（想要输出用 execOut，想要两个都要用 execCode）
     if (fn == "system")
     {
+        g_voidCall = true;   // 动作类：裸调用别把退出码回显成 0
         if (args.empty())
         {
             if (g_exec) perr("system needs (cmd)\n");
