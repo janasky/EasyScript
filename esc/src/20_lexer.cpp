@@ -1035,9 +1035,17 @@ Variant opAdd(Variant a, Variant b)
         out.insert(out.end(), bb.begin(), bb.end());
         return Variant(out);
     }
-    // 任一是字符串 / 数组 -> 拼接
+    // 左是数组、右不是数组：追加一个元素（值语义，返回新数组）
+    // 以前这里会掉进下面的字符串拼接，a += 2 把 a 静默变成 "[1]2" 这种 str
+    if (a.tag == Variant::TAG_ARRAY)
+    {
+        ArrayT out = arrOf(a);
+        out.push_back(b);
+        return Variant(out);
+    }
+    // 任一是字符串 / 右边是数组 -> 拼接
     if (a.tag == Variant::TAG_STR || b.tag == Variant::TAG_STR ||
-        a.tag == Variant::TAG_ARRAY || b.tag == Variant::TAG_ARRAY)
+        b.tag == Variant::TAG_ARRAY)
         return Variant(toStr(a) + toStr(b));
     if ((isDec(a) || isDec(b)) && !anyFloat(a, b)) return decAdd(a, b, false);
     if (anyFloat(a, b)) return Variant(toDouble(a) + toDouble(b));

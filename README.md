@@ -169,7 +169,7 @@ EasyScript/
 ├─ lsp/            语言服务器冒烟测试（test-lsp.ps1 / test-lsp.sh）
 ├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
-├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.28.vsix
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.29.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
 └─ run_all.ps1     真正的跑测逻辑，结果写 _run\
 ```
@@ -2198,6 +2198,9 @@ print(*e)            # 解引用空指针 → 报错 line N: error: null pointer
 ```esc
 array a = {3, 1, 2}
 a.push(4)            # 原地追加，返回新长度
+a += 5               # 等价于「追加一个元素」，0.58.3 起不再变成字符串
+a + 6                # 返回新数组，原来的不动：[3, 1, 2, 4, 5, 6]
+a + {7, 8}           # 数组 + 数组 = 拼接
 a[3] = 4             # 写下标正好等于长度 → 也是追加；空数组能直接 a[0]=x 一路写下去
 a.pop()              # 弹出末尾，返回弹出的值
 a.insert(0, 9)       # 在下标 0 插入

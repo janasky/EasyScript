@@ -1,0 +1,17 @@
+// array + 标量 = 追加元素（0.58.3 修：以前 a += 2 会把 array 静默变成 str）
+array<int> a = [1]
+a += 2
+print(a, type(a))
+array b = [1]
+b += "x"
+print(b)
+print([1] + 2)
+print([1] + [2, 3])
+print("a" + [1])
+dict d = {"k": 1}
+d += {"m": 2}
+print(d)
+array<int> c = [1]
+c += 2
+c += 3
+print(c, len(c))
