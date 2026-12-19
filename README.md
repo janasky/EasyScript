@@ -3119,7 +3119,7 @@ print(h.peek(), h.pop())                # 1 1
 | 模块 | 干什么 | 主要函数 |
 |---|---|---|
 | `cli.esc` | 命令行参数 | `parse(argv, spec)` → `{opts,pos,unknown,error}`、`scan(argv)`、`get/flag/has/posAt/ok`、`usage` |
-| `term.esc` | ANSI 终端样式 | `red/green/yellow/blue/cyan/gray`、`bold/dim/underline`、`fg/bg/rgb`、`bar`、`spinner`、`hr/center/left/right/kv`、`heading`、`badge`、`clear/moveTo`、`enable` |
+| `term.esc` | ANSI 终端样式 | `red/green/yellow/blue/cyan/gray`、`bold/dim/underline`、`fg/bg/rgb`、`bar`（宽度可省，默认 20 格）、`barFit`（整行定长）、`barColored`、`spinner`、`hr/center/left/right/kv`、`heading`、`badge`、`clear/moveTo`、`enable` |
 | `graph.esc` | 图算法 | `newGraph/fromEdges/addEdge/addEdgeW`、`bfs/dfs/bfsPath/dijkstra`、`topoSort/hasCycle`、`components/componentCount`、`transpose`、`toString` |
 | `trie.esc` | 前缀树 | `newTrie/trieOf/insert/has/startsWith`、`completions/countPrefix/longestPrefix`、`remove/words/count` |
 | `lru.esc` | LRU 缓存 | `LRU(cap)` → `get/put/peek/has/remove/keys/oldest/newest/len/hitRate/stats` |

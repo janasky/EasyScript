@@ -1,0 +1,14 @@
+# term.bar 的长度参数（0.60.5）：宽度可省略（默认 20），barFit 整行定长
+import term
+
+print(term.bar(0.5))                       # 省略宽度 -> 20 格
+print("len=" + str(term.bar(0.5).len()))   # 20 + 空格 + "50%" = 24
+print(term.bar(0.5, 10))                   # 显式宽度，老写法
+print(term.bar(0))                         # 下界
+print(term.bar(1))                         # 上界
+
+print(term.barFit(0.5))
+print("len=" + str(term.barFit(0.5).len()))       # 默认 30 字符宽
+print("len=" + str(term.barFit(1.0, 20).len()))   # 100% 也是 20
+print("len=" + str(term.barFit(0.0, 20).len()))   # 0% 也是 20
+print(term.barFit(0.073, 10))
