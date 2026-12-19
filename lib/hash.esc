@@ -189,3 +189,218 @@ func md5(str s) -> str {
     }
     return out
 }
+# ---- 追加：SHA-1 / SHA-256 / HMAC ----
+
+# 32 位循环右移（int 是 64 位，所以要先截断再移位）
+func rotr32(int x, int n) -> int {
+    int v = x & 4294967295
+    return ((v >> n) | ((v << (32 - n)) & 4294967295)) & 4294967295
+}
+
+# 字节数组补成 64 字节倍数：0x80 + 若干 0 + 8 字节大端位长
+func _pad64Arr(array b) -> array {
+    int len = b.len()
+    array msg = {}
+    int i = 0
+    while i < len { msg.push(b[i]) i++ }
+    msg.push(128)
+    while msg.len() % 64 != 56 { msg.push(0) }
+    int bitLen = len * 8
+    int sh = 56
+    while sh >= 0 { msg.push((bitLen >> sh) & 255) sh = sh - 8 }
+    return msg
+}
+
+# 把 message 的 64 字节块展开成 64 个 32 位字（SHA-256 的扩展）
+func _w256(array msg, int off) -> array {
+    array W = {}
+    int t = 0
+    while t < 16 {
+        int p = off + t * 4
+        W.push(((msg[p] << 24) | (msg[p + 1] << 16) | (msg[p + 2] << 8) | msg[p + 3]) & 4294967295)
+        t++
+    }
+    while t < 64 {
+        int x15 = W[t - 15]
+        int x2 = W[t - 2]
+        int s0 = rotr32(x15, 7) ^ rotr32(x15, 18) ^ (x15 >> 3)
+        int s1 = rotr32(x2, 17) ^ rotr32(x2, 19) ^ (x2 >> 10)
+        W.push((W[t - 16] + (s0 & 4294967295) + W[t - 7] + (s1 & 4294967295)) & 4294967295)
+        t++
+    }
+    return W
+}
+
+func _H256() -> array {
+    return { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+             0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }
+}
+
+func _K256() -> array {
+    return {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    }
+}
+
+# 对字节数组做 SHA-256，返回 32 字节数组
+func sha256Arr(array data) -> array {
+    array msg = _pad64Arr(data)
+    array H = _H256()
+    array K = _K256()
+
+    int off = 0
+    while off < msg.len() {
+        array W = _w256(msg, off)
+        int a = H[0]
+        int bb = H[1]
+        int c = H[2]
+        int d = H[3]
+        int e = H[4]
+        int f = H[5]
+        int g = H[6]
+        int h = H[7]
+        int i = 0
+        while i < 64 {
+            int S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+            int ch = (e & f) ^ ((e ^ 4294967295) & g)
+            int t1 = (h + (S1 & 4294967295) + (ch & 4294967295) + K[i] + W[i]) & 4294967295
+            int S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+            int maj = (a & bb) ^ (a & c) ^ (bb & c)
+            int t2 = ((S0 & 4294967295) + (maj & 4294967295)) & 4294967295
+            h = g
+            g = f
+            f = e
+            e = (d + t1) & 4294967295
+            d = c
+            c = bb
+            bb = a
+            a = (t1 + t2) & 4294967295
+            i++
+        }
+        H[0] = (H[0] + a) & 4294967295
+        H[1] = (H[1] + bb) & 4294967295
+        H[2] = (H[2] + c) & 4294967295
+        H[3] = (H[3] + d) & 4294967295
+        H[4] = (H[4] + e) & 4294967295
+        H[5] = (H[5] + f) & 4294967295
+        H[6] = (H[6] + g) & 4294967295
+        H[7] = (H[7] + h) & 4294967295
+        off = off + 64
+    }
+
+    array out = {}
+    int q = 0
+    while q < 8 {
+        out.push((H[q] >> 24) & 255)
+        out.push((H[q] >> 16) & 255)
+        out.push((H[q] >> 8) & 255)
+        out.push(H[q] & 255)
+        q++
+    }
+    return out
+}
+
+# 字节数组 → 小写 hex
+func _hexOf(array d) -> str {
+    str out = ""
+    int i = 0
+    while i < d.len() { out = out + toHex(d[i], 2) i++ }
+    return out
+}
+
+func sha256(str s) -> str { return _hexOf(sha256Arr(codec.toBytes(s))) }
+
+# SHA-1，返回 20 字节数组
+func sha1Arr(array data) -> array {
+    array msg = _pad64Arr(data)
+    array H = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 }
+
+    int off = 0
+    while off < msg.len() {
+        array W = {}
+        int t = 0
+        while t < 16 {
+            int p = off + t * 4
+            W.push(((msg[p] << 24) | (msg[p + 1] << 16) | (msg[p + 2] << 8) | msg[p + 3]) & 4294967295)
+            t++
+        }
+        while t < 80 {
+            int x = W[t - 3] ^ W[t - 8] ^ W[t - 14] ^ W[t - 16]
+            W.push(rol32(x & 4294967295, 1) & 4294967295)
+            t++
+        }
+        int a = H[0]
+        int bb = H[1]
+        int c = H[2]
+        int d = H[3]
+        int e = H[4]
+        int i = 0
+        while i < 80 {
+            int f = 0
+            int k = 0
+            if i < 20 { f = (bb & c) | ((bb ^ 4294967295) & d)  k = 0x5a827999 }
+            else if i < 40 { f = bb ^ c ^ d  k = 0x6ed9eba1 }
+            else if i < 60 { f = (bb & c) | (bb & d) | (c & d)  k = 0x8f1bbcdc }
+            else { f = bb ^ c ^ d  k = 0xca62c1d6 }
+            int tmp = (rol32(a, 5) + (f & 4294967295) + e + k + W[i]) & 4294967295
+            e = d
+            d = c
+            c = rol32(bb, 30) & 4294967295
+            bb = a
+            a = tmp
+            i++
+        }
+        H[0] = (H[0] + a) & 4294967295
+        H[1] = (H[1] + bb) & 4294967295
+        H[2] = (H[2] + c) & 4294967295
+        H[3] = (H[3] + d) & 4294967295
+        H[4] = (H[4] + e) & 4294967295
+        off = off + 64
+    }
+
+    array out = {}
+    int q = 0
+    while q < 5 {
+        out.push((H[q] >> 24) & 255)
+        out.push((H[q] >> 16) & 255)
+        out.push((H[q] >> 8) & 255)
+        out.push(H[q] & 255)
+        q++
+    }
+    return out
+}
+
+func sha1(str s) -> str { return _hexOf(sha1Arr(codec.toBytes(s))) }
+
+# HMAC-SHA256（RFC 2104），key / msg 都按字节算，全程不过 UTF-8 编解码
+func hmacSha256Arr(array key, array msg) -> array {
+    array kb = key
+    if kb.len() > 64 { kb = sha256Arr(kb) }
+    array ip = {}
+    array op = {}
+    int i = 0
+    while i < 64 {
+        int v = 0
+        if i < kb.len() { v = kb[i] }
+        ip.push(v ^ 54)
+        op.push(v ^ 92)
+        i++
+    }
+    int j = 0
+    while j < msg.len() { ip.push(msg[j]) j++ }
+    array inner = sha256Arr(ip)
+    j = 0
+    while j < inner.len() { op.push(inner[j]) j++ }
+    return sha256Arr(op)
+}
+
+func hmacSha256(str key, str msg) -> str {
+    return _hexOf(hmacSha256Arr(codec.toBytes(key), codec.toBytes(msg)))
+}

@@ -1329,6 +1329,8 @@ static bool genericAllBound(const FuncDef &def, const TypeBind &bnd)
     return true;
 }
 
+bool isA(const std::string &t, const std::string &nm);
+
 // 泛型约束校验：func f<T: int|float|str> —— 返回错误串（空 = 通过）
 static std::string checkTypeCons(const std::map<std::string, std::vector<std::string>> &cons,
                                  const TypeBind &bnd)
@@ -1347,6 +1349,7 @@ static std::string checkTypeCons(const std::map<std::string, std::vector<std::st
             else if (a == t) ok = true;
             else if (a == "int" && t == "bool") ok = true;      // bool 在这是 int 的一种
             else if (a == "float" && t == "int") ok = true;     // int 能进 float
+            else if (isA(t, a)) ok = true;                       // 子类 / 实现类也算满足约束
         }
         if (!ok) return c.first + " must be " + allowTxt + ", got " + t;
     }

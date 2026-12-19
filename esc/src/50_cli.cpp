@@ -465,7 +465,8 @@ static const std::vector<std::string> &builtinList()
         "factorial", "fac", "gcd", "decimal", "dec", "limit", "lcm", "comb", "binom", "perm",
         "isPrime", "nextPrime", "stackTrace", "str", "substr", "timeParts", "trim", "type", "typeof",
         "upper", "writeFile", "zip", "sum", "clamp", "download", "fetch",
-        "spawn", "execOut", "system", "execCode", "interp",
+        "spawn", "execOut", "system", "execCode", "interp", "readBin", "writeBin",
+        "tcpConnect", "tcpListen", "tcpAccept", "tcpSend", "tcpRecv", "tcpClose", "tcpTimeout", "lockFile", "unlockFile", "sqliteOpen", "sqliteClose", "sqliteExec", "sqliteQuery", "sqliteErr", "sqliteChanges",
         "thread", "threadWait", "threadRunning"};
     return b;
 }
@@ -1750,6 +1751,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
             continue;
         }
         if (a == "--time") { doTime = true; continue; }
+        if (a == "--cov" || a == "--coverage") { g_covOn = true; continue; }   // 跑完打语句覆盖率
         if (a == "--watch") { doWatch = true; continue; }   // 配脚本路径：esc --watch x.esc
         if (a == "--doc") { doDoc = true; continue; }       // 配脚本路径：esc --doc x.esc
         if (a == "--test") { doTest = true; continue; }     // 配目录/文件：esc --test [目录]
@@ -2269,6 +2271,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
         printProfile(ms);
     }
+    if (g_covOn) printCoverage();
     if (g_errorCount > 0 && !doCheck)
         printf(trMsg("[%d error(s)]\n", "[共 %d 处错误]\n"), g_errorCount);   // 收集模式的汇总行（不含 "error:" 字样）
     if (g_errDupHidden > 0)

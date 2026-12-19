@@ -26,6 +26,12 @@ func _e(str code) -> str {
     return chr(27) + "[" + code + "m"
 }
 
+# 光标 / 清屏这类 CSI 序列结尾不带 m（_e 是 SGR 专用，多一个 m 终端会把 m 当字符打出来）
+func _c(str code) -> str {
+    if TM_ON == 0 { return "" }
+    return chr(27) + "[" + code
+}
+
 func esc(str code) -> str {
     return _e(code)
 }
@@ -80,27 +86,27 @@ func rgb(int r, int g, int b, str s) -> str {
 
 # ---------- 光标与屏幕 ----------
 func clear() -> void {
-    print(_e("2J") + _e("H"))
+    print(_c("2J") + _c("H"))
 }
 
 func clearLine() -> void {
-    print(_e("2K") + _e("G"))
+    print(_c("2K") + _c("G"))
 }
 
 func moveTo(int x, int y) -> void {
-    print(_e(str(y) + ";" + str(x) + "H"))
+    print(_c(str(y) + ";" + str(x) + "H"))
 }
 
 func hideCursor() -> void {
-    print(_e("?25l"))
+    print(_c("?25l"))
 }
 
 func showCursor() -> void {
-    print(_e("?25h"))
+    print(_c("?25h"))
 }
 
 func home() -> void {
-    print(_e("H"))
+    print(_c("H"))
 }
 
 # ---------- 文本装饰 ----------

@@ -1614,6 +1614,140 @@ static bool pkgTokenOk(const std::string &s)
     return true;
 }
 
+// 版本范围里允许的字符（^1.2 / ~1.2.3 / ">=1.0 <2.0" / 1.x）
+static bool pkgRangeOk(const std::string &s)
+{
+    if (s.empty() || s.size() > 60) return false;
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        char c = s[i];
+        if (isalnum((unsigned char)c) || c == '.' || c == '_' || c == '-' ||
+            c == '^' || c == '~' || c == '>' || c == '<' || c == '=' || c == '*' || c == ' ')
+            continue;
+        return false;
+    }
+    return true;
+}
+
+// ---- 语义化版本：解析 / 比较 / 约束匹配 ----
+static bool svParse(const std::string &in, int v[3], std::string &pre)
+{
+    std::string s = in;
+    while (!s.empty() && (s[0] == ' ' || s[0] == '\t')) s.erase(s.begin());
+    if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s = s.substr(1);
+    v[0] = v[1] = v[2] = 0;
+    pre.clear();
+    size_t i = 0;
+    int part = 0;
+    bool any = false;
+    while (i < s.size() && part < 3)
+    {
+        if (isdigit((unsigned char)s[i])) { v[part] = v[part] * 10 + (s[i] - '0'); any = true; i++; }
+        else if (s[i] == '.') { part++; i++; }
+        else break;
+    }
+    if (!any) return false;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) pre = s.substr(i);
+    return true;
+}
+
+static int svCmp(const std::string &a, const std::string &b)
+{
+    int va[3], vb[3];
+    std::string pa, pb;
+    if (!svParse(a, va, pa) || !svParse(b, vb, pb)) return a.compare(b) < 0 ? -1 : (a == b ? 0 : 1);
+    for (int i = 0; i < 3; i++)
+        if (va[i] != vb[i]) return va[i] < vb[i] ? -1 : 1;
+    bool ea = pa.empty(), eb = pb.empty();
+    if (ea != eb) return eb ? 1 : -1;   // 正式版 > 预发布版
+    if (pa == pb) return 0;
+    return pa < pb ? -1 : 1;
+}
+
+// 单个条件：^1.2.3 / ~1.2.3 / >=1.0 / <2.0 / =1.2.3 / 1.2.3 / 1.x / *
+static bool svOne(const std::string &ver, const std::string &condIn)
+{
+    std::string c = condIn;
+    while (!c.empty() && c[0] == ' ') c.erase(c.begin());
+    while (!c.empty() && c.back() == ' ') c.pop_back();
+    if (c.empty() || c == "*" || c == "latest" || c == "x") return true;
+    if (!c.empty() && (c[0] == 'v' || c[0] == 'V')) c = c.substr(1);
+    int cv[3];
+    std::string cp;
+    if (c[0] == '^' || c[0] == '~')
+    {
+        char op = c[0];
+        std::string base = c.substr(1);
+        if (!svParse(base, cv, cp)) return false;
+        int vv[3];
+        std::string vp;
+        if (!svParse(ver, vv, vp)) return false;
+        if (svCmp(ver, base) < 0) return false;
+        if (op == '~') return vv[0] == cv[0] && vv[1] == cv[1];
+        if (cv[0] > 0) return vv[0] == cv[0];
+        if (cv[1] > 0) return vv[0] == 0 && vv[1] == cv[1];
+        return vv[0] == 0 && vv[1] == 0 && vv[2] == cv[2];
+    }
+    if (c.compare(0, 2, ">=") == 0) return svCmp(ver, c.substr(2)) >= 0;
+    if (c.compare(0, 2, "<=") == 0) return svCmp(ver, c.substr(2)) <= 0;
+    if (c[0] == '>') return svCmp(ver, c.substr(1)) > 0;
+    if (c[0] == '<') return svCmp(ver, c.substr(1)) < 0;
+    if (c[0] == '=') return svCmp(ver, c.substr(1)) == 0;
+    return svCmp(ver, c) == 0;
+}
+
+// 空格分隔的多个条件取交集（">=1.0 <2.0"）
+static bool svSatisfies(const std::string &ver, const std::string &range)
+{
+    std::string cur;
+    for (size_t i = 0; i <= range.size(); i++)
+    {
+        if (i == range.size() || range[i] == ' ')
+        {
+            if (!cur.empty() && !svOne(ver, cur)) return false;
+            cur.clear();
+        }
+        else cur += range[i];
+    }
+    return true;
+}
+
+// 从 GitHub tags 里挑满足 range 的最高版本（查不到返回空）
+static std::string pkgPickVersion(const std::string &owner, const std::string &repo, const std::string &range)
+{
+    std::string root = pkgRootPath();
+    if (!makeDirsRec(root)) return std::string();
+    std::string tmp = root + ".tags-" + repo + ".json";
+    std::string url = "https://api.github.com/repos/" + owner + "/" + repo + "/tags?per_page=100";
+    std::string cmd = "curl -L -s -S -f --retry 2 --retry-delay 1 --connect-timeout 15 -H \"User-Agent: esc-pkg\" -o \"" +
+                      ioPath(tmp) + "\" \"" + url + "\"";
+    int rc = system(cmd.c_str());
+    std::string txt;
+    {
+        std::ifstream f(ioPath(tmp).c_str(), std::ios::binary);
+        if (f) txt.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    ::remove(ioPath(tmp).c_str());
+    if (rc != 0 || txt.empty()) return std::string();
+    std::string best;
+    size_t p = 0;
+    while ((p = txt.find("\"name\"", p)) != std::string::npos)
+    {
+        size_t colon = txt.find(':', p);
+        if (colon == std::string::npos) break;
+        size_t q = txt.find('"', colon + 1);
+        if (q == std::string::npos) break;
+        size_t e = txt.find('"', q + 1);
+        if (e == std::string::npos) break;
+        std::string nm = txt.substr(q + 1, e - q - 1);
+        p = e + 1;
+        if (nm.empty()) continue;
+        if (!svSatisfies(nm, range)) continue;
+        if (best.empty() || svCmp(nm, best) > 0) best = nm;
+    }
+    return best;
+}
+
 struct PkgSpecT
 {
     std::string owner, repo, ver;
@@ -1635,7 +1769,7 @@ static bool parsePkgSpec(const std::string &in, PkgSpecT &out)
     out.owner = s.substr(0, sl);
     out.repo = s.substr(sl + 1);
     if (out.repo.find('/') != std::string::npos) return false;
-    return pkgTokenOk(out.owner) && pkgTokenOk(out.repo) && pkgTokenOk(out.ver);
+    return pkgTokenOk(out.owner) && pkgTokenOk(out.repo) && pkgRangeOk(out.ver);
 }
 
 // import "pkg:xxx" 的真身：在 ~/.esc/pkg/<repo>/<ver>/ 里按 根目录 / lib/ / src/ 找
@@ -1754,6 +1888,21 @@ static int pkgInstallImpl(const std::string &specIn, bool force)
         return 2;
     }
     std::string root = pkgRootPath();
+    // 版本约束：^1.2 / ~1.2.3 / ">=1.0 <2.0" / 1.x  ->  去 GitHub tags 里挑最高的
+    if (sp.ver != "latest" && (std::string("^~<>=*x").find(sp.ver[0]) != std::string::npos ||
+                               sp.ver.find(' ') != std::string::npos ||
+                               sp.ver.find(".x") != std::string::npos))
+    {
+        std::string picked = pkgPickVersion(sp.owner, sp.repo, sp.ver);
+        if (picked.empty())
+        {
+            printf("在 %s/%s 的 tag 里没找到满足 %s 的版本\n", sp.owner.c_str(), sp.repo.c_str(), sp.ver.c_str());
+            printf("  （只列最近 100 个 tag；网络不通时也会走到这里）\n");
+            return 1;
+        }
+        printf("版本约束 %s -> %s\n", sp.ver.c_str(), picked.c_str());
+        sp.ver = picked;
+    }
     std::string dst = root + sp.repo + "/" + sp.ver;
     if (isDirPath(dst) && !force)
     {
@@ -4263,6 +4412,8 @@ static std::string opTokenName(TokenType t)
         case TOK_POW: return "**";
         case TOK_NULLCOALESCE: return "??";
         case TOK_CMP3: return "<=>";
+        case TOK_AND: return "&&";
+        case TOK_OR: return "||";
         default: return "";
     }
 }
@@ -6944,6 +7095,18 @@ Variant Parser::parseLogicAnd()
     while (current.type == TOK_AND)
     {
         advance();
+        // 左操作数是对象、且它（或顶层）定义了 &&：交给用户函数，两侧都求值、不短路
+        bool over = g_exec && val.tag == Variant::TAG_OBJ &&
+                    (findMethod(std::get<ObjT>(val.data).type, "&&") != nullptr ||
+                     g_userOps.count("&&#2") != 0);
+        if (over)
+        {
+            Variant rhs = parseBitOr();
+            Variant ov(0LL);
+            if (tryOpOverload(val, rhs, "&&", ov)) { val = ov; continue; }
+            val = Variant::makeBool(isTruthy(val) && isTruthy(rhs));
+            continue;
+        }
         bool left = isTruthy(val);
         bool savedExec = g_exec;
         if (!left) g_exec = false;   // 短路：右边照样解析吃干净，但不做赋值/打印/自增
@@ -6960,6 +7123,17 @@ Variant Parser::parseLogicOr()
     while (current.type == TOK_OR)
     {
         advance();
+        bool over = g_exec && val.tag == Variant::TAG_OBJ &&
+                    (findMethod(std::get<ObjT>(val.data).type, "||") != nullptr ||
+                     g_userOps.count("||#2") != 0);
+        if (over)
+        {
+            Variant rhs = parseLogicAnd();
+            Variant ov(0LL);
+            if (tryOpOverload(val, rhs, "||", ov)) { val = ov; continue; }
+            val = Variant::makeBool(isTruthy(val) || isTruthy(rhs));
+            continue;
+        }
         bool left = isTruthy(val);
         bool savedExec = g_exec;
         if (left) g_exec = false;    // 短路：右边只解析不执行

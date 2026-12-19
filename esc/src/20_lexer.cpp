@@ -1642,6 +1642,231 @@ Variant makeChr(Variant v)
     return Variant::makeChar(utf8Encode(toInt(v)));
 }
 
+// ---------- TCP socket ----------
+#ifndef ESC_WASM
+#ifdef _WIN32
+typedef SOCKET EscSock;
+#define ESC_BAD_SOCK INVALID_SOCKET
+#else
+typedef int EscSock;
+#define ESC_BAD_SOCK (-1)
+#endif
+
+static std::map<long long, EscSock> g_socks;
+static long long g_sockSeq = 0;
+
+static void escSockInit()
+{
+#ifdef _WIN32
+    static bool done = false;
+    if (!done)
+    {
+        WSADATA w;
+        WSAStartup(MAKEWORD(2, 2), &w);
+        done = true;
+    }
+#endif
+}
+
+static long long sockRegister(EscSock s)
+{
+    if (s == ESC_BAD_SOCK) return -1;
+    long long id = ++g_sockSeq;
+    g_socks[id] = s;
+    return id;
+}
+
+static EscSock sockGet(long long id)
+{
+    std::map<long long, EscSock>::iterator it = g_socks.find(id);
+    if (it == g_socks.end()) return ESC_BAD_SOCK;
+    return it->second;
+}
+
+static void sockHardClose(EscSock s)
+{
+#ifdef _WIN32
+    closesocket(s);
+#else
+    ::close(s);
+#endif
+}
+
+static void sockCloseId(long long id)
+{
+    std::map<long long, EscSock>::iterator it = g_socks.find(id);
+    if (it == g_socks.end()) return;
+    sockHardClose(it->second);
+    g_socks.erase(it);
+}
+
+static void sockSetTimeout(EscSock s, int ms)
+{
+#ifdef _WIN32
+    DWORD tv = (DWORD)(ms > 0 ? ms : 1);
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof(tv));
+#else
+    struct timeval tv;
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    if (ms <= 0) { tv.tv_sec = 0; tv.tv_usec = 1000; }
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+}
+#endif
+
+// ---------- 跨进程文件锁（async / thread 都是独立进程，互斥要靠它） ----------
+#ifndef ESC_WASM
+static std::map<long long, long long> g_locks;
+static long long g_lockSeq = 0;
+
+// 返回锁句柄（>=1），拿不到返回 -1。timeoutMs <= 0 表示一直等到拿到
+static long long escLockFile(const std::string &path, int timeoutMs)
+{
+#ifdef _WIN32
+    // 独占打开：能打开=拿到锁，关句柄=释放。跨进程可靠，不依赖 LockFileEx 的区域锁
+    DWORD t0 = GetTickCount();
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (;;)
+    {
+        h = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) break;
+        if (timeoutMs > 0 && (int)(GetTickCount() - t0) > timeoutMs)
+        {
+            if (getenv("ESC_LOCK_DEBUG"))
+                fprintf(stderr, "[lock] open failed, err=%lu path=%s\n", (unsigned long)GetLastError(), path.c_str());
+            return -1;
+        }
+        Sleep(5);
+    }
+    {
+        long long id = ++g_lockSeq;
+        g_locks[id] = (long long)(intptr_t)h;
+        return id;
+    }
+#else
+    int fd = open(path.c_str(), O_RDWR | O_CREAT, 0666);
+    if (fd < 0) return -1;
+    long long waited = 0;
+    for (;;)
+    {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0)
+        {
+            long long id = ++g_lockSeq;
+            g_locks[id] = (long long)fd;
+            return id;
+        }
+        if (timeoutMs > 0 && waited > timeoutMs) { ::close(fd); return -1; }
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 5000000;
+        nanosleep(&ts, NULL);
+        waited += 5;
+    }
+#endif
+}
+
+static bool escUnlockFile(long long id)
+{
+    std::map<long long, long long>::iterator it = g_locks.find(id);
+    if (it == g_locks.end()) return false;
+#ifdef _WIN32
+    HANDLE h = (HANDLE)(intptr_t)it->second;
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof(ov));
+    UnlockFileEx(h, 0, 1, 0, &ov);
+    CloseHandle(h);
+#else
+    int fd = (int)it->second;
+    flock(fd, LOCK_UN);
+    ::close(fd);
+#endif
+    g_locks.erase(it);
+    return true;
+}
+#endif
+
+// ---------- sqlite3：动态加载，缺 dll 只是不可用，不占解释器体积 ----------
+#ifndef ESC_WASM
+#ifdef _WIN32
+typedef HMODULE SqlLibH;
+#else
+#include <dlfcn.h>
+typedef void *SqlLibH;
+#endif
+
+struct SqlApi {
+    bool ok = false;
+    int (*open)(const char *, void **) = nullptr;
+    int (*close)(void *) = nullptr;
+    int (*exec)(void *, const char *, void *, void *, char **) = nullptr;
+    int (*prepare)(void *, const char *, int, void **, const char **) = nullptr;
+    int (*step)(void *) = nullptr;
+    int (*finalize)(void *) = nullptr;
+    int (*colCount)(void *) = nullptr;
+    const char *(*colName)(void *, int) = nullptr;
+    int (*colType)(void *, int) = nullptr;
+    long long (*colInt)(void *, int) = nullptr;
+    double (*colDouble)(void *, int) = nullptr;
+    const unsigned char *(*colText)(void *, int) = nullptr;
+    int (*changes)(void *) = nullptr;
+};
+
+static SqlApi g_sql;
+static bool g_sqlTried = false;
+
+static void *sqlSym(SqlLibH lib, const char *name)
+{
+#ifdef _WIN32
+    return (void *)GetProcAddress(lib, name);
+#else
+    return dlsym(lib, name);
+#endif
+}
+
+static void sqlLoad()
+{
+    if (g_sqlTried) return;
+    g_sqlTried = true;
+    SqlLibH lib = nullptr;
+#ifdef _WIN32
+    lib = LoadLibraryA("sqlite3.dll");
+    if (!lib) lib = LoadLibraryA("sqlite3_x64.dll");
+#else
+#ifdef __APPLE__
+    lib = dlopen("libsqlite3.dylib", RTLD_LAZY);
+    if (!lib) lib = dlopen("/usr/lib/libsqlite3.dylib", RTLD_LAZY);
+#else
+    lib = dlopen("libsqlite3.so.0", RTLD_LAZY);
+    if (!lib) lib = dlopen("libsqlite3.so", RTLD_LAZY);
+#endif
+#endif
+    if (!lib) return;
+    g_sql.open = (int (*)(const char *, void **))sqlSym(lib, "sqlite3_open");
+    g_sql.close = (int (*)(void *))sqlSym(lib, "sqlite3_close");
+    g_sql.exec = (int (*)(void *, const char *, void *, void *, char **))sqlSym(lib, "sqlite3_exec");
+    g_sql.prepare = (int (*)(void *, const char *, int, void **, const char **))sqlSym(lib, "sqlite3_prepare_v2");
+    g_sql.step = (int (*)(void *))sqlSym(lib, "sqlite3_step");
+    g_sql.finalize = (int (*)(void *))sqlSym(lib, "sqlite3_finalize");
+    g_sql.colCount = (int (*)(void *))sqlSym(lib, "sqlite3_column_count");
+    g_sql.colName = (const char *(*)(void *, int))sqlSym(lib, "sqlite3_column_name");
+    g_sql.colType = (int (*)(void *, int))sqlSym(lib, "sqlite3_column_type");
+    g_sql.colInt = (long long (*)(void *, int))sqlSym(lib, "sqlite3_column_int64");
+    g_sql.colDouble = (double (*)(void *, int))sqlSym(lib, "sqlite3_column_double");
+    g_sql.colText = (const unsigned char *(*)(void *, int))sqlSym(lib, "sqlite3_column_text");
+    g_sql.changes = (int (*)(void *))sqlSym(lib, "sqlite3_changes");
+    g_sql.ok = g_sql.open && g_sql.close && g_sql.exec && g_sql.prepare && g_sql.step &&
+               g_sql.finalize && g_sql.colCount && g_sql.colName && g_sql.colType &&
+               g_sql.colInt && g_sql.colDouble && g_sql.colText && g_sql.changes;
+}
+
+static std::map<long long, void *> g_dbs;
+static long long g_dbSeq = 0;
+#endif
+
 // ---------- 字符串 / 通用内建 ----------
 bool isBuiltinName(const std::string &n)
 {
@@ -1650,7 +1875,8 @@ bool isBuiltinName(const std::string &n)
     static const std::unordered_set<std::string> kSet{
         "len", "substr", "upper", "lower",
         "split", "join", "find", "trim", "replace",
-        "writeFile", "appendFile", "readText", "import",
+        "writeFile", "appendFile", "readText", "import", "readBin", "writeBin",
+        "tcpConnect", "tcpListen", "tcpAccept", "tcpSend", "tcpRecv", "tcpClose", "tcpTimeout", "lockFile", "unlockFile", "sqliteOpen", "sqliteClose", "sqliteExec", "sqliteQuery", "sqliteErr", "sqliteChanges",
         "exit", "type", "typeof", "format",
         "getenv", "readDir", "exists", "fileSize",
         "removeFile", "renameFile", "mkdir",
@@ -3911,6 +4137,322 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             return Variant(std::string(""));
         }
         return Variant(text);
+    }
+    if (fn == "readBin")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("readBin needs (path)\n");
+            return Variant(0LL);
+        }
+        std::string path;
+        if (!filePathArg(args, 0, "readBin", path)) return Variant(0LL);
+        std::ifstream bf(path, std::ios::binary);
+        if (!bf)
+        {
+            if (g_exec) perr("cannot read %s\n", path.c_str());
+            return Variant(0LL);
+        }
+        std::string data((std::istreambuf_iterator<char>(bf)), std::istreambuf_iterator<char>());
+        ArrayT out;
+        out.reserve(data.size());
+        for (size_t i = 0; i < data.size(); i++) out.push_back(Variant((long long)(unsigned char)data[i]));
+        return Variant(out);
+    }
+    if (fn == "writeBin")
+    {
+        if (args.size() < 2)
+        {
+            if (g_exec) perr("writeBin needs (path, bytes)\n");
+            return Variant::makeBool(false);
+        }
+        std::string path;
+        if (!filePathArg(args, 0, "writeBin", path)) return Variant::makeBool(false);
+        if (g_trial) return Variant::makeBool(true);
+        std::string data;
+        if (args[1].tag == Variant::TAG_ARRAY)
+        {
+            const ArrayT &a = arrOf(args[1]);
+            data.reserve(a.size());
+            for (size_t i = 0; i < a.size(); i++) data.push_back((char)(toInt(a[i]) & 255));
+        }
+        else data = toStr(args[1]);
+        std::ofstream of(path, std::ios::binary);
+        if (!of)
+        {
+            if (g_exec) perr("cannot write %s\n", path.c_str());
+            return Variant::makeBool(false);
+        }
+        of.write(data.data(), (std::streamsize)data.size());
+        of.close();
+        return Variant::makeBool(true);
+    }
+    if (fn == "lockFile" || fn == "unlockFile")
+    {
+#ifdef ESC_WASM
+        return Variant(-1LL);
+#else
+        if (fn == "unlockFile")
+        {
+            if (args.empty()) return Variant::makeBool(false);
+            return Variant::makeBool(escUnlockFile(toInt(args[0])));
+        }
+        if (args.empty())
+        {
+            if (g_exec) perr("lockFile needs (path[, timeoutMs])\n");
+            return Variant(-1LL);
+        }
+        std::string path;
+        if (!filePathArg(args, 0, "lockFile", path)) return Variant(-1LL);
+        int timeout = args.size() > 1 ? (int)toInt(args[1]) : 0;
+        long long id = escLockFile(path, timeout);
+        if (id < 0 && g_exec) perr("lockFile: cannot lock %s (timeout)\n", path.c_str());
+        return Variant(id);
+#endif
+    }
+    if (fn == "sqliteOpen" || fn == "sqliteClose" || fn == "sqliteExec" ||
+        fn == "sqliteQuery" || fn == "sqliteErr" || fn == "sqliteChanges")
+    {
+#ifdef ESC_WASM
+        if (g_exec) perr("%s is unavailable in wasm\n", fn.c_str());
+        return Variant(-1LL);
+#else
+        sqlLoad();
+        if (!g_sql.ok)
+        {
+            if (g_exec) perr("%s: 找不到 sqlite3 运行库（Windows 需要 sqlite3.dll，Linux/macOS 需要 libsqlite3）\n", fn.c_str());
+            return Variant(-1LL);
+        }
+        if (fn == "sqliteOpen")
+        {
+            std::string path;
+            if (!filePathArg(args, 0, "sqliteOpen", path)) return Variant(-1LL);
+            void *db = nullptr;
+            if (g_sql.open(path.c_str(), &db) != 0 || !db) return Variant(-1LL);
+            long long id = ++g_dbSeq;
+            g_dbs[id] = db;
+            return Variant(id);
+        }
+        if (fn == "sqliteErr")
+        {
+            return Variant(std::string("sqlite: see sqliteExec return code"));
+        }
+        if (args.empty()) return Variant(-1LL);
+        long long id = toInt(args[0]);
+        std::map<long long, void *>::iterator it = g_dbs.find(id);
+        if (it == g_dbs.end())
+        {
+            if (g_exec) perr("%s: bad db handle %lld\n", fn.c_str(), id);
+            return Variant(-1LL);
+        }
+        void *db = it->second;
+        if (fn == "sqliteClose")
+        {
+            int rc = g_sql.close(db);
+            g_dbs.erase(it);
+            return Variant((long long)rc);
+        }
+        if (fn == "sqliteChanges")
+        {
+            return Variant((long long)g_sql.changes(db));
+        }
+        if (args.size() < 2) return Variant(-1LL);
+        std::string sql = toStr(args[1]);
+        if (fn == "sqliteExec")
+        {
+            char *err = nullptr;
+            int rc = g_sql.exec(db, sql.c_str(), nullptr, nullptr, &err);
+            if (rc != 0 && g_exec)
+                perr("sqliteExec: %s\n", err ? err : "error");
+            return Variant((long long)rc);
+        }
+        // sqliteQuery -> array of dict（列名 -> 值）
+        void *st = nullptr;
+        const char *tail = nullptr;
+        if (g_sql.prepare(db, sql.c_str(), -1, &st, &tail) != 0 || !st)
+        {
+            if (g_exec) perr("sqliteQuery: prepare failed\n");
+            return Variant(ArrayT());
+        }
+        int nCol = g_sql.colCount(st);
+        std::vector<std::string> names;
+        for (int i = 0; i < nCol; i++)
+        {
+            const char *nm = g_sql.colName(st, i);
+            names.push_back(nm ? std::string(nm) : ("c" + std::to_string(i)));
+        }
+        ArrayT rows;
+        while (g_sql.step(st) == 100)   // SQLITE_ROW
+        {
+            DictT row;
+            for (int i = 0; i < nCol; i++)
+            {
+                int t = g_sql.colType(st, i);
+                if (t == 1) row[names[i]] = Variant((long long)g_sql.colInt(st, i));
+                else if (t == 2) row[names[i]] = Variant(g_sql.colDouble(st, i));
+                else if (t == 5) row[names[i]] = Variant();
+                else
+                {
+                    const unsigned char *tx = g_sql.colText(st, i);
+                    row[names[i]] = Variant(tx ? std::string((const char *)tx) : std::string());
+                }
+            }
+            rows.push_back(Variant(row));
+        }
+        g_sql.finalize(st);
+        return Variant(rows);
+#endif
+    }
+    if (fn == "tcpConnect" || fn == "tcpListen" || fn == "tcpAccept" ||
+        fn == "tcpSend" || fn == "tcpRecv" || fn == "tcpClose" || fn == "tcpTimeout")
+    {
+#ifdef ESC_WASM
+        if (g_exec) perr("%s needs a real socket, unavailable in wasm\n", fn.c_str());
+        return Variant(-1LL);
+#else
+        escSockInit();
+        if (fn == "tcpConnect")
+        {
+            if (args.size() < 2)
+            {
+                if (g_exec) perr("tcpConnect needs (host, port[, timeoutMs])\n");
+                return Variant(-1LL);
+            }
+            std::string host = toStr(args[0]);
+            int port = (int)toInt(args[1]);
+            int timeout = args.size() > 2 ? (int)toInt(args[2]) : 5000;
+            struct addrinfo hints;
+            memset(&hints, 0, sizeof(hints));
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            struct addrinfo *res = nullptr;
+            std::string ps = std::to_string(port);
+            if (getaddrinfo(host.c_str(), ps.c_str(), &hints, &res) != 0)
+            {
+                if (g_exec) perr("tcpConnect: cannot resolve %s\n", host.c_str());
+                return Variant(-1LL);
+            }
+            EscSock s = ESC_BAD_SOCK;
+            for (struct addrinfo *p = res; p; p = p->ai_next)
+            {
+                s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+                if (s == ESC_BAD_SOCK) continue;
+                sockSetTimeout(s, timeout);
+                if (connect(s, p->ai_addr, (int)p->ai_addrlen) == 0) break;
+                sockHardClose(s);
+                s = ESC_BAD_SOCK;
+            }
+            freeaddrinfo(res);
+            if (s == ESC_BAD_SOCK)
+            {
+                if (g_exec) perr("tcpConnect: cannot connect %s:%d\n", host.c_str(), port);
+                return Variant(-1LL);
+            }
+            return Variant(sockRegister(s));
+        }
+        if (fn == "tcpListen")
+        {
+            if (args.empty())
+            {
+                if (g_exec) perr("tcpListen needs (port)\n");
+                return Variant(-1LL);
+            }
+            int port = (int)toInt(args[0]);
+            EscSock s = socket(AF_INET, SOCK_STREAM, 0);
+            if (s == ESC_BAD_SOCK) return Variant(-1LL);
+            int yes = 1;
+            setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
+            struct sockaddr_in a;
+            memset(&a, 0, sizeof(a));
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = INADDR_ANY;
+            a.sin_port = htons((unsigned short)port);
+            if (bind(s, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(s, 16) != 0)
+            {
+                if (g_exec) perr("tcpListen: cannot listen on port %d\n", port);
+                sockHardClose(s);
+                return Variant(-1LL);
+            }
+            return Variant(sockRegister(s));
+        }
+        if (fn == "tcpAccept")
+        {
+            if (args.empty())
+            {
+                if (g_exec) perr("tcpAccept needs (listenHandle)\n");
+                return Variant(-1LL);
+            }
+            EscSock l = sockGet(toInt(args[0]));
+            if (l == ESC_BAD_SOCK)
+            {
+                if (g_exec) perr("tcpAccept: bad handle\n");
+                return Variant(-1LL);
+            }
+            EscSock c = accept(l, nullptr, nullptr);
+            if (c == ESC_BAD_SOCK) return Variant(-1LL);
+            return Variant(sockRegister(c));
+        }
+        if (fn == "tcpSend")
+        {
+            if (args.size() < 2)
+            {
+                if (g_exec) perr("tcpSend needs (handle, data)\n");
+                return Variant(-1LL);
+            }
+            EscSock s = sockGet(toInt(args[0]));
+            if (s == ESC_BAD_SOCK)
+            {
+                if (g_exec) perr("tcpSend: bad handle\n");
+                return Variant(-1LL);
+            }
+            std::string data;
+            if (args[1].tag == Variant::TAG_ARRAY)
+            {
+                const ArrayT &a = arrOf(args[1]);
+                data.reserve(a.size());
+                for (size_t i = 0; i < a.size(); i++) data.push_back((char)(toInt(a[i]) & 255));
+            }
+            else data = toStr(args[1]);
+            int n = (int)send(s, data.data(), (int)data.size(), 0);
+            return Variant((long long)n);
+        }
+        if (fn == "tcpRecv")
+        {
+            if (args.empty())
+            {
+                if (g_exec) perr("tcpRecv needs (handle[, maxBytes])\n");
+                return Variant(0LL);
+            }
+            EscSock s = sockGet(toInt(args[0]));
+            if (s == ESC_BAD_SOCK)
+            {
+                if (g_exec) perr("tcpRecv: bad handle\n");
+                return Variant(0LL);
+            }
+            int maxN = args.size() > 1 ? (int)toInt(args[1]) : 4096;
+            if (maxN <= 0) maxN = 1;
+            std::string buf;
+            buf.resize((size_t)maxN);
+            int n = (int)recv(s, &buf[0], maxN, 0);
+            ArrayT out;
+            for (int i = 0; i < n; i++) out.push_back(Variant((long long)(unsigned char)buf[(size_t)i]));
+            return Variant(out);
+        }
+        if (fn == "tcpClose")
+        {
+            if (args.empty()) return Variant::makeBool(false);
+            sockCloseId(toInt(args[0]));
+            return Variant::makeBool(true);
+        }
+        if (fn == "tcpTimeout")
+        {
+            if (args.size() < 2) return Variant::makeBool(false);
+            EscSock s = sockGet(toInt(args[0]));
+            if (s == ESC_BAD_SOCK) return Variant::makeBool(false);
+            sockSetTimeout(s, (int)toInt(args[1]));
+            return Variant::makeBool(true);
+        }
+#endif
     }
     if (fn == "import")
     {

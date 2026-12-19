@@ -4398,6 +4398,14 @@ static void dbgHook(int ln)
 
 void Parser::parseStmt()
 {
+    // --cov：记语句命中（g_covAll 连预扫一起记，算分母）
+    if (g_covOn)
+    {
+        std::string f = (!g_modCtx.empty() && !g_modCtx.back().empty()) ? g_modCtx.back() : g_scriptFile;
+        if (f.empty()) f = "<script>";
+        g_covAll[f].insert(current.line);
+        if (g_exec) g_covHit[f].insert(current.line);
+    }
     // --diagnose --run 的试跑刹车：语句预算 + 时间上限，死循环也最多跑三秒
     if (g_trial)
     {
@@ -9247,7 +9255,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.60.7";
+static const char *ESC_VERSION = "0.60.8";
 
 static void printUsage()
 {

@@ -70,11 +70,24 @@
 #undef max
 #endif
 #define ESC_WIN_GUI 1   // windows.h 已经在手，下面的 kernel32 手写声明不用再来一遍
+// socket：winsock2.h 必须在 windows.h 之后、且上面定义了 WIN32_LEAN_AND_MEAN
+// （它挡住了旧 winsock.h，不然两个头会打架）。链接时加 -lws2_32。
+#ifndef ESC_WASM
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
 #else
 #include <unistd.h>
 #ifndef ESC_WASM
 #include <ucontext.h>     // wasi 没有协程上下文：生成器在 wasm 下走「不可用」分支
 #include <pthread.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <netdb.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <errno.h>
 #endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>   // macOS 没有 /proc/self/exe，取 exe 路径要用这个
@@ -308,6 +321,10 @@ extern bool g_exec;           // 定义在下面
 bool g_stopOnError = false;   // --stop-on-error 打开：第一处错就退出
 bool g_suppressErr = false;   // try 出错后重扫块尾：静默吃语法，不再报
 bool g_trace = false;         // --trace：每条语句执行前打印位置
+// --cov：语句覆盖率。g_covAll 是「扫到的语句行」（预扫也记），g_covHit 是「真的执行过的」
+bool g_covOn = false;
+std::map<std::string, std::set<int>> g_covAll;
+std::map<std::string, std::set<int>> g_covHit;
 int g_errorCount = 0;         // 本次运行累计报错条数，决定进程退出码
 // 同一个位置同一条消息只打一遍：循环体里写错一行，以前会刷几十万条、
 // 控制台直接卡死（实测 30 万次循环喷出 46 MB 文本）。重复的只计数，末尾合并成一行。
@@ -729,6 +746,34 @@ struct ProfTimer
         if (!g_profStack.empty()) g_profStack.back().childNs += total;
     }
 };
+
+// --cov：跑完打印每个文件的语句覆盖率，以及没被覆盖到的行号
+static void printCoverage()
+{
+    if (g_covAll.empty()) return;
+    printf("[cov] %-38s %8s %8s %8s\n", trMsg("file", "文件"), trMsg("hit", "命中"), trMsg("all", "语句"), trMsg("cover", "覆盖率"));
+    int tAll = 0, tHit = 0;
+    for (std::map<std::string, std::set<int>>::iterator it = g_covAll.begin(); it != g_covAll.end(); ++it)
+    {
+        int all = (int)it->second.size();
+        std::set<int> &hitSet = g_covHit[it->first];
+        int hit = 0;
+        std::string missed;
+        for (std::set<int>::iterator s = it->second.begin(); s != it->second.end(); ++s)
+        {
+            if (hitSet.count(*s)) hit++;
+            else
+            {
+                if (missed.size() < 600) { if (!missed.empty()) missed += ","; missed += std::to_string(*s); }
+            }
+        }
+        tAll += all;
+        tHit += hit;
+        printf("[cov] %-38s %8d %8d %7.1f%%\n", it->first.c_str(), hit, all, all ? 100.0 * hit / all : 0.0);
+        if (!missed.empty()) printf("[cov]   未覆盖行: %s%s\n", missed.c_str(), missed.size() >= 600 ? " ..." : "");
+    }
+    printf("[cov] %-38s %8d %8d %7.1f%%\n", trMsg("total", "合计"), tHit, tAll, tAll ? 100.0 * tHit / tAll : 0.0);
+}
 
 static void printProfile(double totalMs)
 {

@@ -85,7 +85,8 @@ if ($Build) {
         $gargs = @('esc.cpp')
         if (Test-Path 'esc.res.o') { $gargs += 'esc.res.o' }
         # 先编到 esc_new.exe，成了才替换 esc.exe，编译失败不会把旧 exe 弄坏
-        $gargs += @('-o', 'esc_new.exe', '-std=c++17', '-O2', '-static', '-static-libgcc', '-static-libstdc++', '-Wl,--stack,33554432', '-lgdi32', '-luser32')
+        # -s：去掉符号表，exe 从 ~4.6MB 降到 ~2.6MB（--pack 产物同比例变小）
+        $gargs += @('-o', 'esc_new.exe', '-std=c++17', '-O2', '-s', '-static', '-static-libgcc', '-static-libstdc++', '-Wl,--stack,33554432', '-lgdi32', '-luser32', '-lws2_32')
         & g++ @gargs
         if ($LASTEXITCODE -ne 0) { throw 'g++ 编译失败（esc.exe 保持原样）' }
         Get-Process esc -ErrorAction SilentlyContinue | Stop-Process -Force

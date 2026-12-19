@@ -2,6 +2,80 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.60.8 — 2026-12-19
+
+**一次补完「差什么」清单里的 11 项**
+
+### 1. 泛型约束对自定义类型失效（修）
+
+`func f<T: Shape>(T x)` 传 `Sq`（`: Shape` 的子类）以前报 `T must be Shape, got Sq`。`checkTypeCons` 现在在字面相等之外再走一次 `isA()`（继承链 + 接口实现），静态类型为 `Shape` 的变量也照样过。
+
+### 2. async/await 是真并发（文档纠正）
+
+实测两个各 `sleep(0.4)` 的 async 任务总耗时 0.45s，串行版 0.83s——后端本来就是独立进程，「当前同步执行」那句说明是过时的，已改。
+
+### 3. `&&` / `||` 可重载
+
+```esc
+class T { bool v; func &&(T o) -> bool { return v && o.v } }
+```
+
+`parseLogicAnd` / `parseLogicOr` 先探测两侧有没有重载（类方法或顶层 `operator &&`），有就走重载、两侧都求值；没有才保留短路语义。`opTokenName` 补了 `TOK_AND` / `TOK_OR`。
+
+### 4. sha1 / sha256 / hmacSha256（lib/hash.esc）
+
+纯 EasyScript 实现，全部走字节数组（`codec.toBytes` 是 UTF-8 编解码器，会把 ≥192 的字节吃掉，不能拿来做 HMAC 的 pad）。三组标准向量全对：
+`sha256("abc")` = `ba7816bf...f20015ad`、`sha256("")` = `e3b0c442...b7852b855`、`hmacSha256("key","The quick brown fox jumps over the lazy dog")` = `f7bc83f4...d1a3cd8`。
+
+### 5. zlib / gzip（lib/zlib.esc，新）
+
+完整的 inflate：stored / fixed Huffman / dynamic Huffman 三种块，`gunzipText` / `gunzipArr` / `unzlibText` / `unzlibArr` / `gzipArr` / `zlibArr` / `crc32Arr` / `adler32Arr`。压缩侧只发 stored 块（能解、不省空间）。实测解 `README.md` 的 gz 得到 159192 字节，SHA-256 与原文件一致。
+踩坑记一笔：DEFLATE 的 BFINAL/BTYPE/LEN 是 **LSB-first**，只有哈夫曼码字是 MSB-first，第一版全按 MSB 读，只解出 31677 字节就"干净地"提前结束了。
+
+### 6. SQLite（内置，动态加载）
+
+```esc
+int db = sqliteOpen("app.db")
+sqliteExec(db, "create table t(id integer, name text)")
+array rows = sqliteQuery(db, "select * from t")   # 每行一个 dict
+sqliteClose(db)
+```
+
+不放 amalgamation（9MB 会毁掉单文件卖点），改成运行期 `LoadLibrary`/`dlopen`：Windows 找 `sqlite3.dll`，Linux/macOS 用系统自带 `libsqlite3`。缺库时只有这几个函数报错。
+
+### 7. TCP socket（内置）
+
+`tcpListen` / `tcpConnect` / `tcpAccept` / `tcpSend` / `tcpRecv` / `tcpClose` / `tcpTimeout`，跨平台（Windows 链接 `-lws2_32`，POSIX 用 BSD socket）。实测自环 9 字节双向收发通。
+
+### 8. 跨进程互斥：`lockFile` / `unlockFile`
+
+`async` / `thread` 都是独立进程，进程内 mutex 无意义。Windows 用独占打开（`CreateFile` 共享模式 0），POSIX 用 `flock(LOCK_EX)`；超时参数以毫秒计，0 = 一直等。实测 A 持锁 sleep 2s 期间，B 用 400ms 超时拿不到（返回 -1）。
+
+### 9. 包版本范围
+
+`esc --add owner/repo@^1.2` / `~1.2.3` / `">=1.0 <2.0"` / `1.x`：拉 GitHub tags（最近 100 个），按 semver 语义（含 prerelease 比较、`^0.x` 特例）挑满足条件的最高版本，打印 `版本约束 ^1.2 -> v1.2.7`。
+
+### 10. 语句覆盖率
+
+```bash
+esc --cov test/foo.esc
+[cov] file            hit      all    cover
+[cov] test/foo.esc      9       12    75.0%
+[cov]   未覆盖行: 7,8,19
+[cov] total             9       12    75.0%
+```
+
+`parseStmt` 入口埋点，预扫也计入分母，`g_exec` 为真才算命中；函数体、import 的模块各归各的文件。
+
+### 11. 二进制从 4.6MB 降到 2.6MB
+
+编译加 `-s`（`release.ps1` / `build.bat` / CI 同步），`esc.exe` 4,665,706 → 2,603,008 字节。`--pack` 产物 = 解释器 + 字节码，所以打包结果同比例变小。
+
+### 其它
+
+- 新增 `readBin` / `writeBin`（二进制读写作 zlib/socket 的地基）
+- **修 `lib/term.esc` 的 `m` 字符残留**：`_e()` 是 SGR 专用（结尾固定加 `m`），`clear` / `clearLine` / `moveTo` / `home` / `hideCursor` / `showCursor` 也用它，于是 `ESC[2J` 变成 `ESC[2Jm`，终端执行完 `2J` 再把 `m` 当普通字符打出来。新增 `_c()`（CSI 序列，不加 `m`）并把这几个函数切过去。
+
 ## 0.60.7 — 2026-12-19
 
 **`term.barCustom` 的尾巴能用 `{表达式}` 了，`width` 改成不含尾巴**

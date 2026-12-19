@@ -1,0 +1,323 @@
+# EasyScript 压缩库：gzip / zlib（DEFLATE）
+# 全程走字节数组（readBin 读进来直接喂），不经过 UTF-8 编解码，二进制安全
+#
+#   array raw = readBin("data.bin")
+#   writeBin("data.gz", gzipArr(raw))          # 打包（stored 块，合法但几乎不压）
+#   array back = gunzipArr(readBin("data.gz")) # 解压（fixed + dynamic Huffman 全支持）
+#   str text = gunzipText(readBin("a.txt.gz"))
+#
+# 说明：解压是完整实现；压缩只发 stored（不压缩）块 —— 生成的 .gz/.zlib 任何解压器都能读，
+# 只是体积等于原文。要真压缩得再写 LZ77 匹配，暂时不必。
+
+import "../lib/codec.esc" as codec
+
+# ---------- 位读取器 ----------
+func _br(array data, int pos) -> dict {
+    return {"d": data, "p": pos, "b": 0, "cur": 0}
+}
+
+func _pb(array d, int i) -> int {
+    if i < 0 or i >= d.len() { return 0 }
+    return d[i] & 255
+}
+
+# 取 1 位（DEFLATE 位流顺序：字节内从最低位开始消耗）
+func _bit(dict st) -> int {
+    if st["b"] == 0 {
+        st["cur"] = _pb(st["d"], st["p"])
+        st["p"] = st["p"] + 1
+        st["b"] = 8
+    }
+    int v = st["cur"] & 1
+    st["cur"] = st["cur"] >> 1
+    st["b"] = st["b"] - 1
+    return v
+}
+
+# 读 n 位整数（低位在前：DEFLATE 的 LEN / 额外位都是这个顺序）
+func _bits(dict st, int n) -> int {
+    int v = 0
+    int i = 0
+    while i < n {
+        v = v | (_bit(st) << i)
+        i++
+    }
+    return v
+}
+
+# ---------- 哈夫曼 ----------
+# lens[i] = 第 i 个符号的码长；返回 dict：键 "码长:码值" -> 符号
+func _buildTable(array lens) -> dict {
+    array cnt = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    int i = 0
+    while i < lens.len() {
+        int L = lens[i]
+        if L > 0 and L < 16 { cnt[L] = cnt[L] + 1 }
+        i++
+    }
+    array next = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    int code = 0
+    i = 1
+    while i < 16 {
+        code = (code + cnt[i - 1]) << 1
+        next[i] = code
+        i++
+    }
+    dict t = {}
+    i = 0
+    while i < lens.len() {
+        int L = lens[i]
+        if L > 0 and L < 16 {
+            t[str(L) + ":" + str(next[L])] = i
+            next[L] = next[L] + 1
+        }
+        i++
+    }
+    return t
+}
+
+func _decode(dict st, dict t) -> int {
+    int code = 0
+    int len = 1
+    while len <= 15 {
+        code = (code << 1) | _bit(st)
+        var v = t[str(len) + ":" + str(code)]
+        if v != null { return int(v) }
+        len++
+    }
+    return -1
+}
+
+# ---------- 块解码 ----------
+func _inflateBlock(dict st, array out, dict lt, dict dt) -> void {
+    array lb = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
+    array le = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}
+    array db = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577}
+    array de = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13}
+    bool run = true
+    while run {
+        int sym = _decode(st, lt)
+        if sym < 0 { run = false }
+        elif sym < 256 { out.push(sym) }
+        elif sym == 256 { run = false }
+        else {
+            int li = sym - 257
+            int di = -1
+            if li < 29 {
+                int length = lb[li] + _bits(st, le[li])
+                di = _decode(st, dt)
+                if di >= 0 and di < 30 {
+                    int dist = db[di] + _bits(st, de[di])
+                    int src = out.len() - dist
+                    int k = 0
+                    while k < length {
+                        out.push(out[src + k])
+                        k++
+                    }
+                }
+                else { run = false }
+            }
+            else { run = false }
+        }
+    }
+}
+
+# ---------- inflate ----------
+func inflateArr(array data, int start, int endPos) -> array {
+    array out = {}
+    dict st = _br(data, start)
+    bool last = false
+    while not last {
+        if _bits(st, 1) == 1 { last = true }
+        int btype = _bits(st, 2)
+        if btype == 0 {
+            st["b"] = 0
+            int len = _pb(data, st["p"]) | (_pb(data, st["p"] + 1) << 8)
+            st["p"] = st["p"] + 4
+            int i = 0
+            while i < len {
+                out.push(_pb(data, st["p"]))
+                st["p"] = st["p"] + 1
+                i++
+            }
+        }
+        elif btype == 1 {
+            array ll = {}
+            int i = 0
+            while i < 144 { ll.push(8) i++ }
+            while i < 256 { ll.push(9) i++ }
+            while i < 280 { ll.push(7) i++ }
+            while i < 288 { ll.push(8) i++ }
+            array dl = {}
+            i = 0
+            while i < 30 { dl.push(5) i++ }
+            _inflateBlock(st, out, _buildTable(ll), _buildTable(dl))
+        }
+        elif btype == 2 {
+            int hlit = _bits(st, 5) + 257
+            int hdist = _bits(st, 5) + 1
+            int hclen = _bits(st, 4) + 4
+            array order = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+            array cl = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+            int i = 0
+            while i < hclen {
+                cl[order[i]] = _bits(st, 3)
+                i++
+            }
+            dict clt = _buildTable(cl)
+            array lens = {}
+            while lens.len() < hlit + hdist {
+                int sym = _decode(st, clt)
+                if sym < 0 { i = hlit + hdist }
+                elif sym < 16 { lens.push(sym) }
+                elif sym == 16 {
+                    int prev = 0
+                    if lens.len() > 0 { prev = lens[lens.len() - 1] }
+                    int r = _bits(st, 2) + 3
+                    int k = 0
+                    while k < r { lens.push(prev) k++ }
+                }
+                elif sym == 17 {
+                    int r = _bits(st, 3) + 3
+                    int k = 0
+                    while k < r { lens.push(0) k++ }
+                }
+                else {
+                    int r = _bits(st, 7) + 11
+                    int k = 0
+                    while k < r { lens.push(0) k++ }
+                }
+            }
+            array ll2 = {}
+            i = 0
+            while i < hlit and i < lens.len() { ll2.push(lens[i]) i++ }
+            array dl2 = {}
+            while i < hlit + hdist and i < lens.len() { dl2.push(lens[i]) i++ }
+            _inflateBlock(st, out, _buildTable(ll2), _buildTable(dl2))
+        }
+        else { last = true }
+    }
+    return out
+}
+
+# ---------- gzip ----------
+func gunzipArr(array gz) -> array {
+    if gz.len() < 18 { return {} }
+    if _pb(gz, 0) != 31 or _pb(gz, 1) != 139 { return {} }
+    int flg = _pb(gz, 3)
+    int p = 10
+    if (flg & 4) != 0 {
+        int xlen = _pb(gz, p) | (_pb(gz, p + 1) << 8)
+        p = p + 2 + xlen
+    }
+    if (flg & 8) != 0 {
+        while p < gz.len() and _pb(gz, p) != 0 { p++ }
+        p = p + 1
+    }
+    if (flg & 16) != 0 {
+        while p < gz.len() and _pb(gz, p) != 0 { p++ }
+        p = p + 1
+    }
+    if (flg & 2) != 0 { p = p + 2 }
+    return inflateArr(gz, p, gz.len() - 8)
+}
+
+func gunzipText(array gz) -> str { return codec.fromBytes(gunzipArr(gz)) }
+
+# ---------- zlib ----------
+func unzlibArr(array z) -> array {
+    if z.len() < 6 { return {} }
+    int cmf = _pb(z, 0)
+    int flg2 = _pb(z, 1)
+    if (cmf & 15) != 8 { return {} }
+    int p = 2
+    if (flg2 & 32) != 0 { p = p + 4 }
+    return inflateArr(z, p, z.len() - 4)
+}
+
+func unzlibText(array z) -> str { return codec.fromBytes(unzlibArr(z)) }
+
+# ---------- 压缩（stored 块，不压缩但格式合法） ----------
+func crc32Arr(array b) -> int {
+    int crc = 4294967295
+    int i = 0
+    while i < b.len() {
+        crc = (crc ^ (b[i] & 255)) & 4294967295
+        int k = 0
+        while k < 8 {
+            if (crc & 1) == 1 { crc = ((crc >> 1) ^ 3988292384) & 4294967295 }
+            else { crc = (crc >> 1) & 4294967295 }
+            k++
+        }
+        i++
+    }
+    return (crc ^ 4294967295) & 4294967295
+}
+
+func adler32Arr(array b) -> int {
+    int a = 1
+    int c = 0
+    int i = 0
+    while i < b.len() {
+        a = (a + (b[i] & 255)) % 65521
+        c = (c + a) % 65521
+        i++
+    }
+    return (c << 16) | a
+}
+
+func _storedBlocks(array raw, array out) -> void {
+    int n = raw.len()
+    int off = 0
+    bool first = true
+    while first or off < n {
+        first = false
+        int chunk = n - off
+        if chunk > 65535 { chunk = 65535 }
+        int last = 0
+        if off + chunk >= n { last = 1 }
+        out.push(last)
+        out.push(chunk & 255)
+        out.push((chunk >> 8) & 255)
+        int inv = (~chunk) & 65535
+        out.push(inv & 255)
+        out.push((inv >> 8) & 255)
+        int i = 0
+        while i < chunk {
+            out.push(raw[off + i] & 255)
+            i++
+        }
+        off = off + chunk
+    }
+}
+
+func gzipArr(array raw) -> array {
+    array out = {31, 139, 8, 0, 0, 0, 0, 0, 0, 255}
+    _storedBlocks(raw, out)
+    int c = crc32Arr(raw)
+    out.push(c & 255)
+    out.push((c >> 8) & 255)
+    out.push((c >> 16) & 255)
+    out.push((c >> 24) & 255)
+    int sz = raw.len() & 4294967295
+    out.push(sz & 255)
+    out.push((sz >> 8) & 255)
+    out.push((sz >> 16) & 255)
+    out.push((sz >> 24) & 255)
+    return out
+}
+
+func gzipText(str s) -> array { return gzipArr(codec.toBytes(s)) }
+
+func zlibArr(array raw) -> array {
+    array out = {120, 1}
+    _storedBlocks(raw, out)
+    int a = adler32Arr(raw)
+    out.push((a >> 24) & 255)
+    out.push((a >> 16) & 255)
+    out.push((a >> 8) & 255)
+    out.push(a & 255)
+    return out
+}
+
+func zlibText(str s) -> array { return zlibArr(codec.toBytes(s)) }

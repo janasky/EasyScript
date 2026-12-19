@@ -93,9 +93,11 @@ Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.54.0
 | `esc --trace <脚本.esc>` | 每条语句执行前打印它的 `行:列`，看执行路径用 |
 | `esc --time <脚本.esc>` | 跑完打印总耗时（`[time] 12.34 ms`） |
 | `esc --profile <脚本.esc>` | 跑完按函数打印耗时表（self / total / 占比，前 30 个） |
+| `esc --cov <脚本.esc>` | 跑完打语句覆盖率：每个文件 `命中 / 语句 / 百分比`，并列出没跑到的行号 |
 | `esc --doc <脚本.esc>` | 把 `class` / `struct` / `enum` / `func` 连同紧贴其上的 `//` 注释导成 markdown（方法归到最近的类名下） |
 | `esc --watch <脚本.esc>` | 文件一保存就重跑，每次起独立进程（状态不串）；编辑中读不到文件的瞬间跳过、继续等 |
 | `esc --add <owner/repo[@tag]>` | 从 GitHub 装一个包到 `~/.esc/pkg/`（不写 `@tag` 就是仓库 HEAD） |
+| `esc --add <owner/repo@^1.2>` | 版本范围：`^1.2` / `~1.2.3` / `">=1.0 <2.0"` / `1.x` 会去 GitHub tags 里挑满足条件的最高版本 |
 | `esc --pkg list` | 列出已装的包（带版本、文件数、本地记下的 HEAD sha 前 7 位） |
 | `esc --pkg outdated` | 查哪些 `latest` 包有新提交（对比本地 `.pkgmeta` 里的 sha 与远端 HEAD） |
 | `esc --pkg upgrade [名字]` | 把 `latest` 包重装成远端最新；固定 `@tag` 装的包不动 |
@@ -3045,7 +3047,7 @@ print(3 === 3)                     # true
 enum Color { RED, GREEN; func describe(Color c) -> str { return "color=" + str(c) } }
 print(Color.describe(Color.GREEN))
 
-# @memo 缓存；async/await（当前同步执行，真并发用 thread）
+# @memo 缓存；async/await 是真并发（后端是独立进程，await 时父进程继续往下走）
 @memo
 func fib(int n) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }
 async func twice(int x) -> int { return x * 2 }
@@ -3204,6 +3206,68 @@ print(http.toCurl("GET", "https://api.x.com/v1/y", {"Accept": "application/json"
 - `hash` 的 32 位算法靠 `& 4294967295` 模拟无符号截断，`fnv1a64` 用 `& 18446744073709551615`；没有 `auto` 关键字。
 - `ini` 的顶层键放在 `""` 这个 section 里（`ini.get(cfg, "", "key", d)`），`sections()` 不返回它；值里含 `;` `#` `=`、首尾空格或换行时 `encode` 会加双引号，`parse` 认 `"..."` 里的 `\n` `\t` `\\` 转义。
 - `http` 不发真实请求（解释器没有 socket）：要么 `toCurl()` 生成命令交给系统 `curl`，要么拿抓回的原始报文喂 `parseResponse()`。同名头出现多次时合成 `a, b`，取头大小写不敏感。
+## 二进制 / 网络 / 数据库 / 文件锁（内置，不是 lib）
+
+### 二进制读写
+
+```esc
+array bytes = readBin("a.bin")     # 整个文件 -> array<int>（0..255）
+writeBin("b.bin", bytes)           # array 逐字节落盘，字符串按 UTF-8 字节写
+```
+
+### TCP
+
+```esc
+int srv = tcpListen(9000)
+int c   = tcpConnect("127.0.0.1", 9000, 2000)   # 第三个参数是连接超时（毫秒，默认 5000）
+int peer = tcpAccept(srv)                        # 阻塞等一个连接，返回连接句柄
+tcpSend(peer, "hello\n")                         # 字符串或 array 都行
+array buf = tcpRecv(peer, 4096)                  # 对端关闭时返回空数组
+tcpTimeout(peer, 3000)                           # 读写超时
+tcpClose(peer); tcpClose(srv)
+```
+
+### SQLite
+
+```esc
+int db = sqliteOpen("app.db")                    # -1 = 打不开
+sqliteExec(db, "create table if not exists t(id integer, name text)")
+sqliteExec(db, "insert into t values(1, 'abc')")
+array rows = sqliteQuery(db, "select * from t")  # 每行一个 dict：{"id": 1, "name": "abc"}
+print(sqliteChanges(db))                         # 上次写影响的行数
+sqliteClose(db)
+```
+
+不需要链接库：运行期动态加载（Windows 用同目录或 PATH 里的 `sqlite3.dll`，Linux 找 `libsqlite3.so.0`，macOS 找 `libsqlite3.dylib`，后面两个系统自带）。**没有它只是这几个函数报错，解释器本身照跑，体积也不受影响。**
+
+### 跨进程文件锁
+
+`async` / `thread` 都是独立进程，进程内 mutex 没意义，互斥用文件锁：
+
+```esc
+int h = lockFile("queue.lock", 2000)   # 第二个参数是等锁超时（毫秒），写 0 / 不写就一直等
+if h < 0 { print("没抢到") }
+# ... 临界区：读-改-写同一个文件 ...
+unlockFile(h)
+```
+
+Windows 上靠「独占打开」实现（`CreateFile` 共享模式 0），POSIX 上靠 `flock(LOCK_EX)`；进程崩了句柄随进程回收，不会留死锁。
+
+## 压缩与哈希（lib）
+
+```esc
+import zlib
+str txt = zlib.gunzipText("a.gz")       # gzip 解压成文本
+array raw = zlib.gunzipArr(readBin("a.gz"))
+writeBin("b.gz", zlib.gzipArr(raw))     # 压缩（stored 块：能解、不省空间）
+print(zlib.crc32Arr(raw), zlib.adler32Arr(raw))
+
+import hash
+print(hash.sha256("abc"))               # ba7816bf8f01cfea414140de5dae2223...
+print(hash.sha1("abc"))                 # a9993e364706816aba3e25717850c26c9cd0d89d
+print(hash.hmacSha256("key", "msg"))
+```
+
 ## 格式化与检查
 
 ```bat

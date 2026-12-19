@@ -38,13 +38,14 @@ import "xxx.esc" as 别名            # 只给文件名：会自动搜 脚本目
 | log.esc | 日志 | setLevel/setTag/debug/info/warn/error/infoKV/count/lines/clearLog |
 | test.esc | 单元测试 | eq/ne/ok/notOK/near/contains/throws/total/failed/summary/reset |
 | regex.esc | 正则 | test/fullMatch/find/findAll/replace/replaceFirst/split/groups/describe，常量 EMAIL/URL/IPV4/PHONE/DATE（底层是内置 reXxx，按字符匹配，中文算一个字符） |
-| hash.esc | 校验和 / 摘要 | crc32/crc32Hex/adler32/adler32Hex/fnv1a32/fnv1a32Hex/fnv1a64/fnv1a64Hex/md5/toHex/rol32 |
+| hash.esc | 校验和 / 摘要 | crc32/crc32Hex/adler32/adler32Hex/fnv1a32/fnv1a32Hex/fnv1a64/fnv1a64Hex/md5/sha1/sha256/hmacSha256（后三个走字节数组，三组标准向量都对）/toHex/rol32 |
 | uuid.esc | 唯一 ID | v4()/isV4/short(n)/ordered()/timeOf(id)/base36(v,w)/hexOf（v4 版本位与变体位合规，ordered 同毫秒内单调） |
 | store.esc | 一个 JSON 文件当键值库 | open(path) → pathOf/get(st,k,默认值)/set/has/keys/count/incr/pushItem/remove/merge/save/saveAs/drop（save 先写 .tmp 再改名） |
 | table.esc | 表格（行列表） | fromRows/fromDicts/toDicts/headers/rows/count/colIndex/col/cell/copyOf/where/filter/sortBy(稳定，数字按数值比)/sumOf/avgOf/maxOf/minOf/groupCount/addColumn/toCsv/fromCsv |
 | date.esc | 日期运算（儒略日实现，不依赖 time.esc） | isLeap/daysInMonth/jdnOf/fromJdn/partsOf/nowTs/todayTs/parseDate/strOf/stampOf/yearOf/monthOf/dayOf/hourOf/dayOfWeek(1=周一)/startOfDay/startOfMonth/endOfMonth/startOfWeek/addDays/addMonths(压月末)/dayOfYear/diffDays/diffParts/ago |
 | ini.esc | INI 配置读写 | parse/parseFile/get/getInt/getBool/has/set/removeKey/sections/keysOf/encode/save（顶层键在 `""` 下；值含 `;` `#` `=` 或首尾空格时自动加引号，引号内支持 `\n` `\t` `\\`） |
 | http.esc | HTTP 协议侧（解释器无 socket，不发真实请求） | parseUrl/buildUrl/queryEncode/queryDecode/parseQuery/buildQuery/formEncode/formDecode/statusText/buildRequest/parseRequest/parseResponse/header/parseSetCookie/cookieHeader/toCurl |
+| zlib.esc | gzip / zlib 解压（纯净版 inflate） | gunzipText/gunzipArr/unzlibText/unzlibArr/gzipText/gzipArr/zlibText/zlibArr/crc32Arr/adler32Arr，支持 stored + fixed Huffman + dynamic Huffman 三种块 |
 | window.esc | 原生窗口 + 2D 绘图（**只有 Windows 有真窗口**） | rgb/hex/open/close/closed/poll/clear/rect/line/thickLine/circle/text/flip/key/keyCode/mouseX/mouseY/mouseDown/click/width/height/time/fps，键码常量 K_ESC、K_A……；底层是内置 winXxx |
 | game.esc | 游戏服务：精灵、碰撞、网格、计分、帧循环（依赖 window） | Sprite/Grid/Score/Timer（class 版）+ run(update,fps)/overlap/hitPoint/distance2/keyDir/dirDx/dirDy/oppositeDir/randomInt，方向常量 DIR_UP/DIR_RIGHT/DIR_DOWN/DIR_LEFT |
 | cli.esc | 命令行参数解析 | parse(argv,spec)/scan/get/flag/has/posAt/ok/usage；spec 写 "port:i"（i/f/s/b/a 五种类型），支持 --k=v、--k v、-abc、-p8080、-- |
