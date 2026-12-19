@@ -98,9 +98,15 @@ code --install-extension esc-0.9.0.vsix
 
 或在 VSCode 扩展面板 → `...` → 从 VSIX 安装，选择 `esc-0.9.0.vsix`。
 
-## 启用文件图标
+## 文件图标
 
-装完扩展图标主题不会自动套上，手动选一次：
+`.esc` 自带语言图标（`icons/esc-light.svg` / `esc-dark.svg`，蓝底白 E + 脚本箭头），
+写在 `package.json` 的 `contributes.languages[].icon` 里。VS Code 的「语言默认图标」
+会在图标主题**没有**给 `.esc` 定映射时自动顶上，所以用默认的 `Seti` 也能看到，不用切主题。
+
+## 启用整套文件图标主题（可选）
+
+想让整个资源管理器都换成配套配色，再手动选一次主题：
 
 - 命令面板（`Ctrl+Shift+P`）→ `文件图标主题` → `EasyScript Icons`
 - 或在 `settings.json` 里写 `"workbench.iconTheme": "esc-icons"`

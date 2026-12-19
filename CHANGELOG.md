@@ -2,6 +2,16 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.60.1 — 2026-12-19
+
+**`.esc` 文件在资源管理器里有自己的图标了**
+
+- 扩展注册语言时补了 `icon`（light / dark 两版 SVG：蓝色圆角块 + 白色 E + 脚本箭头）。
+  VS Code 的「语言默认图标」在图标主题没有为 `.esc` 定义映射时生效，所以默认 Seti 主题下也能看到，
+  不用切到扩展自带的 `EasyScript Icons`。
+- 想整套换：命令面板 `Preferences: File Icon Theme` → `EasyScript Icons`。
+- 扩展 0.9.31 → **0.9.32**。
+
 ## 0.60.0 — 2026-12-19
 
 **标准库一次加十个：cli、term、graph、trie、lru、semver、pretty、diff、toml、cron**
