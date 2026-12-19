@@ -2802,6 +2802,7 @@ print(nm)                        # ann
 | `readDir(目录)` `mkdir(路径)` `removeFile(路径)` `renameFile(旧, 新)` | 目录与文件操作 |
 | `readText(路径)` `writeFile(路径, 内容)` `appendFile(路径, 内容)` | 文本读写 |
 | `download(url[, 路径])` `fetch(url)` | 下载 / 取文本（只认 http/https，走系统 curl；`download` 不给路径就按 URL 最后一段命名，见下面「网络」一节） |
+| `system(cmd)` `execCode(cmd)` `execOut(cmd)` `spawn(cmd)` | 子进程：`system` 输出直通终端只给退出码；`execCode` 返回 `{"code":…, "out":…}`；`execOut` 只要合并后的输出；`spawn` 后台起进程给 pid |
 
 `readText` / `writeFile` / `appendFile` / `removeFile` / `renameFile` / `mkdir` 的**路径必须是字符串、不能为空**，
 传数字会直接报错（`writeFile: path must be a string, got int`）—— 不然 `writeFile(0, 0)`
@@ -2973,9 +2974,12 @@ str? m = null
 
 # 下标后面也能直接跟 ? / !：d["k"]! / xs[0]?
 # 子进程
-int pid = spawn("echo hello > out.txt")   # 后台跑，返回 pid
-str out = execOut("echo 纯文本结果")       # 同步跑，返回 stdout
+int pid = spawn("echo hello > out.txt")   # 后台跑，不等待，返回 pid
+str out = execOut("echo 纯文本结果")       # 同步跑，返回 stdout + stderr
 print(out)
+int rc = system("dir")                     # 同步跑，输出直通终端，只要退出码
+dict r = execCode("git status")            # 同步跑，代码和输出一起拿：r["code"] / r["out"]
+if r["code"] != 0 { print("失败：" + r["out"]) }
 ```
 
 ### 模式、类型与装饰器（0.54.0 补齐）

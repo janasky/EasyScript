@@ -2,6 +2,17 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.60.2 — 2026-12-19
+
+**子进程补了 `system` 和 `execCode`**
+
+- `system(cmd) -> int`：同步执行，stdout/stderr 直接进当前终端（不截获），只把**退出码**带回来。
+  POSIX 上取 `WEXITSTATUS`，Windows 上就是 `cmd.exe` 的返回码；命令起不来返回 `-1`。
+- `execCode(cmd) -> dict`：`{"code": 退出码, "out": "stdout+stderr"}`，判断成败和看报错一次拿全。
+- 之前只有 `execOut`（有输出、退出码被丢掉）和 `spawn`（不等、只给 pid），想判断命令成没成只能靠输出猜。
+- 内置表与补全都补上 `spawn` / `execOut` / `system` / `execCode`；wasm 里这几个仍是空实现（浏览器起不了进程）。
+- 新增用例 `test/sys_exec.esc`，回归 **223 例**。
+
 ## 0.60.1 — 2026-12-19
 
 **`.esc` 文件在资源管理器里有自己的图标了**

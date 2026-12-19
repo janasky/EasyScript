@@ -1649,7 +1649,7 @@ bool isBuiltinName(const std::string &n)
         "winKey", "winMouseX", "winMouseY", "winMouseDown", "winClick",
         "winWidth", "winHeight", "winTime", "winFps", "winTitle",
         "range", "enumerate", "zip", "sorted", "sum",
-        "set", "deepCopy", "spawn", "execOut",
+        "set", "deepCopy", "spawn", "execOut", "system", "execCode",
         "rand", "randInt", "lastError", "stackTrace",
         "reMatch", "reFullMatch", "reFind", "reFindAll",
         "reReplace", "reReplaceFirst", "reSplit", "reGroups",
@@ -2965,6 +2965,34 @@ static long long spawnDetached(const std::string &cmd)
 #endif
 }
 
+// system(cmd)：命令直接继承当前终端，输出不截获，只把退出码带回来；起不来返回 -1
+static long long runShellPassthrough(const std::string &cmd)
+{
+#if defined(ESC_WASM)
+    (void)cmd;
+    return -1;
+#else
+    int rc = std::system(ioPath(cmd).c_str());
+    if (rc == -1) return -1;
+#ifdef _WIN32
+    return (long long)rc;            // Windows 上 system() 直接就是 cmd.exe 的退出码
+#else
+    return WIFEXITED(rc) ? (long long)WEXITSTATUS(rc) : -1;
+#endif
+#endif
+}
+
+// execCode(cmd) → {"code": 退出码, "out": stdout+stderr}；命令起不来时 code 是 -1
+static Variant execCodeValue(const std::string &cmd)
+{
+    int code = -1;
+    std::string out = runCapture(cmd, code);
+    DictT d;
+    d["code"] = Variant((long long)code);
+    d["out"] = Variant(out);
+    return Variant::makeDict(std::move(d));
+}
+
 Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
 {
     // win* 是动作类内置：顶层裸调用时不要把返回值回显出来（否则游戏循环每帧刷 0）
@@ -3917,6 +3945,28 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         int code = 0;
         std::string out = runCapture(toStr(args[0]), code);
         return Variant(out);
+    }
+    // system：输出直通终端，返回退出码（想要输出用 execOut，想要两个都要用 execCode）
+    if (fn == "system")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("system needs (cmd)\n");
+            return Variant(-1LL);
+        }
+        return Variant(runShellPassthrough(toStr(args[0])));
+    }
+    if (fn == "execCode")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("execCode needs (cmd)\n");
+            DictT empty;
+            empty["code"] = Variant(-1LL);
+            empty["out"] = Variant(std::string(""));
+            return Variant::makeDict(std::move(empty));
+        }
+        return execCodeValue(toStr(args[0]));
     }
     if (fn == "len")
     {        if (args.empty())

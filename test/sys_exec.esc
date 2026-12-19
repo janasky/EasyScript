@@ -1,0 +1,10 @@
+# system / execCode：跑子命令、拿退出码与输出
+int rc = system("echo sys-ok")
+print("system rc = " + str(rc))
+
+dict r = execCode("echo cap-ok")
+print("execCode code = " + str(r["code"]))
+print("execCode 有输出: " + str(len(r["out"]) >= 6))
+print("execCode 类型: " + type(r))
+print("execCode 键数: " + str(len(r.keys())))
+print("execCode out 是 str: " + str(type(r["out"])))

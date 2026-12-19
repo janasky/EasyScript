@@ -1,0 +1,7 @@
+sys-ok
+system rc = 0
+execCode code = 0
+execCode 有输出: true
+execCode 类型: dict
+execCode 键数: 2
+execCode out 是 str: str
