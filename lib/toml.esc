@@ -1,0 +1,301 @@
+# EasyScript TOML 解析（常用子集）
+# import "toml.esc" as toml
+#
+# dict cfg = toml.parse("title = \"demo\"\n[db]\nport = 5432\nports = [1, 2]")
+# print(cfg["db"]["port"])       # 5432
+# dict f = toml.parseFile("app.toml")
+#
+# 支持：注释 #、[table] 与 [a.b] 子表、字符串（"..." 带转义 / '...' 原样）、
+# 整数、浮点、true/false、同一行的数组（可嵌套）、内联表 {k = v}
+# 不支持：[[数组表]]、多行字符串、跨行数组、日期类型（按普通字符串返回）
+
+func _isIntStr(str s) -> int {
+    if s.len() == 0 { return 0 }
+    int i = 0
+    if s[0:1] == "-" || s[0:1] == "+" { i = 1 }
+    if i >= s.len() { return 0 }
+    while i < s.len() {
+        if s[i] < "0" || s[i] > "9" { return 0 }
+        i++
+    }
+    return 1
+}
+
+func _isFloatStr(str s) -> int {
+    if s.len() == 0 { return 0 }
+    int dot = 0
+    int i = 0
+    if s[0:1] == "-" || s[0:1] == "+" { i = 1 }
+    if i >= s.len() { return 0 }
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if c == "." {
+            dot++
+            if dot > 1 { return 0 }
+        } else if c < "0" || c > "9" {
+            return 0
+        }
+        i++
+    }
+    if dot == 1 { return 1 }
+    return 0
+}
+
+func _unescape(str s) -> str {
+    str out = ""
+    int i = 0
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if c == "\\" && i + 1 < s.len() {
+            str n = s[i + 1:i + 2]
+            if n == "n" { out = out + "\n" }
+            else if n == "t" { out = out + "\t" }
+            else if n == "r" { out = out + "\r" }
+            else if n == "\"" { out = out + "\"" }
+            else if n == "\\" { out = out + "\\" }
+            else { out = out + n }
+            i = i + 2
+        } else {
+            out = out + c
+            i++
+        }
+    }
+    return out
+}
+
+# 顶层按分隔符切分，忽略字符串内部和嵌套括号内的分隔符
+func _splitTop(str s, str sep) -> array {
+    array out = {}
+    str cur = ""
+    int depth = 0
+    str quote = ""
+    int i = 0
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if quote != "" {
+            cur = cur + c
+            if c == quote { quote = "" }
+        } else if c == "\"" || c == "'" {
+            quote = c
+            cur = cur + c
+        } else if c == "[" || c == "{" {
+            depth++
+            cur = cur + c
+        } else if c == "]" || c == "}" {
+            depth--
+            cur = cur + c
+        } else if c == sep && depth == 0 {
+            out.push(cur)
+            cur = ""
+        } else {
+            cur = cur + c
+        }
+        i++
+    }
+    out.push(cur)
+    return out
+}
+
+# 去掉引号外的 # 注释
+func _stripComment(str s) -> str {
+    str quote = ""
+    int i = 0
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if quote != "" {
+            if c == quote { quote = "" }
+        } else if c == "\"" || c == "'" {
+            quote = c
+        } else if c == "#" {
+            return s[0:i]
+        }
+        i++
+    }
+    return s
+}
+
+func parseValue(str raw) {
+    str s = raw.trim()
+    if s.len() == 0 { return "" }
+    if s.startsWith("\"") && s.endsWith("\"") && s.len() >= 2 {
+        return _unescape(s[1:s.len() - 1])
+    }
+    if s.startsWith("'") && s.endsWith("'") && s.len() >= 2 {
+        return s[1:s.len() - 1]
+    }
+    if s == "true" { return 1 }
+    if s == "false" { return 0 }
+    if s.startsWith("[") && s.endsWith("]") {
+        array out = {}
+        str body = s[1:s.len() - 1].trim()
+        if body.len() == 0 { return out }
+        array parts = _splitTop(body, ",")
+        int i = 0
+        while i < parts.len() {
+            str p = str(parts[i]).trim()
+            if p.len() > 0 { out.push(parseValue(p)) }
+            i++
+        }
+        return out
+    }
+    if s.startsWith("{") && s.endsWith("}") {
+        dict d = {}
+        str body2 = s[1:s.len() - 1].trim()
+        if body2.len() == 0 { return d }
+        array parts2 = _splitTop(body2, ",")
+        int j = 0
+        while j < parts2.len() {
+            str p2 = str(parts2[j]).trim()
+            int eq = p2.find("=")
+            if eq > 0 {
+                str k = p2[0:eq].trim()
+                str v = p2[eq + 1:]
+                d[k] = parseValue(v)
+            }
+            j++
+        }
+        return d
+    }
+    if _isIntStr(s) { return int(s) }
+    if _isFloatStr(s) { return float(s) }
+    return s
+}
+
+func _setAt(dict node, array path, int i, v) -> void {
+    str k = str(path[i])
+    if i == path.len() - 1 {
+        node[k] = v
+        return
+    }
+    dict child = {}
+    if node.has(k) {
+        var ex = node[k]
+        if type(ex) == "dict" { child = ex }
+    }
+    _setAt(child, path, i + 1, v)
+    node[k] = child
+}
+
+func parse(str text) -> dict {
+    dict root = {}
+    array cur = {}
+    array lines = text.split("\n")
+    int i = 0
+    while i < lines.len() {
+        str line = _stripComment(str(lines[i])).trim()
+        if line.len() > 0 {
+            if line.startsWith("[[") {
+                # 数组表：按普通表处理（保留在 [name] 下）
+                int close = line.find("]]")
+                str name0 = line[2:close].trim()
+                cur = _splitTop(name0, ".")
+                int q = 0
+                while q < cur.len() {
+                    cur[q] = str(cur[q]).trim()
+                    q++
+                }
+            } else if line.startsWith("[") && line.endsWith("]") {
+                str name = line[1:line.len() - 1].trim()
+                cur = _splitTop(name, ".")
+                int q2 = 0
+                while q2 < cur.len() {
+                    cur[q2] = str(cur[q2]).trim()
+                    q2++
+                }
+            } else {
+                int eq = line.find("=")
+                if eq > 0 {
+                    str key = line[0:eq].trim()
+                    str val = line[eq + 1:]
+                    if key.startsWith("\"") && key.endsWith("\"") {
+                        key = _unescape(key[1:key.len() - 1])
+                    }
+                    array path = cur.clone()
+                    path.push(key)
+                    _setAt(root, path, 0, parseValue(val))
+                }
+            }
+        }
+        i++
+    }
+    return root
+}
+
+func parseFile(str path) -> dict {
+    str text = readText(path)
+    return parse(text)
+}
+
+# 序列化（简单版：先标量键，再子表）
+func strOf(dict d, str prefix) -> str {
+    array ks = d.keys()
+    str out = ""
+    array tables = {}
+    int i = 0
+    while i < ks.len() {
+        str k = str(ks[i])
+        var v = d[k]
+        if type(v) == "dict" {
+            tables.push(k)
+        } else {
+            out = out + k + " = " + _valStr(v) + "\n"
+        }
+        i++
+    }
+    i = 0
+    while i < tables.len() {
+        str t = str(tables[i])
+        str head = t
+        if prefix != "" { head = prefix + "." + t }
+        out = out + "\n[" + head + "]\n"
+        dict sub = d[t]
+        out = out + strOf(sub, head)
+        i++
+    }
+    return out
+}
+
+func _valStr(v) -> str {
+    str t = type(v)
+    if t == "str" { return "\"" + _escape(str(v)) + "\"" }
+    if t == "array" {
+        array a = v
+        str out = "["
+        int i = 0
+        while i < a.len() {
+            if i > 0 { out = out + ", " }
+            out = out + _valStr(a[i])
+            i++
+        }
+        return out + "]"
+    }
+    if t == "dict" {
+        dict d = v
+        array ks = d.keys()
+        str out2 = "{"
+        int j = 0
+        while j < ks.len() {
+            if j > 0 { out2 = out2 + ", " }
+            out2 = out2 + str(ks[j]) + " = " + _valStr(d[ks[j]])
+            j++
+        }
+        return out2 + "}"
+    }
+    if t == "null" { return "\"\"" }
+    return str(v)
+}
+
+func _escape(str s) -> str {
+    str out = ""
+    int i = 0
+    while i < s.len() {
+        str c = s[i:i + 1]
+        if c == "\\" { out = out + "\\\\" }
+        else if c == "\"" { out = out + "\\\"" }
+        else if c == "\n" { out = out + "\\n" }
+        else if c == "\t" { out = out + "\\t" }
+        else { out = out + c }
+        i++
+    }
+    return out
+}

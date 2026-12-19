@@ -1,0 +1,429 @@
+# EasyScript 图算法库（邻接表）
+# import "graph.esc" as graph
+#
+# dict g = graph.newGraph(5, 0)        # 5 个点，无向
+# graph.addEdge(g, 0, 1)
+# graph.addEdgeW(g, 1, 2, 7)
+# print(graph.bfs(g, 0))               # [0, 1, 1, -1, -1] 到各点的边数，-1 不可达
+# print(graph.dijkstra(g, 0))          # 带权最短距离
+# print(graph.topoSort(g))             # 有向图拓扑序，有环给 {}
+#
+# 图是 dict：{"n": 点数, "directed": 0/1, "adj": 邻接点数组, "w": 权重数组}
+
+func newGraph(int n, int directed) -> dict {
+    array adj = {}
+    array wt = {}
+    int i = 0
+    while i < n {
+        adj.push({})
+        wt.push({})
+        i++
+    }
+    return {"n": n, "directed": directed, "adj": adj, "w": wt}
+}
+
+func addEdge(dict g, int u, int v) -> void {
+    addEdgeW(g, u, v, 1)
+}
+
+func addEdgeW(dict g, int u, int v, int w) -> void {
+    array adj = g["adj"]
+    array wt = g["w"]
+    array ru = adj[u]
+    ru.push(v)
+    array wu = wt[u]
+    wu.push(w)
+    if g["directed"] == 0 {
+        array rv = adj[v]
+        rv.push(u)
+        array wv = wt[v]
+        wv.push(w)
+    }
+}
+
+# edges 形如 {{0, 1}, {1, 2}} 或 {{0, 1, 5}}
+func fromEdges(int n, array edges, int directed) -> dict {
+    dict g = newGraph(n, directed)
+    int i = 0
+    while i < edges.len() {
+        array e = edges[i]
+        if e.len() >= 3 {
+            addEdgeW(g, e[0], e[1], e[2])
+        } else {
+            addEdge(g, e[0], e[1])
+        }
+        i++
+    }
+    return g
+}
+
+func vertexCount(dict g) -> int {
+    return g["n"]
+}
+
+func edgeCount(dict g) -> int {
+    array adj = g["adj"]
+    int s = 0
+    int i = 0
+    while i < adj.len() {
+        array row = adj[i]
+        s = s + row.len()
+        i++
+    }
+    if g["directed"] == 0 { return s / 2 }
+    return s
+}
+
+func degreeOf(dict g, int u) -> int {
+    array row = g["adj"][u]
+    return row.len()
+}
+
+func neighborsOf(dict g, int u) -> array {
+    array row = g["adj"][u]
+    return row.clone()
+}
+
+# 从 s 出发按边数分层，返回每个点的距离（-1 不可达）
+func bfs(dict g, int s) -> array {
+    int n = g["n"]
+    array dist = {}
+    int i = 0
+    while i < n {
+        dist.push(-1)
+        i++
+    }
+    if s < 0 || s >= n { return dist }
+    dist[s] = 0
+    array q = {s}
+    int head = 0
+    array adj = g["adj"]
+    while head < q.len() {
+        int u = q[head]
+        head++
+        array row = adj[u]
+        int j = 0
+        while j < row.len() {
+            int v = row[j]
+            if dist[v] < 0 {
+                dist[v] = dist[u] + 1
+                q.push(v)
+            }
+            j++
+        }
+    }
+    return dist
+}
+
+func hasPath(dict g, int s, int t) -> int {
+    array d = bfs(g, s)
+    if d[t] >= 0 { return 1 }
+    return 0
+}
+
+# 最短路径（边数），不可达给 {}
+func bfsPath(dict g, int s, int t) -> array {
+    int n = g["n"]
+    array prev = {}
+    int i = 0
+    while i < n {
+        prev.push(-1)
+        i++
+    }
+    array seen = {}
+    i = 0
+    while i < n {
+        seen.push(0)
+        i++
+    }
+    seen[s] = 1
+    array q = {s}
+    int head = 0
+    array adj = g["adj"]
+    while head < q.len() {
+        int u = q[head]
+        head++
+        if u == t { break }
+        array row = adj[u]
+        int j = 0
+        while j < row.len() {
+            int v = row[j]
+            if seen[v] == 0 {
+                seen[v] = 1
+                prev[v] = u
+                q.push(v)
+            }
+            j++
+        }
+    }
+    array out = {}
+    if seen[t] == 0 { return out }
+    int cur = t
+    while cur != -1 {
+        out.push(cur)
+        if cur == s { break }
+        cur = prev[cur]
+    }
+    return out.reversed()
+}
+
+# 深度优先访问顺序（迭代版，按邻接表顺序）
+func dfs(dict g, int s) -> array {
+    int n = g["n"]
+    array seen = {}
+    int i = 0
+    while i < n {
+        seen.push(0)
+        i++
+    }
+    array out = {}
+    array st = {s}
+    array adj = g["adj"]
+    while st.len() > 0 {
+        int u = st.pop()
+        if seen[u] == 1 { continue }
+        seen[u] = 1
+        out.push(u)
+        array row = adj[u]
+        int j = row.len() - 1
+        while j >= 0 {
+            if seen[row[j]] == 0 { st.push(row[j]) }
+            j--
+        }
+    }
+    return out
+}
+
+# 非负权最短路：dist 数组，-1 表示不可达
+func dijkstra(dict g, int s) -> array {
+    int n = g["n"]
+    array dist = {}
+    array done = {}
+    int i = 0
+    while i < n {
+        dist.push(-1)
+        done.push(0)
+        i++
+    }
+    dist[s] = 0
+    array adj = g["adj"]
+    array wt = g["w"]
+    while true {
+        int u = -1
+        int best = 0
+        int k = 0
+        while k < n {
+            if done[k] == 0 && dist[k] >= 0 {
+                if u < 0 || dist[k] < best {
+                    u = k
+                    best = dist[k]
+                }
+            }
+            k++
+        }
+        if u < 0 { break }
+        done[u] = 1
+        array row = adj[u]
+        array wrow = wt[u]
+        int j = 0
+        while j < row.len() {
+            int v = row[j]
+            int nd = dist[u] + wrow[j]
+            if done[v] == 0 && (dist[v] < 0 || nd < dist[v]) {
+                dist[v] = nd
+            }
+            j++
+        }
+    }
+    return dist
+}
+
+# Kahn 拓扑排序；有环返回 {}
+func topoSort(dict g) -> array {
+    int n = g["n"]
+    array indeg = {}
+    int i = 0
+    while i < n {
+        indeg.push(0)
+        i++
+    }
+    array adj = g["adj"]
+    i = 0
+    while i < n {
+        array row = adj[i]
+        int j = 0
+        while j < row.len() {
+            indeg[row[j]] = indeg[row[j]] + 1
+            j++
+        }
+        i++
+    }
+    array q = {}
+    i = 0
+    while i < n {
+        if indeg[i] == 0 { q.push(i) }
+        i++
+    }
+    array out = {}
+    int head = 0
+    while head < q.len() {
+        int u = q[head]
+        head++
+        out.push(u)
+        array row2 = adj[u]
+        int j2 = 0
+        while j2 < row2.len() {
+            int v = row2[j2]
+            indeg[v] = indeg[v] - 1
+            if indeg[v] == 0 { q.push(v) }
+            j2++
+        }
+    }
+    if out.len() < n { return {} }
+    return out
+}
+
+# 有向图：拓扑判环；无向图：DFS 找回边
+func hasCycle(dict g) -> int {
+    if g["directed"] == 1 {
+        array t = topoSort(g)
+        if t.len() == 0 && g["n"] > 0 { return 1 }
+        return 0
+    }
+    int n = g["n"]
+    array seen = {}
+    int i = 0
+    while i < n {
+        seen.push(0)
+        i++
+    }
+    array adj = g["adj"]
+    i = 0
+    while i < n {
+        if seen[i] == 0 {
+            array st = {i}
+            array par = {-1}
+            while st.len() > 0 {
+                int u = st.pop()
+                int p = par.pop()
+                if seen[u] == 1 { continue }
+                seen[u] = 1
+                array row = adj[u]
+                int j = 0
+                while j < row.len() {
+                    int v = row[j]
+                    if v == p { j++; continue }
+                    if seen[v] == 1 { return 1 }
+                    st.push(v)
+                    par.push(u)
+                    j++
+                }
+            }
+        }
+        i++
+    }
+    return 0
+}
+
+# 连通分量：返回每个点所属分量编号（从 0 开始）
+func componentIds(dict g) -> array {
+    int n = g["n"]
+    array cid = {}
+    int i = 0
+    while i < n {
+        cid.push(-1)
+        i++
+    }
+    array adj = g["adj"]
+    int c = 0
+    i = 0
+    while i < n {
+        if cid[i] < 0 {
+            array st = {i}
+            while st.len() > 0 {
+                int u = st.pop()
+                if cid[u] >= 0 { continue }
+                cid[u] = c
+                array row = adj[u]
+                int j = 0
+                while j < row.len() {
+                    if cid[row[j]] < 0 { st.push(row[j]) }
+                    j++
+                }
+            }
+            c = c + 1
+        }
+        i++
+    }
+    return cid
+}
+
+func componentCount(dict g) -> int {
+    array cid = componentIds(g)
+    return cid.max() + 1
+}
+
+# 每个分量的点列表
+func components(dict g) -> array {
+    array cid = componentIds(g)
+    int k = componentCount(g)
+    array out = {}
+    int i = 0
+    while i < k {
+        out.push({})
+        i++
+    }
+    i = 0
+    while i < cid.len() {
+        array bucket = out[cid[i]]
+        bucket.push(i)
+        i++
+    }
+    return out
+}
+
+# 反向图（有向图常用）
+func transpose(dict g) -> dict {
+    dict r = newGraph(g["n"], g["directed"])
+    array adj = g["adj"]
+    array wt = g["w"]
+    int i = 0
+    while i < adj.len() {
+        array row = adj[i]
+        array wrow = wt[i]
+        int j = 0
+        while j < row.len() {
+            if g["directed"] == 1 {
+                addEdgeW(r, row[j], i, wrow[j])
+            } else {
+                addEdgeW(r, i, row[j], wrow[j])
+            }
+            j++
+        }
+        i++
+    }
+    return r
+}
+
+func toString(dict g) -> str {
+    str out = ""
+    str kind = "无向"
+    if g["directed"] == 1 { kind = "有向" }
+    out = kind + "图 " + str(g["n"]) + " 点 / " + str(edgeCount(g)) + " 边"
+    array adj = g["adj"]
+    array wt = g["w"]
+    int i = 0
+    while i < adj.len() {
+        array row = adj[i]
+        array wrow = wt[i]
+        str line = "  " + str(i) + ":"
+        int j = 0
+        while j < row.len() {
+            line = line + " " + str(row[j]) + "(" + str(wrow[j]) + ")"
+            j++
+        }
+        out = out + "\n" + line
+        i++
+    }
+    return out
+}

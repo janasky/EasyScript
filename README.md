@@ -3027,8 +3027,11 @@ print(await twice(21))
 
 ## 标准库
 
-`lib/` 下 36 个模块：math、array、str、io、fmt、rand、num、algo、set、dict、path、json、csv、mat、
-time、sys、text、stats、data、stack、queue、deque、heap、bitset、list、codec、log、test、regex、hash、uuid、store、table、date、ini、http。
+`lib/` 下 48 个模块：math、array、str、io、fmt、rand、num、algo、set、dict、path、json、csv、mat、
+time、sys、text、stats、data、stack、queue、deque、heap、bitset、list、codec、log、test、regex、hash、uuid、
+store、table、date、ini、http、window、game，以及 0.60.0 新增的 cli、term、graph、trie、lru、semver、
+pretty、diff、toml、cron。
+清单和每个模块的函数表见 `lib/README.md`。
 清单和每个模块的函数表见 `lib/README.md`。
 
 ```esc
@@ -3084,6 +3087,43 @@ print(h.peek(), h.pop())                # 1 1
 
 空容器上 `pop()/peek()/front()/back()` 返回 `null` 不报错；越界的
 `get/set/insertAt/removeAt` 静默忽略或返回 `null`。
+
+### 0.60.0 新增的十个模块
+
+| 模块 | 干什么 | 主要函数 |
+|---|---|---|
+| `cli.esc` | 命令行参数 | `parse(argv, spec)` → `{opts,pos,unknown,error}`、`scan(argv)`、`get/flag/has/posAt/ok`、`usage` |
+| `term.esc` | ANSI 终端样式 | `red/green/yellow/blue/cyan/gray`、`bold/dim/underline`、`fg/bg/rgb`、`bar`、`spinner`、`hr/center/left/right/kv`、`heading`、`badge`、`clear/moveTo`、`enable` |
+| `graph.esc` | 图算法 | `newGraph/fromEdges/addEdge/addEdgeW`、`bfs/dfs/bfsPath/dijkstra`、`topoSort/hasCycle`、`components/componentCount`、`transpose`、`toString` |
+| `trie.esc` | 前缀树 | `newTrie/trieOf/insert/has/startsWith`、`completions/countPrefix/longestPrefix`、`remove/words/count` |
+| `lru.esc` | LRU 缓存 | `LRU(cap)` → `get/put/peek/has/remove/keys/oldest/newest/len/hitRate/stats` |
+| `semver.esc` | 版本号 | `parse/valid/cmp/gt/gte/lt/lte/eq`、`satisfies`、`bump`、`diffKind`、`sortVersions` |
+| `pretty.esc` | 结构化输出 | `dump`（单行）、`show`（缩进）、`kvLines`、`treeLines`、`tableRows`、`summary` |
+| `diff.esc` | 文本差异 | `ops/changed/unified/stats/ratio/same/commonEnds` |
+| `toml.esc` | TOML 解析 | `parse/parseFile/strOf/parseValue`，支持 `[table]`、`[a.b]`、数组、内联表、注释 |
+| `cron.esc` | cron 表达式 | `parse/valid/matches/next/nextN/describe`，5 段或 6 段（带秒） |
+
+```esc
+import "cli.esc" as cli
+import "graph.esc" as graph
+import "trie.esc" as trie
+import "semver.esc" as semver
+import "cron.esc" as cron
+
+dict p = cli.parse(args, {"port:i", "verbose:b", "include:a"})
+print(cli.get(p, "port", 8080), cli.flag(p, "verbose"), p["pos"])
+
+dict g = graph.fromEdges(4, {{0, 1, 5}, {0, 2, 1}, {2, 1, 1}, {1, 3, 2}}, 1)
+print(graph.dijkstra(g, 0), graph.topoSort(g))      # [0, 2, 1, 4] [0, 2, 1, 3]
+
+dict t = trie.trieOf({"cat", "car", "card"})
+print(trie.completions(t, "ca", 10), trie.longestPrefix(t, "cargo"))
+
+print(semver.satisfies("1.4.2", "^1.2.0"))          # 1
+print(semver.bump("1.2.3", "minor"))                # 1.3.0
+
+print(cron.matches("30 3 * * *", makeTime(2026, 12, 19, 3, 30, 0)))   # 1
+```
 
 ### 校验、ID、键值、表格、日期、配置、HTTP
 

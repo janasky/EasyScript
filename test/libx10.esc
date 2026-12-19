@@ -1,0 +1,83 @@
+# 0.60.0 新增 10 个库的验收：cli / term / graph / trie / lru / semver / pretty / diff / toml / cron
+import "cli.esc" as cli
+import "term.esc" as term
+import "graph.esc" as graph
+import "trie.esc" as trie
+import "lru.esc" as lru
+import "semver.esc" as semver
+import "pretty.esc" as pretty
+import "diff.esc" as diff
+import "toml.esc" as toml
+import "cron.esc" as cron
+
+print("== cli ==")
+dict p = cli.parse({"--port", "8080", "-v", "--name=beta", "-Iinc", "x.txt", "--", "-n"}, {"port:i", "v:b", "name:s", "I:a"})
+print(cli.get(p, "port", 0), cli.flag(p, "v"), cli.get(p, "name", "-"), cli.get(p, "I", {}), p["pos"], cli.ok(p))
+print(cli.scan({"--a=b", "--f", "pos1"}))
+print(cli.usage("demo", {"port:i", "v:b"}))
+
+print("== term ==")
+term.enable(0)
+print(term.bar(0.5, 10))
+print(term.hr(4, "="), term.center("ab", 6, "."), term.kv("k", 1, 3))
+print(term.okTag("ok"), term.warnTag("warn"), term.errTag("err"))
+term.enable(1)
+print(term.green("x").len())
+term.enable(0)
+
+print("== graph ==")
+dict g = graph.newGraph(5, 0)
+graph.addEdge(g, 0, 1)
+graph.addEdge(g, 1, 2)
+graph.addEdge(g, 3, 4)
+print(graph.bfs(g, 0), graph.dfs(g, 0), graph.componentCount(g), graph.hasCycle(g), graph.edgeCount(g))
+dict dg = graph.fromEdges(4, {{0, 1, 5}, {0, 2, 1}, {2, 1, 1}, {1, 3, 2}}, 1)
+print(graph.dijkstra(dg, 0), graph.topoSort(dg))
+print(graph.bfsPath(g, 0, 2), graph.bfsPath(g, 0, 4))
+
+print("== trie ==")
+dict t = trie.trieOf({"cat", "car", "card", "dog"})
+print(trie.count(t), trie.words(t), trie.has(t, "car"), trie.has(t, "ca"))
+print(trie.completions(t, "ca", 2), trie.countPrefix(t, "ca"), trie.longestPrefix(t, "cargo"))
+print(trie.remove(t, "cat"), trie.words(t), trie.startsWith(t, "ca"))
+
+print("== lru ==")
+let c2 = LRU(2)
+c2.put("a", 1)
+c2.put("b", 2)
+print(c2.get("a"), c2.keys())
+c2.put("c", 3)
+print(c2.keys(), c2.has("b"), c2.get("b"), c2.evicted)
+print(c2.stats())
+
+print("== semver ==")
+print(semver.cmp("1.2.3", "1.10.0"), semver.gt("2.0.0", "1.9.9"), semver.lt("1.0.0", "1.0.1"))
+print(semver.satisfies("1.4.2", "^1.2.0"), semver.satisfies("2.0.0", "^1.2.0"), semver.satisfies("3.1.0", ">=1 <2 || ^3"))
+print(semver.bump("1.2.3", "minor"), semver.sortVersions({"2.0.0", "1.10.0", "1.2.3-alpha"}))
+print(semver.valid("v1.2.3"), semver.valid("x.y"), semver.diffKind("1.2.3", "1.2.4"))
+
+print("== pretty ==")
+print(pretty.dump({"a": 1, "b": {1, 2}}))
+print(pretty.kvLines({"x": 1, "yy": 2}, 4))
+print(pretty.tableRows({{"名", "值"}, {"a", "1"}}))
+print(pretty.treeLines({"src/a.cpp", "src/b.cpp", "README.md"}, "/"))
+print(pretty.summary({1, 2}), pretty.summary({"a": 1}))
+
+print("== diff ==")
+str da = "a\nb\nc"
+str db = "a\nB\nc\nd"
+print(diff.unified(da, db, "old.txt", "new.txt", 1))
+print(diff.stats(da, db), diff.ratio("ab\ncd", "ab\ncd"), diff.same("x", "y"))
+
+print("== toml ==")
+dict cfg = toml.parse("t = \"x\"\n[s]\nport = 81\nlist = [1, 2]\nflag = true")
+print(cfg["t"], cfg["s"]["port"], cfg["s"]["list"], cfg["s"]["flag"])
+print(toml.strOf({"a": 1, "b": "y"}, ""))
+
+print("== cron ==")
+int base = makeTime(2026, 12, 19, 10, 2, 0)
+print(cron.matches("30 3 * * *", makeTime(2026, 12, 19, 3, 30, 0)), cron.matches("30 3 * * *", makeTime(2026, 12, 19, 3, 31, 0)))
+print(timeParts(cron.next("*/5 * * * *", base)))
+print(timeParts(cron.next("0 9 * * 1-5", base)))
+print(timeParts(cron.next("0 0 1 1 *", base)))
+print(cron.valid("*/5 * * * *"), cron.valid("* *"))

@@ -1,0 +1,234 @@
+# EasyScript 结构化输出美化库
+# import "pretty.esc" as pretty
+#
+# print(pretty.dump({"a": 1, "b": {1, 2}}))      # {a: 1, b: [1, 2]} 单行紧凑
+# print(pretty.show({"a": 1, "b": {1, 2}}, 0))   # 多行缩进
+# print(pretty.kvLines({"name": "x", "port": 80}, 8))
+# print(pretty.treeLines({"src/main.cpp", "src/util/str.cpp", "README.md"}, "/"))
+# print(pretty.tableRows({{"名", "值"}, {"a", "1"}}))
+
+func _pad(int n) -> str {
+    str s = ""
+    int i = 0
+    while i < n {
+        s = s + "  "
+        i++
+    }
+    return s
+}
+
+func _scalar(v) -> int {
+    str t = type(v)
+    if t == "array" || t == "dict" || t == "set" { return 0 }
+    return 1
+}
+
+# 单行紧凑：数组用 []，字典用 {k: v}
+func dump(v) -> str {
+    str t = type(v)
+    if t == "array" {
+        array a = v
+        str out = "["
+        int i = 0
+        while i < a.len() {
+            if i > 0 { out = out + ", " }
+            out = out + dump(a[i])
+            i++
+        }
+        return out + "]"
+    }
+    if t == "set" {
+        str out2 = "set{"
+        int first = 1
+        foreach x in v {
+            if first == 0 { out2 = out2 + ", " }
+            out2 = out2 + dump(x)
+            first = 0
+        }
+        return out2 + "}"
+    }
+    if t == "dict" {
+        dict d = v
+        array ks = d.keys()
+        str out3 = "{"
+        int j = 0
+        while j < ks.len() {
+            if j > 0 { out3 = out3 + ", " }
+            out3 = out3 + str(ks[j]) + ": " + dump(d[ks[j]])
+            j++
+        }
+        return out3 + "}"
+    }
+    if t == "str" { return "\"" + str(v) + "\"" }
+    if t == "null" { return "null" }
+    return str(v)
+}
+
+# 多行缩进；标量容器自动压成一行
+func show(v, int indent) -> str {
+    str t = type(v)
+    if t == "array" {
+        array a = v
+        if a.len() == 0 { return "[]" }
+        int allScalar = 1
+        int i = 0
+        while i < a.len() {
+            if _scalar(a[i]) == 0 { allScalar = 0 }
+            i++
+        }
+        if allScalar == 1 { return dump(a) }
+        str pad = _pad(indent)
+        str inner = _pad(indent + 1)
+        str out = "[\n"
+        i = 0
+        while i < a.len() {
+            out = out + inner + show(a[i], indent + 1) + ",\n"
+            i++
+        }
+        return out + pad + "]"
+    }
+    if t == "dict" {
+        dict d = v
+        array ks = d.keys()
+        if ks.len() == 0 { return "{}" }
+        str pad2 = _pad(indent)
+        str inner2 = _pad(indent + 1)
+        str out2 = "{\n"
+        int j = 0
+        while j < ks.len() {
+            out2 = out2 + inner2 + str(ks[j]) + ": " + show(d[ks[j]], indent + 1) + ",\n"
+            j++
+        }
+        return out2 + pad2 + "}"
+    }
+    if t == "str" { return "\"" + str(v) + "\"" }
+    if t == "null" { return "null" }
+    return str(v)
+}
+
+# 键值行，键补到 pad 宽
+func kvLines(dict d, int pad) -> str {
+    array ks = d.keys()
+    int i = 0
+    str out = ""
+    while i < ks.len() {
+        str k = str(ks[i])
+        str line = k
+        int n = pad - k.len()
+        while n > 0 {
+            line = line + " "
+            n--
+        }
+        out = out + line + " " + dump(d[ks[i]]) + "\n"
+        i++
+    }
+    return out
+}
+
+# 路径列表 → 缩进树（按公共前缀折叠）
+func treeLines(array paths, str sep) -> str {
+    array ps = paths.clone()
+    ps.sort()
+    str out = ""
+    array prev = {}
+    int i = 0
+    while i < ps.len() {
+        array segs = str(ps[i]).split(sep)
+        int common = 0
+        while common < prev.len() && common < segs.len() {
+            if str(prev[common]) != str(segs[common]) { break }
+            common++
+        }
+        int d = common
+        while d < segs.len() {
+            str line = ""
+            int k = 0
+            while k < d {
+                line = line + "  "
+                k++
+            }
+            out = out + line + str(segs[d]) + "\n"
+            d++
+        }
+        prev = segs
+        i++
+    }
+    return out
+}
+
+# 行列表自动对齐：rows 是二维数组，第一行当表头
+func tableRows(array rows) -> str {
+    int ncol = 0
+    int i = 0
+    while i < rows.len() {
+        array r = rows[i]
+        if r.len() > ncol { ncol = r.len() }
+        i++
+    }
+    array widths = {}
+    i = 0
+    while i < ncol {
+        widths.push(0)
+        i++
+    }
+    i = 0
+    while i < rows.len() {
+        array r2 = rows[i]
+        int j = 0
+        while j < r2.len() {
+            int w = str(r2[j]).len()
+            if w > widths[j] { widths[j] = w }
+            j++
+        }
+        i++
+    }
+    str out = ""
+    i = 0
+    while i < rows.len() {
+        array r3 = rows[i]
+        str line = ""
+        int j2 = 0
+        while j2 < ncol {
+            str cell = ""
+            if j2 < r3.len() { cell = str(r3[j2]) }
+            int need = widths[j2] - cell.len()
+            line = line + " " + cell
+            while need > 0 {
+                line = line + " "
+                need--
+            }
+            j2++
+        }
+        if i == 0 {
+            out = out + line + "\n"
+            str rule = ""
+            int t = 0
+            while t < line.len() {
+                rule = rule + "-"
+                t++
+            }
+            out = out + rule + "\n"
+        } else {
+            out = out + line + "\n"
+        }
+        i++
+    }
+    return out
+}
+
+# 字数统计式摘要：几项、几层
+func summary(v) -> str {
+    str t = type(v)
+    if t == "array" {
+        array a = v
+        return "array(" + str(a.len()) + ")"
+    }
+    if t == "dict" {
+        dict d = v
+        return "dict(" + str(d.len()) + ")"
+    }
+    if t == "set" {
+        return "set(" + str(len(v)) + ")"
+    }
+    return t + ":" + str(v)
+}

@@ -1,0 +1,208 @@
+# EasyScript cron 表达式解析
+# import "cron.esc" as cron
+#
+# int t = cron.next("*/5 * * * *", now())
+# print(cron.matches("0 9 * * 1-5", now()))    # 工作日 9:00 命中？
+# print(cron.describe("30 3 * * *"))
+#
+# 支持 5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周）
+# 每段支持 *、数字、a-b、*/n、a-b/n、a,b,c；周 0 或 7 都表示周日
+# 日与周同时限定时按 cron 传统取「或」
+
+func _field(str f, int lo, int hi) -> dict {
+    dict out = {}
+    array parts = f.split(",")
+    int i = 0
+    while i < parts.len() {
+        str p = str(parts[i]).trim()
+        int step = 1
+        int slash = p.find("/")
+        if slash >= 0 {
+            step = int(p[slash + 1:])
+            if step <= 0 { step = 1 }
+            p = p[0:slash]
+        }
+        if p == "*" || p == "" {
+            int v = lo
+            while v <= hi {
+                out[v] = 1
+                v = v + step
+            }
+        } else {
+            int dash = p.find("-")
+            if dash > 0 {
+                int a = int(p[0:dash])
+                int b = int(p[dash + 1:])
+                int v2 = a
+                while v2 <= b {
+                    out[v2] = 1
+                    v2 = v2 + step
+                }
+            } else {
+                out[int(p)] = 1
+            }
+        }
+        i++
+    }
+    return out
+}
+
+func parse(str expr) -> dict {
+    array f = expr.trim().split(" ")
+    array fs = {}
+    int i = 0
+    while i < f.len() {
+        str x = str(f[i]).trim()
+        if x.len() > 0 { fs.push(x) }
+        i++
+    }
+    str sec = "0"
+    str mi = "*"
+    str hr = "*"
+    str dom = "*"
+    str mon = "*"
+    str dow = "*"
+    int hasSec = 0
+    if fs.len() >= 6 {
+        sec = str(fs[0])
+        mi = str(fs[1])
+        hr = str(fs[2])
+        dom = str(fs[3])
+        mon = str(fs[4])
+        dow = str(fs[5])
+        hasSec = 1
+    } else if fs.len() == 5 {
+        mi = str(fs[0])
+        hr = str(fs[1])
+        dom = str(fs[2])
+        mon = str(fs[3])
+        dow = str(fs[4])
+    }
+    dict dw = _field(dow, 0, 6)
+    if dw.has(7) {
+        dw[0] = 1
+        dw.remove(7)
+    }
+    return {"sec": _field(sec, 0, 59), "min": _field(mi, 0, 59), "hour": _field(hr, 0, 23),
+            "dom": _field(dom, 1, 31), "mon": _field(mon, 1, 12), "dow": dw,
+            "domAny": dom == "*", "dowAny": dow == "*", "hasSec": hasSec,
+            "src": expr.trim()}
+}
+
+func _in(dict s, int v) -> int {
+    if s.has(v) { return 1 }
+    return 0
+}
+
+func _dayOk(dict c, int d, int wd) -> int {
+    int a = 1
+    int b = 1
+    dict dom = c["dom"]
+    dict dow = c["dow"]
+    if dom.has(d) { a = 1 } else { a = 0 }
+    if dow.has(wd) { b = 1 } else { b = 0 }
+    int domAny = 0
+    int dowAny = 0
+    if c["domAny"] == 1 { domAny = 1 }
+    if c["dowAny"] == 1 { dowAny = 1 }
+    if domAny == 1 && dowAny == 1 { return 1 }
+    if domAny == 1 { return b }
+    if dowAny == 1 { return a }
+    if a == 1 || b == 1 { return 1 }
+    return 0
+}
+
+func matches(str expr, int ts) -> int {
+    dict c = parse(expr)
+    array p = timeParts(ts)
+    if _in(c["mon"], p[1]) == 0 { return 0 }
+    if _dayOk(c, p[2], p[6]) == 0 { return 0 }
+    if _in(c["hour"], p[3]) == 0 { return 0 }
+    if _in(c["min"], p[4]) == 0 { return 0 }
+    if _in(c["sec"], p[5]) == 0 { return 0 }
+    return 1
+}
+
+# 从 fromMs 起找下一次命中的时刻（毫秒）；4 年内没有给 -1
+func next(str expr, int fromMs) -> int {
+    dict c = parse(expr)
+    int step = 60000
+    if c["hasSec"] == 1 { step = 1000 }
+    int t = fromMs - (fromMs % step) + step
+    int limit = fromMs + 4 * 366 * 86400000
+    while t <= limit {
+        array p = timeParts(t)
+        int y = p[0]
+        int mo = p[1]
+        int d = p[2]
+        int h = p[3]
+        int mi = p[4]
+        int s = p[5]
+        if _in(c["mon"], mo) == 0 {
+            t = makeTime(y, mo + 1, 1, 0, 0, 0)
+            continue
+        }
+        if _dayOk(c, d, p[6]) == 0 {
+            t = makeTime(y, mo, d + 1, 0, 0, 0)
+            continue
+        }
+        if _in(c["hour"], h) == 0 {
+            t = makeTime(y, mo, d, h + 1, 0, 0)
+            continue
+        }
+        if _in(c["min"], mi) == 0 {
+            t = makeTime(y, mo, d, h, mi + 1, 0)
+            continue
+        }
+        if _in(c["sec"], s) == 0 {
+            if c["hasSec"] == 1 {
+                t = makeTime(y, mo, d, h, mi, s + 1)
+            } else {
+                t = makeTime(y, mo, d, h, mi + 1, 0)
+            }
+            continue
+        }
+        return t
+    }
+    return -1
+}
+
+# 连续取 n 次
+func nextN(str expr, int fromMs, int n) -> array {
+    array out = {}
+    int t = fromMs
+    int i = 0
+    while i < n {
+        t = next(expr, t)
+        if t < 0 { break }
+        out.push(t)
+        i++
+    }
+    return out
+}
+
+func _fieldText(str f, str loName, str hiName) -> str {
+    if f == "*" { return "每" + loName }
+    if f.startsWith("*/") { return "每 " + f[2:] + " " + loName }
+    return f + " " + hiName
+}
+
+func describe(str expr) -> str {
+    dict c = parse(expr)
+    str secT = ""
+    if c["hasSec"] == 1 { secT = "秒=" + str(c["sec"].keys()) + " " }
+    return "分=" + str(c["min"].keys()) + " 时=" + str(c["hour"].keys()) + " 日=" + str(c["dom"].keys()) + " 月=" + str(c["mon"].keys()) + " 周=" + str(c["dow"].keys()) + " " + secT
+}
+
+func valid(str expr) -> int {
+    array f = expr.trim().split(" ")
+    array fs = {}
+    int i = 0
+    while i < f.len() {
+        str x = str(f[i]).trim()
+        if x.len() > 0 { fs.push(x) }
+        i++
+    }
+    if fs.len() == 5 || fs.len() == 6 { return 1 }
+    return 0
+}

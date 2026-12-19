@@ -1,0 +1,234 @@
+# EasyScript 命令行参数解析库
+# import "cli.esc" as cli
+#
+# 用法：
+#   dict p = cli.parse(args, {"port:i", "verbose:b", "name:s", "include:a"})
+#   int port = cli.get(p, "port", 8080)
+#   if cli.flag(p, "verbose") == 1 { print("详细模式") }
+#   array rest = p["pos"]
+#
+# spec 每项 "名字:类型"，类型：i 整数 / f 浮点 / s 字符串（默认）/ b 开关 / a 数组（可重复出现）
+# 支持 --key=value、--key value、-abc 短选项合并、-p8080、-- 之后全算位置参数
+
+func _specMap(array spec) -> dict {
+    dict m = {}
+    int i = 0
+    while i < spec.len() {
+        str s = spec[i]
+        int c = s.find(":")
+        if c < 0 {
+            m[s] = "s"
+        } else {
+            m[s[0:c]] = s[c + 1:]
+        }
+        i++
+    }
+    return m
+}
+
+func _conv(str v, str ty) {
+    if ty == "i" { return int(v) }
+    if ty == "f" { return float(v) }
+    return v
+}
+
+# 返回 {"opts": {...}, "pos": [...], "unknown": [...], "error": ""}
+func parse(array argv, array spec) -> dict {
+    dict sp = _specMap(spec)
+    dict opts = {}
+    array pos = {}
+    array unknown = {}
+    str err = ""
+    int stop = 0
+    int i = 0
+    while i < argv.len() {
+        str a = str(argv[i])
+        if stop == 1 {
+            pos.push(a)
+            i++
+            continue
+        }
+        if a == "--" {
+            stop = 1
+            i++
+            continue
+        }
+        if a.startsWith("--") && a.len() > 2 {
+            str body = a[2:]
+            str key = body
+            str val = ""
+            int hasVal = 0
+            int eq = body.find("=")
+            if eq >= 0 {
+                key = body[0:eq]
+                val = body[eq + 1:]
+                hasVal = 1
+            }
+            str ty = "s"
+            int known = 0
+            if sp.has(key) {
+                ty = sp[key]
+                known = 1
+            }
+            if known == 0 { unknown.push("--" + key) }
+            if hasVal == 1 {
+                if ty == "a" {
+                    if opts.has(key) == 0 { opts[key] = {} }
+                    array cur = opts[key]
+                    cur.push(_conv(val, "s"))
+                } else {
+                    opts[key] = _conv(val, ty)
+                }
+            } else if ty == "b" {
+                opts[key] = 1
+            } else {
+                if i + 1 < argv.len() {
+                    str nv = str(argv[i + 1])
+                    if ty == "a" {
+                        if opts.has(key) == 0 { opts[key] = {} }
+                        array cur2 = opts[key]
+                        cur2.push(_conv(nv, "s"))
+                    } else {
+                        opts[key] = _conv(nv, ty)
+                    }
+                    i++
+                } else if err.len() == 0 {
+                    err = "缺少参数值: --" + key
+                }
+            }
+        } else if a.startsWith("-") && a.len() > 1 && a != "-" {
+            str body2 = a[1:]
+            int j = 0
+            while j < body2.len() {
+                str ch = body2[j:j + 1]
+                str ty2 = "s"
+                int known2 = 0
+                if sp.has(ch) {
+                    ty2 = sp[ch]
+                    known2 = 1
+                }
+                if known2 == 0 { unknown.push("-" + ch) }
+                if ty2 == "b" {
+                    opts[ch] = 1
+                    j++
+                } else {
+                    str rest = body2[j + 1:]
+                    if rest.len() > 0 {
+                        if rest[0:1] == "=" { rest = rest[1:] }
+                        if ty2 == "a" {
+                            if opts.has(ch) == 0 { opts[ch] = {} }
+                            array cu = opts[ch]
+                            cu.push(_conv(rest, "s"))
+                        } else {
+                            opts[ch] = _conv(rest, ty2)
+                        }
+                        j = body2.len()
+                    } else if i + 1 < argv.len() {
+                        if ty2 == "a" {
+                            if opts.has(ch) == 0 { opts[ch] = {} }
+                            array cv = opts[ch]
+                            cv.push(_conv(str(argv[i + 1]), "s"))
+                        } else {
+                            opts[ch] = _conv(str(argv[i + 1]), ty2)
+                        }
+                        i++
+                        j = body2.len()
+                    } else {
+                        if err.len() == 0 { err = "缺少参数值: -" + ch }
+                        j = body2.len()
+                    }
+                }
+            }
+        } else {
+            pos.push(a)
+        }
+        i++
+    }
+    return {"opts": opts, "pos": pos, "unknown": unknown, "error": err}
+}
+
+# 不带 spec 的宽松扫描：--k=v → 字符串，--flag → 1，其余进 pos
+func scan(array argv) -> dict {
+    dict opts = {}
+    array pos = {}
+    int stop = 0
+    int i = 0
+    while i < argv.len() {
+        str a = str(argv[i])
+        if stop == 0 && a == "--" {
+            stop = 1
+            i++
+            continue
+        }
+        if stop == 0 && a.startsWith("--") {
+            str body = a[2:]
+            int eq = body.find("=")
+            if eq >= 0 {
+                opts[body[0:eq]] = body[eq + 1:]
+            } else if i + 1 < argv.len() && str(argv[i + 1]).startsWith("-") == 0 {
+                opts[body] = str(argv[i + 1])
+                i++
+            } else {
+                opts[body] = 1
+            }
+        } else {
+            pos.push(a)
+        }
+        i++
+    }
+    return {"opts": opts, "pos": pos, "unknown": {}, "error": ""}
+}
+
+func get(dict p, str k, v def) {
+    dict o = p["opts"]
+    if o.has(k) { return o[k] }
+    return def
+}
+
+func flag(dict p, str k) -> int {
+    dict o = p["opts"]
+    if o.has(k) == 0 { return 0 }
+    var v = o[k]
+    if v == 0 || v == null || v == "" { return 0 }
+    return 1
+}
+
+func has(dict p, str k) -> int {
+    dict o = p["opts"]
+    if o.has(k) { return 1 }
+    return 0
+}
+
+func posAt(dict p, int i, str def) -> str {
+    array ps = p["pos"]
+    if i < 0 || i >= ps.len() { return def }
+    return str(ps[i])
+}
+
+func ok(dict p) -> int {
+    if p["error"] == "" { return 1 }
+    return 0
+}
+
+func usage(str prog, array spec) -> str {
+    str out = "用法: " + prog + " [选项] [参数...]"
+    int i = 0
+    while i < spec.len() {
+        str s = spec[i]
+        int c = s.find(":")
+        str name = s
+        str ty = "s"
+        if c >= 0 {
+            name = s[0:c]
+            ty = s[c + 1:]
+        }
+        str tail = " <值>"
+        if ty == "b" { tail = "" }
+        if ty == "a" { tail = " <值> (可多次)" }
+        str dash = "--"
+        if name.len() == 1 { dash = "-" }
+        out = out + "\n  " + dash + name + tail
+        i++
+    }
+    return out
+}

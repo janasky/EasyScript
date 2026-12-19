@@ -1,0 +1,332 @@
+# EasyScript 语义化版本（SemVer 2.0）
+# import "semver.esc" as semver
+#
+# print(semver.cmp("1.2.3", "1.10.0"))          # -1
+# print(semver.gt("2.0.0", "1.9.9"))            # 1
+# print(semver.satisfies("1.4.2", "^1.2.0"))    # 1
+# print(semver.bump("1.2.3", "minor"))          # 1.3.0
+#
+# 支持 1.2.3 / v1.2.3 / 1.2 / 1 / 1.2.3-alpha.1 / 1.2.3+build.7
+# 范围支持 *、1.x、1.2.x、>=、>、<=、<、=、^、~，多个条件空格并列（与），|| 分隔（或）
+
+func parse(str v) -> dict {
+    str s = v.trim()
+    if s.startsWith("v") || s.startsWith("V") { s = s[1:] }
+    str build = ""
+    int bi = s.find("+")
+    if bi >= 0 {
+        build = s[bi + 1:]
+        s = s[0:bi]
+    }
+    str pre = ""
+    int pi = s.find("-")
+    if pi >= 0 {
+        pre = s[pi + 1:]
+        s = s[0:pi]
+    }
+    array parts = s.split(".")
+    int a = 0
+    int b = 0
+    int c = 0
+    if parts.len() > 0 { a = int(parts[0]) }
+    if parts.len() > 1 { b = int(parts[1]) }
+    if parts.len() > 2 { c = int(parts[2]) }
+    return {"major": a, "minor": b, "patch": c, "pre": pre, "build": build, "raw": v}
+}
+
+func strOf(dict v) -> str {
+    str s = str(v["major"]) + "." + str(v["minor"]) + "." + str(v["patch"])
+    if v["pre"] != "" { s = s + "-" + v["pre"] }
+    if v["build"] != "" { s = s + "+" + v["build"] }
+    return s
+}
+
+func valid(str v) -> int {
+    str s = v.trim()
+    if s.startsWith("v") || s.startsWith("V") { s = s[1:] }
+    if s.len() == 0 { return 0 }
+    array parts = s.split(".")
+    if parts.len() < 1 || parts.len() > 3 { return 0 }
+    int i = 0
+    while i < parts.len() {
+        str p = parts[i]
+        int j = 0
+        while j < p.len() {
+            str ch = p[j:j + 1]
+            if ch < "0" || ch > "9" {
+                if ch == "-" || ch == "+" { return 1 }
+                return 0
+            }
+            j++
+        }
+        i++
+    }
+    return 1
+}
+
+func _preCmp(str a, str b) -> int {
+    if a == b { return 0 }
+    if a == "" { return 1 }
+    if b == "" { return -1 }
+    array xa = a.split(".")
+    array xb = b.split(".")
+    int n = xa.len()
+    if xb.len() < n { n = xb.len() }
+    int i = 0
+    while i < n {
+        str p = xa[i]
+        str q = xb[i]
+        int pn = 1
+        int qn = 1
+        if p.len() > 0 {
+            int j = 0
+            while j < p.len() {
+                if p[j] < "0" || p[j] > "9" { pn = 0 }
+                j++
+            }
+        }
+        if q.len() > 0 {
+            int k = 0
+            while k < q.len() {
+                if q[k] < "0" || q[k] > "9" { qn = 0 }
+                k++
+            }
+        }
+        if pn == 1 && qn == 1 {
+            int x = int(p)
+            int y = int(q)
+            if x < y { return -1 }
+            if x > y { return 1 }
+        } else {
+            if p < q { return -1 }
+            if p > q { return 1 }
+        }
+        i++
+    }
+    if xa.len() < xb.len() { return -1 }
+    if xa.len() > xb.len() { return 1 }
+    return 0
+}
+
+func cmp(str a, str b) -> int {
+    dict x = parse(a)
+    dict y = parse(b)
+    if x["major"] < y["major"] { return -1 }
+    if x["major"] > y["major"] { return 1 }
+    if x["minor"] < y["minor"] { return -1 }
+    if x["minor"] > y["minor"] { return 1 }
+    if x["patch"] < y["patch"] { return -1 }
+    if x["patch"] > y["patch"] { return 1 }
+    return _preCmp(x["pre"], y["pre"])
+}
+
+func eq(str a, str b) -> int {
+    if cmp(a, b) == 0 { return 1 }
+    return 0
+}
+
+func gt(str a, str b) -> int {
+    if cmp(a, b) > 0 { return 1 }
+    return 0
+}
+
+func gte(str a, str b) -> int {
+    if cmp(a, b) >= 0 { return 1 }
+    return 0
+}
+
+func lt(str a, str b) -> int {
+    if cmp(a, b) < 0 { return 1 }
+    return 0
+}
+
+func lte(str a, str b) -> int {
+    if cmp(a, b) <= 0 { return 1 }
+    return 0
+}
+
+# 去掉 x / X / * 通配，返回 {版本, 是否通配, 通配位}
+func _loose(str v) -> dict {
+    str s = v.trim()
+    if s.startsWith("v") || s.startsWith("V") { s = s[1:] }
+    str build = ""
+    int bi = s.find("+")
+    if bi >= 0 {
+        build = s[bi + 1:]
+        s = s[0:bi]
+    }
+    str pre = ""
+    int pi = s.find("-")
+    if pi >= 0 {
+        pre = s[pi + 1:]
+        s = s[0:pi]
+    }
+    array parts = s.split(".")
+    int a = 0
+    int b = 0
+    int c = 0
+    int wild = -1
+    int i = 0
+    while i < parts.len() {
+        str p = parts[i]
+        if p == "x" || p == "X" || p == "*" || p == "" {
+            if wild < 0 { wild = i }
+        } else {
+            if i == 0 { a = int(p) }
+            if i == 1 { b = int(p) }
+            if i == 2 { c = int(p) }
+        }
+        i++
+    }
+    return {"major": a, "minor": b, "patch": c, "pre": pre, "wild": wild}
+}
+
+func _norm(dict l) -> str {
+    str s = str(l["major"]) + "." + str(l["minor"]) + "." + str(l["patch"])
+    if l["pre"] != "" { s = s + "-" + l["pre"] }
+    return s
+}
+
+func _matchOne(str v, str cond) -> int {
+    str c = cond.trim()
+    if c == "" { return 1 }
+    if c == "*" || c == "x" || c == "latest" { return 1 }
+    str op = "="
+    if c.startsWith(">=") { op = ">="; c = c[2:] }
+    else if c.startsWith("<=") { op = "<="; c = c[2:] }
+    else if c.startsWith(">") { op = ">"; c = c[1:] }
+    else if c.startsWith("<") { op = "<"; c = c[1:] }
+    else if c.startsWith("^") { op = "^"; c = c[1:] }
+    else if c.startsWith("~") { op = "~"; c = c[1:] }
+    else if c.startsWith("=") { op = "="; c = c[1:] }
+
+    dict l = _loose(c)
+    int wild = l["wild"]
+
+    if op == "^" {
+        str base = _norm(l)
+        if cmp(v, base) < 0 { return 0 }
+        if l["major"] > 0 {
+            str up = str(l["major"] + 1) + ".0.0"
+            if cmp(v, up) >= 0 { return 0 }
+            return 1
+        }
+        if l["minor"] > 0 {
+            str up2 = "0." + str(l["minor"] + 1) + ".0"
+            if cmp(v, up2) >= 0 { return 0 }
+            return 1
+        }
+        str up3 = "0.0." + str(l["patch"] + 1)
+        if cmp(v, up3) >= 0 { return 0 }
+        return 1
+    }
+    if op == "~" {
+        str base2 = _norm(l)
+        if cmp(v, base2) < 0 { return 0 }
+        str upf = str(l["major"]) + "." + str(l["minor"] + 1) + ".0"
+        if cmp(v, upf) >= 0 { return 0 }
+        return 1
+    }
+    if wild == 0 { return 1 }
+    if wild == 1 {
+        dict pv = parse(v)
+        if pv["major"] == l["major"] { return 1 }
+        return 0
+    }
+    if wild == 2 {
+        dict pv2 = parse(v)
+        if pv2["major"] == l["major"] && pv2["minor"] == l["minor"] { return 1 }
+        return 0
+    }
+    str base3 = _norm(l)
+    int r = cmp(v, base3)
+    if op == ">=" {
+        if r >= 0 { return 1 }
+        return 0
+    }
+    if op == "<=" {
+        if r <= 0 { return 1 }
+        return 0
+    }
+    if op == ">" {
+        if r > 0 { return 1 }
+        return 0
+    }
+    if op == "<" {
+        if r < 0 { return 1 }
+        return 0
+    }
+    if r == 0 { return 1 }
+    return 0
+}
+
+# ">=1.2.0 <2.0.0" / "^1.2.3" / "1.x" / ">=1 <2 || ^3"
+func satisfies(str v, str range) -> int {
+    if valid(v) == 0 { return 0 }
+    array alts = range.split("||")
+    int i = 0
+    while i < alts.len() {
+        str alt = alts[i].trim()
+        array conds = alt.split(" ")
+        int okAll = 1
+        int used = 0
+        int j = 0
+        while j < conds.len() {
+            str c = conds[j].trim()
+            if c.len() > 0 {
+                used = 1
+                if _matchOne(v, c) == 0 { okAll = 0 }
+            }
+            j++
+        }
+        if used == 0 { return 1 }
+        if okAll == 1 { return 1 }
+        i++
+    }
+    return 0
+}
+
+# kind: major / minor / patch
+func bump(str v, str kind) -> str {
+    dict x = parse(v)
+    int a = x["major"]
+    int b = x["minor"]
+    int c = x["patch"]
+    if kind == "major" {
+        return str(a + 1) + ".0.0"
+    }
+    if kind == "minor" {
+        return str(a) + "." + str(b + 1) + ".0"
+    }
+    return str(a) + "." + str(b) + "." + str(c + 1)
+}
+
+# 返回 -1 / 0 / 1
+func diffKind(str a, str b) -> str {
+    dict x = parse(a)
+    dict y = parse(b)
+    if x["major"] != y["major"] { return "major" }
+    if x["minor"] != y["minor"] { return "minor" }
+    if x["patch"] != y["patch"] { return "patch" }
+    if x["pre"] != y["pre"] { return "prerelease" }
+    return "none"
+}
+
+# 升序排序（插入排序；回调里调用模块函数不受支持，所以手写）
+func sortVersions(array vs) -> array {
+    array out = vs.clone()
+    int n = out.len()
+    int i = 1
+    while i < n {
+        str key = str(out[i])
+        int j = i - 1
+        while j >= 0 {
+            if cmp(str(out[j]), key) <= 0 { break }
+            out[j + 1] = out[j]
+            j--
+        }
+        out[j + 1] = key
+        i++
+    }
+    return out
+}

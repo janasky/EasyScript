@@ -1,0 +1,131 @@
+# EasyScript LRU 缓存（最近最少使用淘汰）
+# import "lru.esc" as lru
+#
+# let c = LRU(2)
+# c.put("a", 1)
+# c.put("b", 2)
+# print(c.get("a"))    # 1，a 变成最近使用
+# c.put("c", 3)        # 淘汰最久没用的 b
+# print(c.has("b"))    # 0
+# print(c.keys())      # [a, c]
+
+class LRU {
+    int cap = 8
+    dict map = {}
+    array order = {}
+    int hits = 0
+    int misses = 0
+    int evicted = 0
+
+    func _touch(k) -> void {
+        array o = this.order
+        int i = o.index(k)
+        if i >= 0 { o.splice(i, 1) }
+        o.push(k)
+    }
+
+    func get(k) {
+        if this.map.has(k) == 0 {
+            this.misses = this.misses + 1
+            return null
+        }
+        this.hits = this.hits + 1
+        this._touch(k)
+        return this.map[k]
+    }
+
+    # 不计数、不移动位置
+    func peek(k) {
+        if this.map.has(k) == 0 { return null }
+        return this.map[k]
+    }
+
+    func has(k) -> int {
+        if this.map.has(k) { return 1 }
+        return 0
+    }
+
+    func put(k, v) -> void {
+        if this.map.has(k) == 1 {
+            this.map[k] = v
+            this._touch(k)
+            return
+        }
+        if this.cap <= 0 { return }
+        while this.order.len() >= this.cap {
+            array o = this.order
+            array gone = o.splice(0, 1)
+            if gone.len() > 0 {
+                this.map.remove(gone[0])
+                this.evicted = this.evicted + 1
+            }
+        }
+        this.map[k] = v
+        array o2 = this.order
+        o2.push(k)
+    }
+
+    func remove(k) -> int {
+        if this.map.has(k) == 0 { return 0 }
+        this.map.remove(k)
+        array o = this.order
+        int i = o.index(k)
+        if i >= 0 { o.splice(i, 1) }
+        return 1
+    }
+
+    func len() -> int {
+        return this.map.len()
+    }
+
+    func isEmpty() -> int {
+        if this.map.len() == 0 { return 1 }
+        return 0
+    }
+
+    func isFull() -> int {
+        if this.order.len() >= this.cap { return 1 }
+        return 0
+    }
+
+    # 从最久没用到最近使用
+    func keys() -> array {
+        array o = this.order
+        return o.clone()
+    }
+
+    # 最近使用的那一个键；空缓存给 null
+    func newest() {
+        array o = this.order
+        if o.len() == 0 { return null }
+        return o[o.len() - 1]
+    }
+
+    func oldest() {
+        array o = this.order
+        if o.len() == 0 { return null }
+        return o[0]
+    }
+
+    func hitRate() -> float {
+        int t = this.hits + this.misses
+        if t == 0 { return 0.0 }
+        return float(this.hits) / float(t)
+    }
+
+    func stats() -> str {
+        return "命中 " + str(this.hits) + " / 未命中 " + str(this.misses) + " / 淘汰 " + str(this.evicted) + " / 命中率 " + str(int(this.hitRate() * 100.0)) + "%"
+    }
+
+    func clear() -> void {
+        this.map = {}
+        this.order = {}
+        this.hits = 0
+        this.misses = 0
+        this.evicted = 0
+    }
+
+    func toString() -> str {
+        return "LRU(" + str(this.map.len()) + "/" + str(this.cap) + ") " + str(this.order)
+    }
+}

@@ -1,0 +1,156 @@
+# EasyScript 前缀树 / 字典树
+# import "trie.esc" as trie
+#
+# dict t = trie.newTrie()
+# trie.insert(t, "cat")
+# trie.insert(t, "car")
+# print(trie.has(t, "cat"), trie.has(t, "ca"))
+# print(trie.completions(t, "ca", 10))   # [car, cat]
+# print(trie.longestPrefix(t, "cargo"))  # 3
+#
+# 实现说明：数组是引用语义，字典取值拿到的是副本，所以本库对内部两张表
+# 统一用「取出 → 改 → 写回 t」的模式（t 本身是调用方传进来的引用）。
+# 语义与字典树一致（has / startsWith / completions / longestPrefix）。
+
+func _empty() -> dict {
+    dict d = {}
+    return d
+}
+
+func newTrie() -> dict {
+    dict t = {}
+    t["pre"] = _empty()
+    t["words"] = _empty()
+    t["n"] = 0
+    return t
+}
+
+func trieOf(array words) -> dict {
+    dict t = newTrie()
+    int i = 0
+    while i < words.len() {
+        insert(t, str(words[i]))
+        i++
+    }
+    return t
+}
+
+func insert(dict t, str w) -> void {
+    dict pre = t["pre"]
+    dict ws = t["words"]
+    int i = 1
+    while i <= w.len() {
+        pre[w[0:i]] = 1
+        i++
+    }
+    if ws.has(w) == 0 {
+        ws[w] = 1
+        t["n"] = t["n"] + 1
+    }
+    t["pre"] = pre
+    t["words"] = ws
+}
+
+func has(dict t, str w) -> int {
+    dict ws = t["words"]
+    if ws.has(w) { return 1 }
+    return 0
+}
+
+func startsWith(dict t, str p) -> int {
+    if p.len() == 0 { return 1 }
+    dict pre = t["pre"]
+    if pre.has(p) { return 1 }
+    return 0
+}
+
+func count(dict t) -> int {
+    return t["n"]
+}
+
+func isEmpty(dict t) -> int {
+    if t["n"] == 0 { return 1 }
+    return 0
+}
+
+func words(dict t) -> array {
+    dict ws = t["words"]
+    array out = ws.keys()
+    out.sort()
+    return out
+}
+
+# 前缀补全（字典序），limit<=0 表示不限
+func completions(dict t, str p, int limit) -> array {
+    dict ws = t["words"]
+    array ks = ws.keys()
+    array out = {}
+    int i = 0
+    while i < ks.len() {
+        str w = str(ks[i])
+        if w.startsWith(p) { out.push(w) }
+        i++
+    }
+    out.sort()
+    if limit > 0 && out.len() > limit {
+        array cut = {}
+        i = 0
+        while i < limit {
+            cut.push(out[i])
+            i++
+        }
+        return cut
+    }
+    return out
+}
+
+func countPrefix(dict t, str p) -> int {
+    return completions(t, p, 0).len()
+}
+
+# 从开头起能匹配到的最长已存词长度，没有给 0
+func longestPrefix(dict t, str s) -> int {
+    dict ws = t["words"]
+    int i = s.len()
+    while i > 0 {
+        if ws.has(s[0:i]) { return i }
+        i--
+    }
+    return 0
+}
+
+func remove(dict t, str w) -> int {
+    dict ws = t["words"]
+    if ws.has(w) == 0 { return 0 }
+    ws.remove(w)
+    t["n"] = t["n"] - 1
+    t["words"] = ws
+    t["pre"] = _prefixesOf(ws)
+    return 1
+}
+
+func _prefixesOf(dict ws) -> dict {
+    dict pre = _empty()
+    array ks = ws.keys()
+    int i = 0
+    while i < ks.len() {
+        str w = str(ks[i])
+        int j = 1
+        while j <= w.len() {
+            pre[w[0:j]] = 1
+            j++
+        }
+        i++
+    }
+    return pre
+}
+
+func clear(dict t) -> void {
+    t["pre"] = _empty()
+    t["words"] = _empty()
+    t["n"] = 0
+}
+
+func toString(dict t) -> str {
+    return "Trie(" + str(t["n"]) + " 词)"
+}

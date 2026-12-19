@@ -1,0 +1,65 @@
+== cli ==
+8080 1 beta [inc] [x.txt, -n] 1
+{opts: {a: b, f: pos1}, pos: [], unknown: [], error: }
+用法: demo [选项] [参数...]
+  --port <值>
+  -v
+== term ==
+█████░░░░░ 50%
+==== ..ab.. k   1
+[OK] ok [!] warn [x] err
+10
+== graph ==
+[0, 1, 2, -1, -1] [0, 1, 2] 2 0 3
+[0, 2, 1, 4] [0, 2, 1, 3]
+[0, 1, 2] []
+== trie ==
+4 [car, card, cat, dog] 1 0
+[car, card] 3 3
+1 [car, card, dog] 1
+== lru ==
+1 [b, a]
+[a, c] 0 null 1
+命中 1 / 未命中 1 / 淘汰 1 / 命中率 50%
+== semver ==
+-1 1 1
+1 0 1
+1.3.0 [1.2.3-alpha, 1.10.0, 2.0.0]
+1 0 patch
+== pretty ==
+{a: 1, b: [1, 2]}
+x    1
+yy   2
+
+ 名 值
+----
+ a 1
+
+README.md
+src
+  a.cpp
+  b.cpp
+
+array(2) dict(1)
+== diff ==
+--- old.txt
++++ new.txt
+@@ -1,3 +1,4 @@
+ a
+-b
++B
+ c
++d
+
+{add: 2, del: 1, same: 2} 1 0
+== toml ==
+x 81 [1, 2] 1
+a = 1
+b = "y"
+
+== cron ==
+1 0
+[2026, 12, 19, 10, 5, 0, 6]
+[2026, 12, 21, 9, 0, 0, 1]
+[2027, 1, 1, 0, 0, 0, 5]
+1 0

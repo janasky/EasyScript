@@ -1,0 +1,252 @@
+# EasyScript 文本差异库（逐行 LCS + unified 格式）
+# import "diff.esc" as diff
+#
+# print(diff.unified("a\nb\nc", "a\nB\nc", "旧.txt", "新.txt"))
+#      --- 旧.txt
+#      +++ 新.txt
+#      @@ -1,3 +1,3 @@
+#       a
+#      -b
+#      +B
+#       c
+#
+# array ops = diff.ops("a\nb", "a\nc")   # [{"op": " ",...}, {"op": "-",...}, {"op": "+",...}]
+
+func _lines(str s) -> array {
+    array a = s.split("\n")
+    if a.len() > 0 && a[a.len() - 1] == "" { a.pop() }
+    return a
+}
+
+func same(str a, str b) -> int {
+    if a == b { return 1 }
+    return 0
+}
+
+# 逐行编辑序列：op 是 " "(同) / "-"(删) / "+"(增)
+func ops(str a, str b) -> array {
+    array a1 = _lines(a)
+    array b1 = _lines(b)
+    int n = a1.len()
+    int m = b1.len()
+    if n > 2000 || m > 2000 {
+        # 太大就退化：只报整体替换
+        array big = {}
+        int x = 0
+        while x < n {
+            big.push({"op": "-", "text": str(a1[x])})
+            x++
+        }
+        x = 0
+        while x < m {
+            big.push({"op": "+", "text": str(b1[x])})
+            x++
+        }
+        return big
+    }
+    array dp = {}
+    int i = 0
+    while i <= n {
+        array row = {}
+        int j = 0
+        while j <= m {
+            row.push(0)
+            j++
+        }
+        dp.push(row)
+        i++
+    }
+    i = n - 1
+    while i >= 0 {
+        array row2 = dp[i]
+        array row3 = dp[i + 1]
+        int j2 = m - 1
+        while j2 >= 0 {
+            if str(a1[i]) == str(b1[j2]) {
+                row2[j2] = row3[j2 + 1] + 1
+            } else {
+                int d = row3[j2]
+                int r = row2[j2 + 1]
+                if d > r {
+                    row2[j2] = d
+                } else {
+                    row2[j2] = r
+                }
+            }
+            j2--
+        }
+        i--
+    }
+    array out = {}
+    i = 0
+    int k = 0
+    while i < n && k < m {
+        if str(a1[i]) == str(b1[k]) {
+            out.push({"op": " ", "text": str(a1[i])})
+            i++
+            k++
+        } else {
+            array dn = dp[i + 1]
+            array rt = dp[i]
+            if dn[k] >= rt[k + 1] {
+                out.push({"op": "-", "text": str(a1[i])})
+                i++
+            } else {
+                out.push({"op": "+", "text": str(b1[k])})
+                k++
+            }
+        }
+    }
+    while i < n {
+        out.push({"op": "-", "text": str(a1[i])})
+        i++
+    }
+    while k < m {
+        out.push({"op": "+", "text": str(b1[k])})
+        k++
+    }
+    return out
+}
+
+func stats(str a, str b) -> dict {
+    array o = ops(a, b)
+    int add = 0
+    int del = 0
+    int i = 0
+    while i < o.len() {
+        str op = o[i]["op"]
+        if op == "+" { add++ }
+        if op == "-" { del++ }
+        i++
+    }
+    return {"add": add, "del": del, "same": o.len() - add - del}
+}
+
+func ratio(str a, str b) -> float {
+    array a1 = _lines(a)
+    array b1 = _lines(b)
+    int t = a1.len() + b1.len()
+    if t == 0 { return 1.0 }
+    array o = ops(a, b)
+    int sameN = 0
+    int i = 0
+    while i < o.len() {
+        if o[i]["op"] == " " { sameN++ }
+        i++
+    }
+    return float(sameN * 2) / float(t)
+}
+
+# 带行号的 ops（unified 用）
+func _numbered(array o) -> array {
+    array out = {}
+    int aLine = 1
+    int bLine = 1
+    int i = 0
+    while i < o.len() {
+        str op = o[i]["op"]
+        dict e = {}
+        e["op"] = op
+        e["text"] = o[i]["text"]
+        e["a"] = aLine
+        e["b"] = bLine
+        out.push(e)
+        if op != "+" { aLine++ }
+        if op != "-" { bLine++ }
+        i++
+    }
+    return out
+}
+
+func unified(str a, str b, str nameA, str nameB, int ctx) -> str {
+    if ctx < 0 { ctx = 3 }
+    array rows = _numbered(ops(a, b))
+    # 找变更块
+    array marks = {}
+    int i = 0
+    while i < rows.len() {
+        if rows[i]["op"] != " " { marks.push(i) }
+        i++
+    }
+    str out = "--- " + nameA + "\n+++ " + nameB + "\n"
+    if marks.len() == 0 {
+        return out + "(无差异)\n"
+    }
+    # 合并相邻块
+    array starts = {}
+    array ends = {}
+    int s = marks[0] - ctx
+    if s < 0 { s = 0 }
+    int e = marks[0] + ctx
+    int k = 1
+    while k < marks.len() {
+        int st = marks[k] - ctx
+        if st < 0 { st = 0 }
+        int en = marks[k] + ctx
+        if st <= e + 1 {
+            if en > e { e = en }
+        } else {
+            starts.push(s)
+            ends.push(e)
+            s = st
+            e = en
+        }
+        k++
+    }
+    starts.push(s)
+    ends.push(e)
+
+    int gi = 0
+    while gi < starts.len() {
+        int from = starts[gi]
+        int to = ends[gi]
+        if to >= rows.len() { to = rows.len() - 1 }
+        int aFrom = rows[from]["a"]
+        int bFrom = rows[from]["b"]
+        int aCount = 0
+        int bCount = 0
+        int p = from
+        while p <= to {
+            if rows[p]["op"] != "+" { aCount++ }
+            if rows[p]["op"] != "-" { bCount++ }
+            p++
+        }
+        out = out + "@@ -" + str(aFrom) + "," + str(aCount) + " +" + str(bFrom) + "," + str(bCount) + " @@\n"
+        p = from
+        while p <= to {
+            out = out + rows[p]["op"] + str(rows[p]["text"]) + "\n"
+            p++
+        }
+        gi++
+    }
+    return out
+}
+
+# 只返回变更行（不带上下文）
+func changed(str a, str b) -> array {
+    array o = ops(a, b)
+    array out = {}
+    int i = 0
+    while i < o.len() {
+        if o[i]["op"] != " " { out.push(o[i]) }
+        i++
+    }
+    return out
+}
+
+# 简单行内字符 diff：返回公共前缀长度和公共后缀长度
+func commonEnds(str a, str b) -> array {
+    int n = a.len()
+    int m = b.len()
+    int p = 0
+    while p < n && p < m {
+        if a[p] != b[p] { break }
+        p++
+    }
+    int s = 0
+    while s < n - p && s < m - p {
+        if a[n - 1 - s] != b[m - 1 - s] { break }
+        s++
+    }
+    return {p, s}
+}

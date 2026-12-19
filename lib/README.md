@@ -47,6 +47,16 @@ import "xxx.esc" as 别名            # 只给文件名：会自动搜 脚本目
 | http.esc | HTTP 协议侧（解释器无 socket，不发真实请求） | parseUrl/buildUrl/queryEncode/queryDecode/parseQuery/buildQuery/formEncode/formDecode/statusText/buildRequest/parseRequest/parseResponse/header/parseSetCookie/cookieHeader/toCurl |
 | window.esc | 原生窗口 + 2D 绘图（**只有 Windows 有真窗口**） | rgb/hex/open/close/closed/poll/clear/rect/line/thickLine/circle/text/flip/key/keyCode/mouseX/mouseY/mouseDown/click/width/height/time/fps，键码常量 K_ESC、K_A……；底层是内置 winXxx |
 | game.esc | 游戏服务：精灵、碰撞、网格、计分、帧循环（依赖 window） | Sprite/Grid/Score/Timer（class 版）+ run(update,fps)/overlap/hitPoint/distance2/keyDir/dirDx/dirDy/oppositeDir/randomInt，方向常量 DIR_UP/DIR_RIGHT/DIR_DOWN/DIR_LEFT |
+| cli.esc | 命令行参数解析 | parse(argv,spec)/scan/get/flag/has/posAt/ok/usage；spec 写 "port:i"（i/f/s/b/a 五种类型），支持 --k=v、--k v、-abc、-p8080、-- |
+| term.esc | ANSI 终端样式 | red/green/yellow/blue/cyan/gray/bold/dim/underline/fg/bg/rgb/paint/wrap、bar/barColored/spinner、hr/center/left/right/kv/heading/row/badge、okTag/warnTag/errTag/infoTag、clear/clearLine/moveTo/hideCursor/showCursor、enable |
+| graph.esc | 图算法（邻接表） | newGraph/fromEdges/addEdge/addEdgeW/vertexCount/edgeCount/degreeOf/neighborsOf、bfs/bfsPath/dfs/hasPath/dijkstra、topoSort/hasCycle、componentIds/components/componentCount、transpose/toString；图是 dict{"n","directed","adj","w"} |
+| trie.esc | 前缀树 | newTrie/trieOf/insert/has/startsWith/completions/countPrefix/longestPrefix/remove/words/count/clear/toString（内部是「前缀表 + 词表」，语义同字典树） |
+| lru.esc | LRU 缓存（class） | LRU(cap) → get/put/peek/has/remove/keys/oldest/newest/len/isEmpty/isFull/hitRate/stats/clear/toString |
+| semver.esc | 语义化版本 | parse/valid/strOf/cmp/gt/gte/lt/lte/eq、satisfies(支持 ^ ~ >= <= > < = * x||)、bump(major/minor/patch)、diffKind、sortVersions |
+| pretty.esc | 结构化输出美化 | dump(单行)/show(缩进多行)/kvLines/treeLines(路径树)/tableRows(自动对齐)/summary |
+| diff.esc | 文本差异（逐行 LCS） | ops/changed/unified/stats/ratio/same/commonEnds；unified 输出 @@ 头，和 git diff 格式一致 |
+| toml.esc | TOML 解析（常用子集） | parse/parseFile/parseValue/strOf；支持 # 注释、[table]、[a.b]、字符串（含转义）、整数/浮点/bool、同行数组、内联表；不支持 [[数组表]] 和跨行数组 |
+| cron.esc | cron 表达式 | parse/valid/matches/next/nextN/describe；5 段（分 时 日 月 周）或 6 段（带秒），支持 * a a-b a-b/n */n a,b，周 0/7 都是周日，日与周同时限定时取「或」 |
 
 ## 用法示例
 
@@ -66,6 +76,62 @@ print(rnd.nextInt(&st, 1, 100))
 
 dict d = json.decode("{\"a\": [1, 2], \"b\": \"x\"}")
 print(d, json.encode(d))
+```
+
+## 0.60.0 新增的十个库
+
+```esc
+# 命令行参数：spec 里 i=整数 f=浮点 s=字符串 b=开关 a=可重复
+import "cli.esc" as cli
+dict p = cli.parse(args, {"port:i", "verbose:b", "include:a"})
+int port = cli.get(p, "port", 8080)
+array rest = p["pos"]
+if cli.ok(p) == 0 { print(p["error"]) }
+
+# 终端样式（输出被重定向时先 term.enable(0)）
+import "term.esc" as term
+print(term.bold("构建"), term.green("成功"), term.bar(0.75, 20))
+
+# 图
+import "graph.esc" as graph
+dict g = graph.fromEdges(4, {{0, 1, 5}, {0, 2, 1}, {2, 1, 1}, {1, 3, 2}}, 1)
+print(graph.dijkstra(g, 0), graph.topoSort(g), graph.hasCycle(g))
+
+# 前缀树（自动补全）
+import "trie.esc" as trie
+dict t = trie.trieOf({"cat", "car", "card", "dog"})
+print(trie.completions(t, "ca", 10))    # [car, card, cat]
+
+# LRU 缓存
+import "lru.esc" as lru
+let cache = LRU(2)
+cache.put("a", 1)
+cache.put("b", 2)
+cache.get("a")
+cache.put("c", 3)
+print(cache.keys())                     # [a, c]，b 被淘汰
+print(cache.stats())
+
+# 版本号
+import "semver.esc" as semver
+print(semver.satisfies("1.4.2", "^1.2.0"), semver.bump("1.2.3", "minor"))
+
+# 结构化输出
+import "pretty.esc" as pretty
+print(pretty.show({"name": "esc", "tags": {1, 2}}, 0))
+print(pretty.tableRows({{"名", "值"}, {"a", "1"}}))
+
+# 文本 diff
+import "diff.esc" as diff
+print(diff.unified("a\nb", "a\nB", "old.txt", "new.txt", 3))
+
+# TOML
+import "toml.esc" as toml
+dict cfg = toml.parse("title = \"demo\"\n[db]\nport = 5432")
+
+# cron
+import "cron.esc" as cron
+print(timeParts(cron.next("0 9 * * 1-5", now())))
 ```
 
 ## 两套容器的区别

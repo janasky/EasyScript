@@ -2,6 +2,39 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.60.0 — 2026-12-19
+
+**标准库一次加十个：cli、term、graph、trie、lru、semver、pretty、diff、toml、cron**
+
+- **`cli.esc`**：命令行参数解析。`parse(args, {"port:i", "verbose:b", "include:a"})` 返回
+  `{opts, pos, unknown, error}`；支持 `--k=v`、`--k v`、`-abc` 短选项合并、`-p8080`、`--` 之后全算位置参数；
+  类型 `i/f/s/b/a`；配套 `get/flag/has/posAt/ok/usage`。
+- **`term.esc`**：ANSI 终端。颜色（含 256 色与真彩色）、`bold/dim/underline`、`bar` 进度条、`spinner`、
+  `hr/center/left/right/kv/heading/row/badge`、语义前缀 `okTag/warnTag/errTag/infoTag`、
+  `clear/moveTo/hideCursor`；`enable(0)` 一键关掉所有转义（重定向到文件时用）。
+- **`graph.esc`**：邻接表图。`newGraph/fromEdges/addEdge/addEdgeW`、`bfs/dfs/bfsPath/dijkstra`、
+  `topoSort/hasCycle`、`components/componentCount`、`transpose`；无向图自动双向存边。
+- **`trie.esc`**：前缀树。`insert/has/startsWith/completions/countPrefix/longestPrefix/remove/words`。
+- **`lru.esc`**：LRU 缓存（class）。`LRU(cap)` → `get/put/peek/keys/hitRate/stats`，满了自动淘汰最久未用。
+- **`semver.esc`**：语义化版本。`cmp/gt/lt/satisfies/bump/diffKind/sortVersions`，
+  范围支持 `^ ~ >= <= > < = * x ||`，预发布按 SemVer 规则（`alpha.1 < alpha.2 < 正式版`）。
+- **`pretty.esc`**：`dump` 单行、`show` 缩进多行、`kvLines`、`treeLines`（路径列表变树）、
+  `tableRows`（自动列宽 + 表头分隔线）、`summary`。
+- **`diff.esc`**：逐行 LCS，`unified` 输出 `---/+++/@@` 头（与 git diff 一致）、`ops/changed/stats/ratio`。
+- **`toml.esc`**：TOML 子集（`[table]`、`[a.b]`、字符串转义、整数/浮点/bool、同行数组、内联表、`#` 注释、
+  `strOf` 回写）；`[[数组表]]` 与跨行数组暂不支持。
+- **`cron.esc`**：5 段 / 6 段（带秒）cron，`matches/next/nextN/describe`；支持 `*` `a` `a-b` `a-b/n`
+  `*/n` `a,b`，周 0 与 7 都是周日，日与周同时限定时取「或」，`next` 按「月→日→时→分」逐级跳，不逐分钟暴力扫。
+
+**写库时确认的两条语言细节**（已记进 `lib/README.md`）
+
+- 数组是引用语义，但从字典里取出**字典**拿到的是副本（改它不会回写）。新库统一用「取出 → 改 → 写回」，
+  或者干脆用扁平表（`trie` 就是前缀表 + 词表）。
+- class 方法里调不到模块级函数；模块级函数里的 lambda 也调不到模块函数（作用域隔离）。
+  受影响的地方改成手写循环 / 不用 class。
+
+测试：新增 `test/libx10.esc`（一例验收十个库），全套 **222 例**通过。
+
 ## 0.59.0 — 2026-12-19
 
 **十项新东西：`set`、`catch when`、`?`、`deepCopy`、`:=`、`!`、`spawn`/`execOut`、`esc --watch`、`esc test`、REPL 历史**
