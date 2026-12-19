@@ -20,6 +20,9 @@ $doc = "func add(int a, int b) -> int { return a + b }`nint x = 1`nprint(x)`nint
 $arr = "array arr = {}`narr.`n"
 $bad = "int y = = 1`n"
 $fmtSrc = "int  a=1`n"
+# 库命名空间补全：文档放在 test/ 下，import "../lib/str.esc" 能找到 $Repo/lib/str.esc
+$libDoc = "import `"../lib/str.esc`" as s`ns.`n"
+$libUri = ([uri]((Join-Path $Repo 'test\_lspmod.esc'))).AbsoluteUri
 
 $m = @()
 $m += '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"capabilities":{}}}'
@@ -37,6 +40,9 @@ $m += '{"jsonrpc":"2.0","id":10,"method":"textDocument/rename","params":{"textDo
 $m += '{"jsonrpc":"2.0","id":11,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///t.esc"},"position":{"line":2,"character":7}}}'
 $m += '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///f.esc","languageId":"esc","version":1,"text":"' + (J $fmtSrc) + '"}}}'
 $m += '{"jsonrpc":"2.0","id":12,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///f.esc"},"options":{"tabSize":4,"insertSpaces":true}}}'
+$m += '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $libUri + '","languageId":"esc","version":1,"text":"' + (J $libDoc) + '"}}}'
+$m += '{"jsonrpc":"2.0","id":13,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $libUri + '"},"position":{"line":1,"character":2}}}'
+$m += '{"jsonrpc":"2.0","id":14,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $libUri + '"},"position":{"line":1,"character":0}}}'
 $m += '{"jsonrpc":"2.0","id":9,"method":"shutdown","params":null}'
 $m += '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -78,6 +84,10 @@ Check 'signatureHelp 第二参数' ((ById 8) -match '"activeParameter":1')
 Check 'rename 给出两处替换' ((ById 10) -match '"changes"' -and (ById 10) -match '"newText":"y"')
 Check 'prepareRename 回范围' ((ById 11) -match '"placeholder":"x"')
 Check 'formatting 回编辑数组' ((ById 12) -match '"newText"')
+Check '库名. 给出库里的 upper' ((ById 13) -match '"label":"upper"')
+Check '库名. 给出库里的 trim' ((ById 13) -match '"label":"trim"')
+Check '库名. 不带容器方法（push 不该出现）' (-not ((ById 13) -match '"label":"push"'))
+Check '补全里有 import 名 s' ((ById 14) -match '"label":"s","kind":9')
 Check 'shutdown 回 null' ((ById 9) -match 'null')
 
 Write-Host "LSP 冒烟：失败 $fail 项"

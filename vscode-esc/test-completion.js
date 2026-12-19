@@ -329,6 +329,30 @@ function labelsAt(lines, line, ch, file) {
   ok(ls.length === 1 && /找不到模块文件/.test(ls[0]), '解析失败给说明: ' + ls.join(','));
 }
 
+// 5.5e 0.60.0 新增的十个库：import 之后 库名. 要列出库里函数
+{
+  const cases = [
+    ['import lib/cli.esc as c', 'c.', ['parse', 'usage']],
+    ['import lib/term.esc', 'term.', ['bold', 'bar']],
+    ['import lib/graph.esc as g', 'g.', ['addEdge', 'dijkstra']],
+    ['import lib/cron.esc as cr', 'cr.', ['parse', 'next']],
+    ['import lib/pretty.esc', 'pretty.', ['dump', 'tableRows']],
+    ['import "../lib/trie.esc" as t', 't.', ['insert', 'completions']]
+  ];
+  for (const [imp, dot, want] of cases) {
+    const ls = labelsAt([imp, dot], 1, dot.length);
+    const hit = want.every(w => ls.indexOf(w) >= 0);
+    ok(hit, imp + ' → ' + dot + ' ' + ls.length + ' 项，含 ' + want.join('/') + (hit ? '' : '：实得 ' + ls.slice(0, 8).join(',')));
+  }
+}
+
+// 5.5f 脚本在子目录里：import 只写 lib/xxx.esc，靠「往上找」也能定位
+{
+  const deep = pathMod.join(ROOT, 'test', 'sub', 'deep.esc');
+  const ls = labelsAt(['import lib/cli.esc as c', 'c.'], 1, 2, deep);
+  ok(ls.indexOf('parse') >= 0, '子目录里也能找到仓库根的 lib/cli.esc: ' + ls.slice(0, 5).join(','));
+}
+
 // 5.6 认不出的 owner 不弹关键字（免得打岔）
 {
   const ls = labelsAt(['foo.'], 0, 4);

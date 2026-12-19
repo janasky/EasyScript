@@ -196,6 +196,7 @@ struct Sym
     std::string name;
     std::string kind;         // func / class / struct / var / import
     std::string detail;       // 签名或类型
+    std::string extra;        // import 用的原始路径
     int line = 0;             // 0 基
 };
 
@@ -230,6 +231,30 @@ static std::string takeId(const std::string &s, size_t &p)
     size_t st = p;
     while (p < s.size() && isIdChar(s[p])) p++;
     return s.substr(st, p - st);
+}
+
+// import 路径 → 自动命名空间名：取最后一段，去掉 .esc 和 @版本；不是合法标识符就返回空
+static std::string nsOfImportPath(const std::string &pathIn)
+{
+    std::string path = pathIn;
+    for (size_t i = 0; i < path.size(); i++)
+        if (path[i] == '\\') path[i] = '/';
+    if (path.compare(0, 4, "pkg:") == 0) path = path.substr(4);
+    size_t at = path.rfind('@');
+    if (at != std::string::npos && at > path.rfind('/')) path = path.substr(0, at);
+    size_t s = path.find_last_of('/');
+    std::string base = (s == std::string::npos) ? path : path.substr(s + 1);
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, ".esc") == 0)
+        base = base.substr(0, base.size() - 4);
+    if (base.empty()) return "";
+    for (size_t i = 0; i < base.size(); i++)
+    {
+        char c = base[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return "";
+    }
+    if (base[0] >= '0' && base[0] <= '9') return "";
+    return base;
 }
 
 // 找这一行里「类型 名字」的名字与类型（粗略但够用）
@@ -315,11 +340,37 @@ static DocInfo scan(const std::string &text)
         }
         else if (w1 == "import")
         {
-            std::string mod = takeId(line, p);   // import lib/xxx.esc 这种取不到全路径，取文件名主干
+            // import "lib/str.esc" [as s] / import lib/str.esc / import "pkg:xx" [as p]
+            size_t q = p;
+            skipSp(line, q);
+            std::string path;
+            if (q < line.size() && (line[q] == '"' || line[q] == '\''))
+            {
+                char Q = line[q++];
+                size_t e = q;
+                while (e < line.size() && line[e] != Q) e++;
+                path = line.substr(q, e - q);
+                q = (e < line.size()) ? e + 1 : e;
+            }
+            else
+            {
+                size_t st = q;
+                while (q < line.size() && !isspace((unsigned char)line[q])) q++;
+                path = line.substr(st, q - st);
+            }
+            skipSp(line, q);
+            std::string alias;
+            if (line.compare(q, 2, "as") == 0 && (q + 2 >= line.size() || !isIdChar(line[q + 2])))
+            {
+                q += 2;
+                skipSp(line, q);
+                alias = takeId(line, q);
+            }
             Sym s;
-            s.name = mod;
+            s.name = alias.empty() ? nsOfImportPath(path) : alias;
             s.kind = "import";
-            s.detail = "import " + line.substr(line.find("import") + 6);
+            s.detail = "import " + path + (alias.empty() ? "" : " as " + alias);
+            s.extra = path;
             s.line = (int)ln;
             d.imports.push_back(s);
         }
@@ -450,6 +501,128 @@ static const std::vector<std::string> &methodList(const std::string &type)
 }
 
 // 生成一条补全项 JSON
+// ---- import 库的成员补全：定位库文件、读它的顶层导出 ----
+
+// file:///e:/code/x.esc → e:/code（%XX 解码，盘符前的斜杠去掉）
+static std::string uriDir(const std::string &uri)
+{
+    std::string p = uri;
+    if (p.compare(0, 7, "file://") == 0) p = p.substr(7);
+    std::string out;
+    for (size_t i = 0; i < p.size(); i++)
+    {
+        if (p[i] == '%' && i + 2 < p.size())
+        {
+            auto hex = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            int a = hex(p[i + 1]), b = hex(p[i + 2]);
+            if (a >= 0 && b >= 0) { out += (char)(a * 16 + b); i += 2; continue; }
+        }
+        out += p[i];
+    }
+    if (out.size() >= 3 && out[0] == '/' && isalpha((unsigned char)out[1]) && out[2] == ':')
+        out = out.substr(1);
+    size_t s = out.find_last_of("/\\");
+    if (s == std::string::npos) return "";
+    return out.substr(0, s);
+}
+
+// 按 import 的搜索顺序找库文件：文档目录及往上 4 级 → 当前目录 → 运行时那套规则
+static bool lspLoadLib(const std::string &pathIn, const std::string &docDir, std::string &srcOut)
+{
+    std::string path = pathIn;
+    for (size_t i = 0; i < path.size(); i++)
+        if (path[i] == '\\') path[i] = '/';
+    bool hasExt = path.size() > 4 && path.compare(path.size() - 4, 4, ".esc") == 0;
+    std::vector<std::string> cands;
+    auto addCand = [&cands](const std::string &c) {
+        if (c.empty()) return;
+        for (size_t i = 0; i < cands.size(); i++)
+            if (cands[i] == c) return;
+        cands.push_back(c);
+    };
+    std::string d = docDir;
+    for (int lv = 0; lv < 5 && !d.empty(); lv++)
+    {
+        addCand(d + "/" + path);
+        if (!hasExt) addCand(d + "/" + path + ".esc");
+        addCand(d + "/lib/" + path);
+        if (!hasExt) addCand(d + "/lib/" + path + ".esc");
+        size_t s = d.find_last_of("/\\");
+        if (s == std::string::npos) break;
+        d = d.substr(0, s);
+    }
+    addCand(path);
+    if (!hasExt) addCand(path + ".esc");
+    for (size_t i = 0; i < cands.size(); i++)
+        if (loadSourceFile(cands[i], srcOut)) return true;
+    std::string real;
+    return resolveImportPath(pathIn, srcOut, real);   // pkg: / ESC_LIB / ~/.esc 交给运行时那套
+}
+
+// 库里被 export 的名字；没有 export 语句就留空表示「不过滤」
+static void collectExports(const std::string &src, std::set<std::string> &out)
+{
+    std::string cur;
+    for (size_t i = 0; i <= src.size(); i++)
+    {
+        char c = (i < src.size()) ? src[i] : '\n';
+        if (c != '\n' && c != '\r') { cur += c; continue; }
+        std::string line = cur;
+        cur.clear();
+        size_t h = line.find('#');
+        if (h != std::string::npos) line = line.substr(0, h);
+        size_t p = 0;
+        skipSp(line, p);
+        if (p >= line.size()) continue;
+        std::string w = takeId(line, p);
+        if (w != "export") continue;
+        skipSp(line, p);
+        if (p < line.size() && line[p] == '{')
+        {
+            p++;
+            while (p < line.size())
+            {
+                skipSp(line, p);
+                if (p < line.size() && line[p] == ',') { p++; continue; }
+                if (p < line.size() && line[p] == '}') break;
+                std::string id = takeId(line, p);
+                if (id.empty()) { p++; continue; }
+                out.insert(id);
+            }
+            continue;
+        }
+        for (;;)
+        {
+            std::string id = takeId(line, p);
+            if (id.empty()) break;
+            skipSp(line, p);
+            out.insert(id);
+        }
+    }
+}
+
+// 库里的顶层函数 / 类型 / 变量，作为 库名. 之后的补全项
+static void importMembers(const std::string &libSrc, std::vector<Sym> &out)
+{
+    DocInfo li = scan(libSrc);
+    std::set<std::string> exps;
+    collectExports(libSrc, exps);
+    bool filtered = !exps.empty();
+    auto keep = [&](const std::string &n) {
+        if (n.empty()) return false;
+        if (filtered) return exps.count(n) > 0;
+        return n[0] != '_';         // 没有 export 就列出公开名，内部 _foo 不显示
+    };
+    for (auto &f : li.funcs) if (keep(f.name)) out.push_back(f);
+    for (auto &t : li.types) if (keep(t.name)) out.push_back(t);
+    for (auto &v : li.vars) if (keep(v.name)) out.push_back(v);
+}
+
 static std::string item(const std::string &label, int kind, const std::string &detail)
 {
     std::string o = "{\"label\":\"" + esc(label) + "\",\"kind\":" + std::to_string(kind) +
@@ -459,10 +632,11 @@ static std::string item(const std::string &label, int kind, const std::string &d
     return o;
 }
 
-static std::string completion(const std::string &text, int line, int ch)
+static std::string completion(const std::string &text, int line, int ch, const std::string &uri = "")
 {
     DocInfo d = scan(text);
     std::string pre = linePrefix(text, line, ch);
+    std::string docDir = uri.empty() ? std::string() : uriDir(uri);
     // 去掉行尾空白
     std::vector<std::string> items;
     bool afterDot = false;
@@ -476,30 +650,55 @@ static std::string completion(const std::string &text, int line, int ch)
             size_t e = p;
             while (p > 0 && isIdChar(pre[p - 1])) p--;
             std::string recv = pre.substr(p, e - p);
-            // 接收者的类型：变量表里查，查不到就当未知
-            std::string typ;
+            // 同名变量优先（库名和变量撞名时按变量走）
+            std::string vtyp;
+            bool isVar = false;
             for (auto &v : d.vars)
                 if (v.name == recv)
                 {
                     size_t sp = v.detail.find(' ');
-                    typ = v.detail.substr(0, sp);
+                    vtyp = v.detail.substr(0, sp);
+                    isVar = true;
                     break;
                 }
-            if (typ == "array" || typ == "string" || typ == "str" || typ == "dict")
+            // 库名. → 那个库里导出的函数 / 类 / 常量
+            bool libHit = false;
+            if (!isVar)
+                for (auto &im : d.imports)
+                {
+                    if (im.name != recv || im.extra.empty()) continue;
+                    std::string libSrc;
+                    if (!lspLoadLib(im.extra, docDir, libSrc)) break;
+                    std::vector<Sym> mem;
+                    importMembers(libSrc, mem);
+                    for (auto &m : mem)
+                    {
+                        int k = (m.kind == "func") ? 2 : (m.kind == "var" ? 5 : 7);
+                        items.push_back(item(m.name, k, m.detail));
+                    }
+                    libHit = true;
+                    break;
+                }
+            if (!libHit)
             {
-                for (auto &m : methodList(typ)) items.push_back(item(m.substr(0, m.find('(')), 2, "func " + m));
-            }
-            else
-            {
-                // 类成员优先，类不认识就给所有类的成员 + 三种容器方法
-                if (!typ.empty() && d.members.count(typ))
-                    for (auto &m : d.members[typ]) items.push_back(item(m.name, m.kind == "func" ? 2 : 5, m.detail));
+                // 接收者的类型：变量表里查，查不到就当未知
+                std::string typ = vtyp;
+                if (typ == "array" || typ == "string" || typ == "str" || typ == "dict")
+                {
+                    for (auto &m : methodList(typ)) items.push_back(item(m.substr(0, m.find('(')), 2, "func " + m));
+                }
                 else
                 {
-                    for (auto &kv : d.members)
-                        for (auto &m : kv.second) items.push_back(item(m.name, m.kind == "func" ? 2 : 5, m.detail));
-                    for (auto &t : {"array", "string", "dict"})
-                        for (auto &m : methodList(t)) items.push_back(item(m.substr(0, m.find('(')), 2, "func " + m));
+                    // 类成员优先，类不认识就给所有类的成员 + 三种容器方法
+                    if (!typ.empty() && d.members.count(typ))
+                        for (auto &m : d.members[typ]) items.push_back(item(m.name, m.kind == "func" ? 2 : 5, m.detail));
+                    else
+                    {
+                        for (auto &kv : d.members)
+                            for (auto &m : kv.second) items.push_back(item(m.name, m.kind == "func" ? 2 : 5, m.detail));
+                        for (auto &t : {"array", "string", "dict"})
+                            for (auto &m : methodList(t)) items.push_back(item(m.substr(0, m.find('(')), 2, "func " + m));
+                    }
                 }
             }
         }
@@ -1037,7 +1236,7 @@ static int lspRun(int argc, char **argv)
             int C = pos && pos->get("character") ? (int)pos->get("character")->n : 0;
             std::string text = docs.count(u) ? docs[u] : std::string();
             if (method == "textDocument/completion")
-                reply("{\"isIncomplete\":false,\"items\":" + lsp::completion(text, L, C) + "}");
+                reply("{\"isIncomplete\":false,\"items\":" + lsp::completion(text, L, C, u) + "}");
             else if (method == "textDocument/hover")
                 reply(lsp::hover(text, L, C));
             else if (method == "textDocument/definition")

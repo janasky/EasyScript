@@ -127,9 +127,10 @@ const BUILTINS = [
 ];
 
 const LIB_MODULES = [
-  'algo', 'array', 'bitset', 'codec', 'csv', 'data', 'date', 'deque', 'dict', 'fmt', 'game', 'hash',
-  'heap', 'ini', 'io', 'json', 'list', 'log', 'mat', 'math', 'num', 'path', 'queue', 'rand', 'regex',
-  'set', 'stack', 'stats', 'store', 'str', 'sys', 'table', 'test', 'text', 'time', 'uuid', 'window'
+  'algo', 'array', 'bitset', 'cli', 'codec', 'cron', 'csv', 'data', 'date', 'deque', 'diff', 'dict',
+  'fmt', 'game', 'graph', 'hash', 'heap', 'ini', 'io', 'json', 'list', 'log', 'lru', 'mat', 'math',
+  'num', 'path', 'pretty', 'queue', 'rand', 'regex', 'semver', 'set', 'stack', 'stats', 'store',
+  'str', 'sys', 'table', 'term', 'test', 'text', 'time', 'toml', 'trie', 'uuid', 'window'
 ];
 
 // 内建容器的方法签名：array / string / dict 变量敲 . 之后直接给这些
@@ -278,23 +279,34 @@ function resolvePkgFile(raw) {
   return null;
 }
 
-// 路径规则跟 esc 一致：绝对路径直接认；pkg: 走 ~/.esc/pkg；否则依次试 workspace 根、当前文件目录、以及各自的 lib/
+// 路径规则跟 esc 一致：绝对路径直接认；pkg: 走 ~/.esc/pkg；否则依次试 workspace 根、当前文件目录
+// 及其往上几级、解释器附近、~/.esc 与 ~/.esc/lib，以及各自的 lib/
 function resolveImportFile(doc, raw) {
   if (!raw) return null;
   const norm = raw.replace(/\\/g, '/');
   if (/^pkg:/i.test(norm.trim())) return resolvePkgFile(norm.trim());
   const roots = [];
   for (const f of vscode.workspace.workspaceFolders || []) roots.push(f.uri.fsPath);
-  roots.push(path.dirname(doc.uri.fsPath));
+  // 当前文件目录 + 往上 5 级：脚本在 test/、examples/ 这类子目录里也能找到仓库根的 lib/
+  let d = path.dirname(doc.uri.fsPath);
+  for (let up = 0; up < 6 && d; up++) {
+    roots.push(d);
+    const parent = path.dirname(d);
+    if (!parent || parent === d) break;
+    d = parent;
+  }
   // 解释器附近和用户级库目录：工作区不在仓库根时（比如只打开了脚本目录），靠这两处找到 lib/
   const exe = escExe();
   if (exe && path.isAbsolute(exe)) {
-    const d = path.dirname(exe);
-    roots.push(d);
-    roots.push(path.dirname(d));
+    const d2 = path.dirname(exe);
+    roots.push(d2);
+    roots.push(path.dirname(d2));
   }
-  const home = os.homedir ? os.homedir() : '';
-  if (home) roots.push(path.join(home, '.esc'));
+  const home = os.homedir ? os.homedir() : (process.env.USERPROFILE || process.env.HOME || '');
+  if (home) {
+    roots.push(path.join(home, '.esc'));
+    roots.push(path.join(home, '.esc', 'lib'));
+  }
   const cands = [];
   if (path.isAbsolute(norm)) cands.push(norm);
   else for (const r of roots) { cands.push(path.join(r, norm)); cands.push(path.join(r, 'lib', norm)); }
@@ -348,8 +360,9 @@ function moduleExports(file) {
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return []; }
   const all = scanTopLevel(text.split(/\r?\n/));
-  // 模块写了 export 就只公开 export 的那部分（和 esc 的 moduleHasExports 一致）
-  const list = all.some(s => s.exported) ? all.filter(s => s.exported) : all;
+  // 模块写了 export 就只公开 export 的那部分（和 esc 的 moduleHasExports 一致）；
+  // 没写 export 时按约定跳过 `_` 开头的内部名字，免得补全里全是 _helper
+  const list = all.some(s => s.exported) ? all.filter(s => s.exported) : all.filter(s => s.name[0] !== '_');
   exportCache.set(file, { mtime: st.mtimeMs, list });
   return list;
 }
@@ -1104,9 +1117,9 @@ function activate(context) {
               mods.push({ file, list: moduleExports(file) });
             }
             for (const s of namespaceMembers(doc, owner)) mods.push({ file: '', list: [Object.assign({}, s, { detail: s.detail, extra: 'namespace ' + owner })] });
-            // 兜底：import 没写全/路径没解析到时，名字等于某个内置库就直接补那个库
-            if (!mods.length && LIB_MODULES.indexOf(owner) >= 0) {
-              const f = resolveImportFile(doc, 'lib/' + owner + '.esc');
+            // 兜底：import 没写全/路径没解析到时，名字能对上某个库文件就直接补那个库
+            if (!mods.length) {
+              const f = resolveImportFile(doc, 'lib/' + owner + '.esc') || resolveImportFile(doc, owner + '.esc') || resolveImportFile(doc, owner);
               if (f) mods.push({ file: f, list: moduleExports(f) });
             }
 
@@ -1122,7 +1135,7 @@ function activate(context) {
             // 一条都没有时别静默：说明是哪种原因
             if (!items.length) {
               if (tried.length) items.push(noteItem('找不到模块文件 ' + tried.slice(0, 3).join('、') + '（检查 import 路径，或把文件放到工作区的 lib/ 下）'));
-              else if (LIB_MODULES.indexOf(owner) >= 0) items.push(noteItem('没找到 lib/' + owner + '.esc（这个扩展正在运行，但工作区里没有这个库文件）'));
+              else if (LIB_MODULES.indexOf(owner) >= 0) items.push(noteItem('没找到 lib/' + owner + '.esc（工作区里没有这个库文件，补全只靠文件名猜不到内容）'));
             }
             return items;
           }

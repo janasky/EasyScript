@@ -12,6 +12,15 @@
 - 想整套换：命令面板 `Preferences: File Icon Theme` → `EasyScript Icons`。
 - 扩展 0.9.31 → **0.9.32**。
 
+**`库名.` 现在有补全了**
+
+- 写完 `import "../lib/str.esc" as s`，敲 `s.` 就列出 str 库里所有公开函数、类和常量
+  （自动跳过内部 `_` 前缀的；库里写了 `export` 就只列导出的）。
+- 没有 `as` 的 `import lib/math.esc` 用文件名当命名空间，`math.` 一样能用。
+- 路径解析跟运行时同一套：文档所在目录往上 4 级 → `lib/` → 当前目录 → `$ESC_LIB` / `~/.esc` / `pkg:`。
+- 同名的变量优先（`array s = {}` 之后 `s.` 给数组方法，不是库函数）。
+- `import` 语句本身在普通补全里也修好了：以前名字取成空串，现在能正确给出命名空间名。
+
 ## 0.60.0 — 2026-12-19
 
 **标准库一次加十个：cli、term、graph、trie、lru、semver、pretty、diff、toml、cron**
