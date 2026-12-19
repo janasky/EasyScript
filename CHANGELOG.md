@@ -2,6 +2,30 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.58.2 — 2026-12-19
+
+**六项语法糖 + 格式化器冒号修正**
+
+- **`[` 也是字面量括号**：`[1, 2, 3]`、`[]` 和 `{1, 2, 3}`、`{}` 等价；字典也能写 `["a": 1]`，
+  并且自动获得 `[x * 2 for x in xs]`、`[k: v for k, v in d]` 这两种推导式形式。
+  支撑改动：`parsePrimary` 的括号分支参数化成 `sqLit` / `closeTok`；`isDictAhead()` 原来遇到 `]`
+  只 `depth--` 不判断 `depth == 0`，扫描会越过字面量边界、把 `[1, 2, 3]` 误判成字典，现改为三分支统一。
+- **函数表达式体**：`func dbl(int x) -> int x * 2`、`func fact(int n) -> int n <= 1 ? 1 : n * fact(n - 1)`，
+  lambda 同样适用（`func(v) -> int v * 10`）。实现是把表达式录成 `return <表达式>` 再走普通函数体的重放路径。
+- **对象字段解构**：`{name, age} = p` 直接按字段取值，字段不存在报 `unknown field 字段名`；
+  `var {name: nm} = p` 换名字照旧。`bindDestrPat` / `bindDestrPatAt` 新增 `TAG_OBJ` 分支，
+  声明态的类型检查放宽到 `TAG_OBJ` / `TAG_ARRAY`。
+- **扩展方法**：`func (array<int> xs) total() { ... }` 给已有类型加方法，第一个括号里的变量就是 `self`
+  （第 0 个形参）。`array` / `dict` / `str` / `chr` / `int` / `float` / `decimal` / 类名 / 结构体名都能当接收者，
+  `array<int>` 的泛型参数只为读着清楚、会被忽略。内建方法优先，`.total()` 这种未知名才落到扩展表；
+  `applyArrayMethod` / `applyStrMethod` / `applyDictMethod` 三处报错前都会先试扩展，所以内建路径不会抢掉自定义方法。
+- **`switch` 免括号**：`switch x { ... }` 与 `switch (x) { ... }` 等价，语句式、表达式式都一样。
+- **修 `--fmt` 对 `[...]` 字典不补空格**：`["x":1]` 原来保持紧凑（`inBracket > 0` 就跳过），现在方括号里
+  键是字符串字面量时照样补空格 → `["x": 1]`；切片 `a[1:3]`、`a[st:en]` 仍不动。
+- 配套：`test\sugar058.esc` + baseline（含 `[]` 字面量、跨行 `[`、`[...sp, 9]`、三种推导式、
+  表达式体函数与 lambda、自递归表达式体、对象解构换名、`switch` 两种形式、数组/字符串/类/字典四类扩展方法），
+  README 各章节补示例。
+
 ## 0.58.1 — 2026-12-18
 
 **label / goto + defer 块修复**

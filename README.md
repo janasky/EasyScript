@@ -169,7 +169,7 @@ EasyScript/
 ├─ lsp/            语言服务器冒烟测试（test-lsp.ps1 / test-lsp.sh）
 ├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
-├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.27.vsix
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.28.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
 └─ run_all.ps1     真正的跑测逻辑，结果写 _run\
 ```
@@ -376,8 +376,8 @@ f"{{字面量花括号}}"          # 两个花括号 = 一个花括号
 r"原样 \n 不转义"           # r-string：反斜杠不处理（写正则、Windows 路径方便）
 true  false               # 布尔字面量：内部还是 1/0（bool 就是 int 的别名），打印成 true/false
 
-{1, 2, 3}                 # 数组字面量
-{"a": 1}                  # 字典字面量
+{1, 2, 3}   [1, 2, 3]    # 数组字面量（花括号、方括号都行）
+{"a": 1}     ["a": 1]     # 字典字面量，空数组写 [] 或 {}
 ```
 
 ### 整数不封顶
@@ -964,6 +964,13 @@ print(grade(59), grade(60), grade(100), grade(101))   # fail pass pass ?
 
 `switch` 是语句；要拿值就用下面的 `match`。
 
+括号可省（0.58.2）：`switch x { ... }` 和 `switch (x) { ... }` 等价，语句式和表达式式都一样。
+
+```esc
+switch n { case 1: print("one") case 2: print("two") default: print("?") }
+print(switch n { case 1: "one" case 2: "two" default: "?" })
+```
+
 ### match
 
 `match 值 { 模式: 表达式 ... }` 当表达式用，整个 `match` 的值就是命中那一臂的表达式值。
@@ -1170,6 +1177,12 @@ func check(v) -> void {            # void：明确不返回值
 `->` 后面能写 `int` `float` `chr` `str` `array` `dict` `ptr` `void`、类名/结构体名、`func`，以及 `{int, str}` 这种多返回值写法：
 
 ```esc
+# 函数体只有一个表达式时，可以不写花括号，直接在 -> 类型后面跟表达式（0.58.2 起）
+func dbl(int x) -> int x * 2
+func fact(int n) -> int n <= 1 ? 1 : n * fact(n - 1)
+func pick(array<int> xs) -> int xs[0]
+print(dbl(21), fact(5), pick([7, 8]))          # 42 120 7
+
 func isBig(int n) -> bool { return n > 10 }   # -> bool：真的变成 true/false，打印也是 true/false
 print(isBig(20), isBig(3))                    # true false
 
@@ -1266,6 +1279,14 @@ lambda：`func (x) { return x * 2 }` 是表达式，可以直接当参数：
 
 ```esc
 print({1, 2, 3}.map(func(x) { return x * x }))
+```
+
+lambda 也能只写表达式（0.58.2）：`func(x) -> int x * x` 等价于 `func(x) -> int { return x * x }`。
+
+```esc
+print([1, 2, 3].map(func(v) -> int v * 10))    # [10, 20, 30]
+let sq = func(v) -> int v * v
+print(sq(7))                                    # 49
 ```
 
 也可以存进变量再调：
@@ -1929,6 +1950,39 @@ Counter c = Counter()
 var fn = c.add
 print(fn(10), c.n)    # 10 10
 ```
+
+### 扩展方法（0.58.2）
+
+给已有类型加方法，不用改类型本身：`func (类型 变量名) 方法名(...)` —— 第一个括号里是「给谁加」，
+括号里的变量名就是方法体里的 `self`（第 0 个形参，写别的名字也一样）。
+
+```esc
+class P {
+    str name
+    int age
+    init func(str n, int a) { name = n; age = a }
+}
+var p = P("ann", 9)
+
+func (array<int> xs) total() -> int {         # 给数组加 total()
+    int s = 0
+    foreach v in xs { s += v }
+    return s
+}
+func (str s) shout() -> str { return s.upper() + "!" }
+
+func (array<int> xs) scaled(int k) -> array { return xs.map(func(v) -> int v * k) }
+func (P p) label() -> str { return f"{p.name}/{p.age}" }
+
+print([1, 2, 3].total())        # 6
+print([1, 2].scaled(2))         # [2, 4]
+print("hi".shout())             # HI!
+print(p.label())                # ann/9
+```
+
+类型名写 `array` / `array<int>` 都行（泛型参数只是为了读着清楚，`<...>` 会被忽略），
+`dict` `str` `chr` `int` `float` `decimal`、类名、结构体名都能当接收者。
+内建方法名优先：给数组加 `push` 不会盖掉原来的 `push`。
 
 ### 类属性（getter / setter）
 
@@ -2713,6 +2767,18 @@ int {n} = {"n": 7}
 print(n + 1)                     # 8
 
 let {port} = {"host": "x"}       # dict has no key port
+```
+
+**对象字段解构**（0.58.2 起）：右边是类 / 结构体的实例时，`{字段名}` 直接按字段取值；
+可以 `键: 新名` 换名字，字段不存在会报 `unknown field`。
+
+```esc
+class P { P(str n, int a) { this.name = n; this.age = a } }
+var p = P("ann", 9)
+let {name, age} = p
+print(name, age)                 # ann 9
+let {name: nm} = p               # 换名字
+print(nm)                        # ann
 ```
 
 ### 内置函数

@@ -1860,6 +1860,11 @@ void Parser::prescanFuncs()
 bool Parser::funcStartsDef()
 {
     if (current.type != TOK_FUNC) return false;
+    {
+        // func (重复类型 xs) 方法名 —— 扩展方法定义，不是函数值声明
+        std::string et, en;
+        if (extMethodAhead(et, en)) return true;
+    }
     Lexer::Snap s = lex.snapshot();
     Token t = current;
     markRecord();
@@ -1891,9 +1896,103 @@ bool Parser::funcStartsDef()
     return isDef;
 }
 
+// func (array<int> xs) total(...) / func (Point p) len(...)：扩展方法的前缀
+// 判定条件：func ( <类型> <变量名> ) <方法名> —— lambda 的 ')' 后面跟的是 -> 或 {，不会误判
+bool Parser::extMethodAhead(std::string &typeName, std::string &selfName)
+{
+    if (current.type != TOK_FUNC) return false;
+    Lexer::Snap s = lex.snapshot();
+    Token t = current;
+    markRecord();
+    advance();   // func
+    bool ok = false;
+    std::string ty, sn;
+    if (current.type == TOK_LPAREN)
+    {
+        advance();
+        if (current.type == TOK_LET || current.type == TOK_VAR || current.type == TOK_INT ||
+            current.type == TOK_FLOAT || current.type == TOK_STR || current.type == TOK_CHR ||
+            current.type == TOK_ARRAY || current.type == TOK_DICT || current.type == TOK_PTR ||
+            current.type == TOK_FUNC)
+        {
+            ty = kwTokenName(current.type);
+            advance();
+            if (current.type == TOK_LT) ty += eatTypeArgsSuffix();
+        }
+        else if (current.type == TOK_IDENT)
+        {
+            ty = current.strVal;
+            advance();
+            if (current.type == TOK_LT) ty += eatTypeArgsSuffix();
+            if (current.type == TOK_DOT) ty += scanClassPath();   // geo.Vec
+        }
+        if (!ty.empty() && current.type == TOK_IDENT)
+        {
+            sn = current.strVal;
+            advance();
+            if (current.type == TOK_RPAREN)
+            {
+                advance();
+                ok = (current.type == TOK_IDENT);   // 括号后面是方法名
+            }
+        }
+    }
+    lex.restore(s);
+    current = t;
+    rollbackRecord();
+    if (ok) { typeName = ty; selfName = sn; }
+    return ok;
+}
+
+// 类型名归一：array<int> → array，Box<int> → Box。扩展方法按这个键查
+static std::string extBaseType(const std::string &t)
+{
+    size_t p = t.find('<');
+    return (p == std::string::npos) ? t : t.substr(0, p);
+}
+
+// 方法表里没有这个成员时，按下标 0 是「自己」去调扩展函数
+// 写成自由函数是因为 applyArrayMethod / applyStrMethod / applyDictMethod 也都是自由函数
+bool callExtFn(const std::string &tname, const std::string &meth, Variant *self,
+               std::vector<Variant> &args, Variant &out)
+{
+    if (!self) return false;
+    auto ti = g_extMethods.find(extBaseType(tname));
+    if (ti == g_extMethods.end()) return false;
+    auto mi = ti->second.find(meth);
+    if (mi == ti->second.end()) return false;
+    std::vector<Variant> a2;
+    a2.reserve(args.size() + 1);
+    a2.push_back(*self);
+    for (size_t i = 0; i < args.size(); i++) a2.push_back(args[i]);
+    bool found = false;
+    out = callFuncByName(mi->second, a2, found);
+    return found;
+}
+
+bool Parser::callExtMethod(const std::string &tname, const std::string &meth, Variant *self,
+                           std::vector<Variant> &args, Variant &out)
+{
+    return callExtFn(tname, meth, self, args, out);
+}
+
 void Parser::parseFunc(std::string namePrefix)
 {
+    std::string extTy, extSn;
+    const bool isExt = extMethodAhead(extTy, extSn);   // 先判形态：extMethodAhead 要求当前是 func
     advance();   // 吃掉 func
+    if (isExt && current.type == TOK_LPAREN)
+    {
+        // 扩展方法：func (array<int> xs) total(...) —— 把 xs 当第 0 个形参
+        advance();                                  // (
+        advance();                                  // 类型（关键字或类名）
+        if (current.type == TOK_LT) eatTypeArgsSuffix();
+        advance();                                  // this 名
+        advance();                                  // )
+        extDeclType = extTy;
+        extSelfName = extSn;
+        extSelfPending = true;
+    }
     if (current.type != TOK_IDENT)
     {
         perr("need a func name after func\n");
@@ -1919,6 +2018,20 @@ void Parser::parseFunc(std::string namePrefix)
         return;
     }
     advance();
+
+    // 扩展方法的第一个形参就是前缀里写的那个「自己」
+    if (extSelfPending)
+    {
+        fd.params.push_back({TOK_LET, extSelfName});
+        fd.paramTypeName.push_back(extDeclType);
+        fd.byRef.push_back(false);
+        fd.paramNullable.push_back(0);
+        fd.hasDefault.push_back(false);
+        fd.defaults.push_back(Variant(0LL));
+        fd.defaultToks.push_back({});
+        fd.paramNames.push_back(extSelfName);
+        extSelfPending = false;
+    }
 
     // 参数：类型可写可不写
     while (current.type != TOK_RPAREN)
@@ -2109,12 +2222,10 @@ void Parser::parseFunc(std::string namePrefix)
         }
     }
 
-    if (current.type != TOK_LBRACE)
-    {
-        perr("need '{' for func body\n");
-        return;
-    }
-    advance();   // 吃掉 '{'
+    // 表达式体：func dbl(int x) -> int x * 2 等价于 { return x * 2 }
+    // 录成「return + 表达式」两段 token，调用时的重放路径和普通函数体完全一致
+    const bool exprBody = (current.type != TOK_LBRACE);
+    if (!exprBody) advance();   // 吃掉 '{'
 
     // 先把名字登记进 funcs，再录函数体：这样体内的自递归调用能解析到
     // 模块里的函数用「模块key#函数名」注册，避免不同模块同名函数互相覆盖
@@ -2133,6 +2244,12 @@ void Parser::parseFunc(std::string namePrefix)
     if (fdIdx == funcs.size()) { funcs.push_back(fd); fdIdx = funcs.size() - 1; }
     else { funcs[fdIdx] = fd; g_retPlans.erase(fdIdx); }   // 重定义：作废旧的 return 快路径计划
     noteExportName(plainName);
+    if (!extDeclType.empty())
+    {
+        // 扩展方法登记到「类型 → 方法名 → 函数名」表，调用时兜底查
+        g_extMethods[extBaseType(extDeclType)][plainName] = regName;
+        extDeclType.clear();
+    }
 
     // 函数体：只解析不执行，token 录下来，调用时重放
     bool savedExec = g_exec;
@@ -2144,7 +2261,26 @@ void Parser::parseFunc(std::string namePrefix)
     g_funcDepth++;          // 体内 return 合法
     g_loopDepth++;          // 体内的 break 在定义阶段也别报错（真跑的时候按实际深度走）
     g_switchDepth++;
-    parseBraceBody(false, false);
+    if (exprBody)
+    {
+        // 表达式体：手工塞一个 return，再把后面的表达式录进来
+        Token rt;
+        rt.type = TOK_RETURN;
+        rt.strVal = "return";
+        rt.line = current.line;
+        rt.col = current.col;
+        rt.srcId = current.srcId;
+        fd.body.push_back(rt);
+        parseExpr();
+        Token nt;
+        nt.type = TOK_NEWLINE;
+        nt.strVal = "\n";
+        nt.line = current.line;
+        nt.col = current.col;
+        nt.srcId = current.srcId;
+        fd.body.push_back(nt);
+    }
+    else parseBraceBody(false, false);
     g_switchDepth--;
     g_loopDepth--;
     g_funcDepth--;
@@ -5209,7 +5345,8 @@ void Parser::parseStmt()
                 perr("destructuring needs an array, got %s\n", toStr(dv).c_str());
                 return;
             }
-            if (pat.kind == 2 && dv.tag != Variant::TAG_DICT)
+            if (pat.kind == 2 && dv.tag != Variant::TAG_DICT && dv.tag != Variant::TAG_OBJ &&
+                dv.tag != Variant::TAG_ARRAY)
             {
                 perr("dict destructuring needs a dict, got %s\n", toStr(dv).c_str());
                 return;
@@ -6707,6 +6844,11 @@ Variant applyArrayMethod(const std::string &m, Variant *slot, std::vector<Varian
         return acc;
     }
 
+    if (g_exec)
+    {
+        Variant eo;
+        if (callExtFn("array", m, slot, args, eo)) { ok = true; return eo; }   // 用户挂的扩展方法
+    }
     if (g_exec) perr("unknown method .%s\n", m.c_str());
     ok = false;
     return Variant(0LL);
@@ -6987,6 +7129,10 @@ Variant applyStrMethod(const std::string &m, Variant *slot, std::vector<Variant>
         return Variant(out);
     }
 
+    {
+        Variant eo;
+        if (callExtFn("str", m, slot, args, eo)) { ok = true; return eo; }   // 用户挂的扩展方法
+    }
     if (g_exec) perr("unknown string method .%s\n", m.c_str());
     ok = false;
     return Variant(0LL);
@@ -7188,6 +7334,10 @@ Variant applyDictMethod(const std::string &m, Variant *slot, std::vector<Variant
         return callBuiltin(m, a2);
     }
 
+    {
+        Variant eo;
+        if (callExtFn("dict", m, slot, args, eo)) { ok = true; return eo; }   // 用户挂的扩展方法
+    }
     if (g_exec) perr("unknown dict method .%s\n", m.c_str());
     ok = false;
     return Variant(0LL);
@@ -8351,11 +8501,15 @@ static std::string fmtTidyCode(const std::string &code)
                 }
             }
             if (i + 1 < code.size() && code[i + 1] == '=') { out += ":="; i += 2; continue; }
-            // 字典 {"a":1}、三元 a ? b : c 后面补一个空格；切片 a[1:3] 和块头 if x: 不动
+            // 字典 {"a":1} / ["a":1]、三元 a ? b : c 后面补一个空格；
+            // 切片 a[1:3]、a[st:en] 和块头 if x: 不动。方括号里只有字符串键才补空格
+            // （["x": 1] 是字典，a[st:en] 是切片，靠前面的引号区分）
+            const bool strKeyInBracket = (inBracket > 0 && !out.empty() &&
+                                          (out.back() == '"' || out.back() == '\''));
             out += ':';
             i++;
             while (i < code.size() && code[i] == ' ') i++;
-            if (i < code.size() && inBracket == 0 && code[i] != '\n') out += ' ';
+            if (i < code.size() && (inBracket == 0 || strKeyInBracket) && code[i] != '\n') out += ' ';
             continue;
         }
         if (c == '[') { inBracket++; out += c; i++; continue; }
@@ -8653,7 +8807,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.58.1";
+static const char *ESC_VERSION = "0.58.2";
 
 static void printUsage()
 {

@@ -1,0 +1,57 @@
+// 0.58.2 语法糖：[] 字面量 / 表达式体函数 / 对象字段解构 / switch 免括号 / 扩展方法
+
+// [] 和 {} 都是数组字面量，方括号也能写字典
+array<int> a = [3, 1, 2]
+print(a, len(a))
+print([])
+dict<str,int> d = ["x": 1, "y": 2]
+print(d["x"] + d["y"])
+print([...a, 9])
+print([x * x for x in 0..4])
+print([x for x in 1..10 if x % 2 == 0])
+print([k: v * 10 for k, v in d])
+print([[1, 2], [3]])
+print(a[1:3], a[-1])
+
+// 函数体直接写表达式
+func dbl(int x) -> int x * 2
+func add(int a, int b) -> int a + b
+func tag(str s) -> str "<" + s + ">"
+print(dbl(4), add(2, 3), tag("e"))
+
+// 对象字段解构：{name, age} = p / var {name: nm} = p
+class P {
+  str name = "ann"
+  int age = 9
+}
+P p = P()
+str name = ""
+int age = 0
+{name, age} = p
+print(name, age)
+var {name: nm, age: ag} = p
+print(nm, ag)
+
+// switch 不写括号
+int n = 2
+print(switch n { case 1: "one"  case 2: "two"  default: "?" })
+switch n { case 2: print("stmt two")  default: print("?") }
+
+// 扩展方法：给已有类型挂方法，第一个形参就是「自己」
+func (array<int> xs) total() -> int {
+  int s = 0
+  foreach v in xs { s = s + v }
+  return s
+}
+func (array<int> xs) scaled(int k) -> array<int> xs.map(x => x * k)
+func (str s) shout() -> str s.upper() + "!"
+func (P o) label() -> str o.name + "/" + str(o.age)
+print([1, 2, 3].total())
+print([1, 2, 3].scaled(2))
+print("hi".shout())
+print(p.label())
+
+// lambda 也行表达式体：func(v) -> int v * 10
+print([1, 2, 3].map(func(v) -> int v * 10))
+// 方括号字典经 --fmt 后冒号照样补空格（见 fmt 回归）
+print(len(["k": 1]))

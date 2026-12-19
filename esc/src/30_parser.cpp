@@ -58,6 +58,10 @@ static void scanBlockLabels(const std::vector<Token> &toks, std::map<std::string
 
 class Parser;
 
+// 扩展方法表：类型名 → 方法名 → 实现它的普通函数名
+// func (array<int> xs) total() -> int { ... } 注册成 array → total → "total"
+std::map<std::string, std::map<std::string, std::string>> g_extMethods;
+
 // 顶层（流式解析）没有整块 token，只能拿词法位置来跳：从头扫一遍源码记 label 的位置再回到原处。
 static void scanSourceLabels(Parser &p, std::map<std::string, size_t> &out);
 
@@ -131,6 +135,13 @@ public:
     std::string eatTypeArgsSuffix();                // 类型位置上的 <int> / <str, T>：读成串并吃掉
     std::string parseTypeDesc();                    // 把当前类型写法读成字符串：T / array<T> / int
     bool funcStartsDef();                           // 当前 TOK_FUNC 是定义（func f()）还是类型声明（funcref cb）
+    // func (array<int> xs) total(...) / func (Point p) len()：给已有类型挂方法
+    bool extMethodAhead(std::string &typeName, std::string &selfName);
+    bool callExtMethod(const std::string &tname, const std::string &meth, Variant *self,
+                       std::vector<Variant> &args, Variant &out);
+    std::string extDeclType;    // 前缀里写的类型（原样，如 array<int>）
+    std::string extSelfName;    // 前缀里的 this 名
+    bool extSelfPending = false;
     Variant parseLambda();
     Variant parseLimit();
     void parseDefFunc();
@@ -239,10 +250,9 @@ bool Parser::isDictAhead()
     while (current.type != TOK_EOF)
     {
         if (current.type == TOK_LPAREN || current.type == TOK_LBRACK || current.type == TOK_LBRACE) depth++;
-        else if (current.type == TOK_RPAREN || current.type == TOK_RBRACK) depth--;
-        else if (current.type == TOK_RBRACE)
+        else if (current.type == TOK_RPAREN || current.type == TOK_RBRACK || current.type == TOK_RBRACE)
         {
-            if (depth == 0) break;
+            if (depth == 0) break;   // 顶层收尾（} 或 ]）就是字面量结束，别再往外扫
             depth--;
         }
         else if (depth == 0)
@@ -347,8 +357,37 @@ Variant Parser::parseLambda()
 
     if (current.type != TOK_LBRACE)
     {
-        perr("need '{' for lambda body\n");
-        return Variant(0LL);
+        // 表达式体：func(v) -> int v * 2 —— 录一段 return <表达式> 代替花括号体
+        bool savedExec = g_exec;
+        bool savedRec = lex.recording;
+        g_exec = false;
+        lex.recFrames.push_back(&fd.body);
+        lex.recording = true;
+        Token rt;
+        rt.type = TOK_RETURN;
+        rt.strVal = "return";
+        fd.body.push_back(rt);
+        parseExpr();
+        Token nl;
+        nl.type = TOK_NEWLINE;
+        nl.strVal = "\n";
+        fd.body.push_back(nl);
+        lex.recFrames.pop_back();
+        lex.recording = savedRec;
+        g_exec = savedExec;
+        if (g_exec)
+        {
+            auto capOne = [&](Var &x) {
+                if (fd.capBox.find(x.name) != fd.capBox.end()) return;
+                if (!x.box) x.box = std::make_shared<Variant>(x.val);
+                fd.capBox[x.name] = x.box;
+            };
+            for (int f = (int)frames.size() - 1; f >= 0; f--)
+                for (auto &x : frames[f]) capOne(x);
+            for (auto &x : scope) capOne(x);
+        }
+        funcs.push_back(fd);
+        return Variant::makeFunc(fd.name);
     }
     advance();
 
@@ -2500,22 +2539,19 @@ static bool typePatternHit(const Variant &v, const std::string &t)
 Variant Parser::parseSwitchExpr()
 {
     advance();   // switch
-    if (current.type != TOK_LPAREN)
-    {
-        perr("need '(' after switch\n");
-        return Variant::makeNull();
-    }
-    advance();
+    // 括号可省：switch (x) { ... } 和 switch x { ... } 都行
+    const bool paren = (current.type == TOK_LPAREN);
+    if (paren) advance();
     bool outer = g_exec;
     // 条件按外层 g_exec 解析：以前这里强开 true，导致预扫描函数体时
     // switch (参数) 被当成「真的在执行」，参数还没进帧，白报一条 undefined var
     Variant sw = parseExpr();
-    if (current.type != TOK_RPAREN)
+    if (paren && current.type != TOK_RPAREN)
     {
         perr("need ')' after switch subject\n");
         return Variant::makeNull();
     }
-    advance();
+    if (paren) advance();
     if (current.type != TOK_LBRACE)
     {
         perr("need '{' after switch subject\n");
@@ -3082,12 +3118,16 @@ Variant Parser::parseAtom()
         else advance();
         return v;
     }
-    if (current.type == TOK_LBRACE)
+    // {1, 2, 3} 和 [1, 2, 3] 都是数组字面量，{"a": 1} 和 ["a": 1] 都是字典字面量。
+    // [] 这一支留着是因为索引用 a[i]、花括号又兼代码块，[] 读起来更像别的语言。
+    if (current.type == TOK_LBRACE || current.type == TOK_LBRACK)
     {
+        const bool sqLit = (current.type == TOK_LBRACK);   // 方括号写法
+        const TokenType closeTok = sqLit ? TOK_RBRACK : TOK_RBRACE;
         advance();
         skipNewlines();   // 字面量可以跨行写
-        // 空 {}：既是空数组也是空字典，按数组算
-        if (current.type == TOK_RBRACE) { advance(); return Variant(ArrayT{}); }
+        // 空 {} / []：既是空数组也是空字典，按数组算
+        if (current.type == closeTok) { advance(); return Variant(ArrayT{}); }
 
         // {"a": 1, "b": 2} / {name: 1} / {1: "a"} —— 字典字面量
         // 但 {k: v for k, v in d} 是字典推导式：顶层出现 for 就交给下面的推导式块
@@ -3119,7 +3159,7 @@ Variant Parser::parseAtom()
         {
             DictT d;
             bool hasStrKey = false, hasNumKey = false;
-            while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+            while (current.type != closeTok && current.type != TOK_EOF)
             {
                 skipNewlines();
                 // {...d}：把 d 的键值全并进来（写在前面的先铺，后面的覆盖它）
@@ -3165,8 +3205,8 @@ Variant Parser::parseAtom()
                 break;
             }
             skipNewlines();
-            if (current.type == TOK_RBRACE) advance();
-            else perr("missing } in dict literal\n");
+            if (current.type == closeTok) advance();
+            else perr(sqLit ? "missing ] in dict literal\n" : "missing } in dict literal\n");
             d.keyKind = (hasStrKey && hasNumKey) ? 2 : (hasNumKey ? 1 : 0);
             return Variant::makeDict(std::move(d));
         }
@@ -3279,7 +3319,7 @@ Variant Parser::parseAtom()
                     lex.recFrames.pop_back();
                     skipNewlines();
                 }
-                if (current.type == TOK_RBRACE) advance();
+                if (current.type == closeTok) advance();
                 ArrayT couts;
                 DictT cdouts;
                 // 单变量：a 就是元素；两个变量：a = 下标/键，b = 值
@@ -3341,10 +3381,10 @@ Variant Parser::parseAtom()
         bool allSpreadDict = true;    // 展开的全是字典（且没有普通项）就按字典返回
         bool sawNormal = false;       // 有没有普通元素（有就不是纯展开）
         DictT sdAcc;
-        while (current.type != TOK_RBRACE && current.type != TOK_EOF)
+        while (current.type != closeTok && current.type != TOK_EOF)
         {
             skipNewlines();
-            if (current.type == TOK_RBRACE) break;
+            if (current.type == closeTok) break;
             // {...a, 3}：把 a 的元素摊进来（数组 / 字典键值 / 字符串字符）
             // 若整个字面量只有 {...d} 这种纯字典展开，最后按字典给你（见循环后的判定）
             if (current.type == TOK_ELLIPSIS)
@@ -3387,8 +3427,8 @@ Variant Parser::parseAtom()
             break;
         }
         skipNewlines();
-        if (current.type == TOK_RBRACE) advance();
-        else perr("missing }\n");
+        if (current.type == closeTok) advance();
+        else perr(sqLit ? "missing ]\n" : "missing }\n");
         // {...a, ...b}：纯粹由字典拼出来的，直接给字典（后铺的覆盖先铺的）
         if (!sawNormal && spreadCount > 0 && allSpreadDict)
             return Variant::makeDict(std::move(sdAcc));
@@ -4847,6 +4887,17 @@ void Parser::bindDestrPat(const DestrPat &p, const Variant &src)
             bindDestrPat(p.pairs[i].second, (i < arr.size()) ? arr[i] : Variant::makeNull());
         return;
     }
+    // {name, age} = p：类/结构体实例按字段名取
+    if (src.tag == Variant::TAG_OBJ)
+    {
+        Variant tmp = src;
+        for (auto &kv : p.pairs)
+        {
+            Variant *fp = elemRef(&tmp, Variant(kv.first), false);
+            bindDestrPat(kv.second, fp ? *fp : Variant::makeNull());
+        }
+        return;
+    }
     for (auto &kv : p.pairs)
     {
         auto it = dd->find(kv.first);
@@ -4884,6 +4935,17 @@ void Parser::bindDestrPatAt(const DestrPat &p, const Variant &src)
         const ArrayT &arr = arrOf(src);
         for (size_t i = 0; i < p.pairs.size(); i++)
             bindDestrPatAt(p.pairs[i].second, (i < arr.size()) ? arr[i] : Variant::makeNull());
+        return;
+    }
+    // {name, age} = p：类/结构体实例按字段名取
+    if (src.tag == Variant::TAG_OBJ)
+    {
+        Variant tmp = src;
+        for (auto &kv : p.pairs)
+        {
+            Variant *fp = elemRef(&tmp, Variant(kv.first), false);
+            bindDestrPatAt(kv.second, fp ? *fp : Variant::makeNull());
+        }
         return;
     }
     for (auto &kv : p.pairs)
@@ -6152,6 +6214,11 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
         Variant r = callMethodOn(cls, m, slot, args, found, &argSlots, anyNamed ? &given : nullptr);
         if (!found)
         {
+            // 类上没有这个方法：试试用户挂上去的扩展方法
+            if (callExtMethod(cls, m, slot, args, r)) found = true;
+        }
+        if (!found)
+        {
             perr("%s has no method %s\n", cls.c_str(), m.c_str());
             return Variant(0LL);
         }
@@ -6186,6 +6253,17 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
                 res = applyStrMethod(m, slot, args, ok);
             else
                 res = applyArrayMethod(m, slot, args, ok);
+            // 内建方法都没有：试扩展方法（func (array<int> xs) total() ...）
+            if (!ok && slot)
+            {
+                static const std::map<int, std::string> kNm = {
+                    {Variant::TAG_ARRAY, "array"}, {Variant::TAG_DICT, "dict"},
+                    {Variant::TAG_STR, "str"}, {Variant::TAG_CHR, "chr"},
+                    {Variant::TAG_INT, "int"}, {Variant::TAG_FLOAT, "float"},
+                    {Variant::TAG_BIG, "int"}, {Variant::TAG_DEC, "decimal"}};
+                auto ni = kNm.find((int)slot->tag);
+                if (ni != kNm.end() && callExtMethod(ni->second, m, slot, args, res)) ok = true;
+            }
         }
     }
     if (root && root != slot) *root = *slot;   // 改过的容器同步回根槽（a.b.push(x) 才改得到字段）
