@@ -6295,8 +6295,31 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
         auto it = d.find(m);
         if (it != d.end() && it->second.tag == Variant::TAG_FUNC)
         {
+            std::string fnm = std::get<std::string>(it->second.data);
+            // 命名实参：ns.f(b = 2) 也要按目标函数的形参名重排，否则会被当位置实参塞进去
+            std::vector<char> fgiven;
+            if (anyNamed)
+            {
+                std::vector<std::string> pnames;
+                for (size_t fi = 0; fi < funcs.size(); fi++)
+                    if (funcs[fi].name == fnm)
+                    {
+                        pnames = funcs[fi].paramNames;
+                        if (pnames.empty())
+                            for (size_t pi = 0; pi < funcs[fi].params.size(); pi++)
+                                pnames.push_back(funcs[fi].params[pi].second);
+                        break;
+                    }
+                if (pnames.empty())
+                {
+                    perr("%s does not take named arguments\n", m.c_str());
+                    return Variant();
+                }
+                if (!arrangeNamedArgs(m, pnames, args, namedArgs, fgiven, &argSlots, &namedSlots))
+                    return Variant();
+            }
             bool found = false;
-            res = callFuncByName(std::get<std::string>(it->second.data), args, found);
+            res = callFuncByName(fnm, args, found, anyNamed ? &fgiven : nullptr);
             if (!found)
                 perr("no such func %s\n", m.c_str());
             g_methodCall = false;

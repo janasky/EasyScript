@@ -2,6 +2,39 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.60.6 — 2026-12-19
+
+**`term.barCustom`：进度条六件事全可换**
+
+```esc
+# 模式 / 长度 / 宽度 / 满格字符 / 空格字符 / 尾巴
+term.barCustom(0.5, "barFit", 20, 30, "#", ".", "${int(0.5*100)}%")
+# ##########.................. 50%
+
+term.barCustom(0.5)                      # 全默认：bar 模式，20 格，█ 和 ░
+term.barCustom(0.3, "barColored", 10)    # 按 30%/50%/100% 上色
+term.barCustom(0.5, mode="barFit", width=24, full="#", half=".", label="50%")
+```
+
+| 参数 | 作用 |
+| --- | --- |
+| `pct` | 0..1 的进度（唯一必填） |
+| `mode` | `bar`（默认）/ `barFit` / `barColored`，大小写和 `barColor`/`barColord` 都认 |
+| `len` | `bar` 模式的条形格数，默认 20 |
+| `width` | `barFit` 模式的整行宽度（含尾巴），默认 30 |
+| `full` | 满格字符，默认 `█` |
+| `half` | 空格字符，默认 `░` |
+| `label` | 条后面的尾巴，直接写 f-string，空串表示什么都不加 |
+
+**修：`ns.func(...)` 里的命名实参被当位置实参**
+
+`import term` 之后 `term.kv(k="口", val=1, w=6)` 会静默错乱（拿到 `0 0`），
+只有顶层函数和类方法认命名实参。现在命名空间调用也按目标函数的形参名重排，缺的参数照常走默认值，
+参数名写错会明确报 `kv has no param named nope`。`callFuncByName` 增加 `given` 通道，
+「只有一个 return 表达式」的快路径在有空洞时自动让路。
+
+- 新增用例 `test/term_barcustom.esc`，回归 **226 例**。
+
 ## 0.60.5 — 2026-12-19
 
 **`term.bar` 的宽度可省略，另加定长版 `term.barFit`**

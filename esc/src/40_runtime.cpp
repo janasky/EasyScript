@@ -5797,7 +5797,8 @@ bool isFuncName(const std::string &nm)
     return false;
 }
 
-Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool &found)
+Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool &found,
+                       const std::vector<char> *given)
 {
     std::string nm = nm_;
     found = false;
@@ -5827,16 +5828,21 @@ Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool 
     const FuncDef &def = funcs[fidx];
 
     // 「只有一个 return 表达式」的函数：直接用实参算，不建帧、不逐 token 走
+    // given 里有空位（命名实参没给全）时不能走快路径，否则默认值会被当成 null 实参
+    bool anyMissing = false;
+    if (given)
+        for (size_t gi = 0; gi < given->size(); gi++)
+            if (!(*given)[gi]) { anyMissing = true; break; }
     {
         Variant fast;
-        if (tryFastReturn(fidx, def, args, fast))
+        if (!anyMissing && tryFastReturn(fidx, def, args, fast))
         {
             g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
             return fast;
         }
     }
 
-    std::vector<Var> fr = buildFrame(def, args);
+    std::vector<Var> fr = buildFrame(def, args, given);
     frames.push_back(std::move(fr));
     frameLevel.push_back(false);   // 函数帧
 
@@ -9171,7 +9177,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.60.5";
+static const char *ESC_VERSION = "0.60.6";
 
 static void printUsage()
 {

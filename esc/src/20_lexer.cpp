@@ -816,7 +816,7 @@ std::string resolveDollarInterp(const std::string &raw);
 
 // 内置函数分派 / 按名调函数（callBuiltin 里 sorted(arr, cmp) 要用，得先声明）
 bool isFuncName(const std::string &nm);
-Variant callFuncByName(const std::string &nm, std::vector<Variant> &args, bool &found);
+Variant callFuncByName(const std::string &nm, std::vector<Variant> &args, bool &found, const std::vector<char> *given = nullptr);
 
 // 比较器语义探测（bool 谓词 or 三路），定义在数组方法一节
 static bool cmpIsThreeWay(const std::string &fname, const ArrayT &arr);
@@ -4201,7 +4201,7 @@ Variant elemCopy(Variant &c, long long i, const std::string &name)
 }
 
 // 下面几个定义在 Parser 之后（要用到 execTokenBlock）
-Variant callFuncByName(const std::string &nm, std::vector<Variant> &args, bool &found);
+Variant callFuncByName(const std::string &nm, std::vector<Variant> &args, bool &found, const std::vector<char> *given);
 
 // 在 cls（含父类链）上调方法 m；selfSlot 指向对象本身，方法里改 this 会写回 *selfSlot
 Variant callMethodOn(const std::string &cls, const std::string &m, Variant *selfSlot,
