@@ -825,8 +825,8 @@ bool g_checkMode = false;
 Variant *g_blockValPtr = nullptr;
 bool g_blockHasVal = false;
 
-// 控制流信号：break / continue / return 一路往上冒，由最近的循环 / switch / 函数消费
-enum FlowState { FLOW_NORMAL, FLOW_BREAK, FLOW_CONTINUE, FLOW_RETURN };
+// 控制流信号：break / continue / return / goto 一路往上冒，由最近的循环 / switch / 函数 / 标签所在块消费
+enum FlowState { FLOW_NORMAL, FLOW_BREAK, FLOW_CONTINUE, FLOW_RETURN, FLOW_GOTO };
 FlowState g_flow = FLOW_NORMAL;
 int g_loopDepth = 0;     // 判断 break/continue 是不是在循环里
 int g_switchDepth = 0;   // switch 里也允许 break

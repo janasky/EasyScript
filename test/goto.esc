@@ -1,0 +1,66 @@
+// label / goto：块内跳转；defer { ... } 块形式
+
+// 顶层向后跳（goto 在 if 里，标签在顶层）
+int i = 0
+label top:
+i = i + 1
+print("i=" + str(i))
+if i < 3 { goto top }
+
+// 向前跳，跳过一段
+print("start")
+goto skip
+print("这句不该出现")
+label skip:
+print("skip 之后")
+
+// 函数体里跳
+func total(n) -> int {
+  int s = 0
+  label again:
+  s = s + n
+  n = n - 1
+  if n > 0 { goto again }
+  return s
+}
+print("total(4)=" + str(total(4)))
+
+// 方法体里跳
+class Counter {
+  int c = 0
+  func run(int n) -> int {
+    label here:
+    this.c = this.c + 1
+    if this.c < n { goto here }
+    return this.c
+  }
+}
+Counter ct = Counter()
+print("ct.run(4)=" + str(ct.run(4)))
+
+// 循环体里跳（goto 接在同块标签上）
+int n = 0
+while n < 3 {
+  label loopTop:
+  n = n + 1
+  if n == 2 { goto loopTop }
+}
+print("while n=" + str(n))
+
+// defer { ... } 块：多条语句、多份按后进先出
+func cleanup() {
+  defer { print("d1") print("d2") }
+  defer print("d3")
+  defer { print("d4") }
+  print("body")
+}
+cleanup()
+
+// defer 在 return 之后照样跑
+func early(int x) -> str {
+  defer { print("early 收尾 " + str(x)) }
+  if x > 1 { return "big" }
+  return "small"
+}
+print(early(1))
+print(early(3))

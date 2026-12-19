@@ -19,6 +19,48 @@ static void collectDestrNames(const DestrPat &p, std::vector<std::string> &out)
     for (size_t i = 0; i < p.pairs.size(); i++) collectDestrNames(p.pairs[i].second, out);
 }
 
+// ---------- label / goto：块内跳转 ----------
+// 每进入一个「token 块」（顶层程序、函数体、if/while/for 体、defer 块…）压一层，
+// goto 从内往外找第一个有该标签的块，找到就把那个块的执行位置拨回标签处。
+// 块里的标签位置记两种：回放块记 replayIdx（token 下标），顶层记源文件 pos（顶层是流式解析）。
+struct GotoBlock
+{
+    unsigned long long id = 0;
+    bool replay = true;             // true：按 token 下标跳；false：按源文件 pos 跳
+    int funcDepth = 0;              // 属于第几层函数：goto 不许跨出函数
+    Lexer *lex = nullptr;           // 顶层块要改它的 pos
+    std::map<std::string, size_t> labels;   // 标签名 → 冒号之后第一个位置
+};
+std::vector<GotoBlock> g_gotoBlocks;
+unsigned long long g_gotoSeq = 0;
+unsigned long long g_gotoTargetBlock = 0;
+size_t g_gotoTargetPos = 0;
+
+// 扫一段回放 token，记下 `label 名字 :` 的位置（冒号后面那个 token 的下标）。
+// 只认「语句起始」的 label：前一个 token 必须是换行 / 分号 / '{' / INDENT（或块首）。
+static void scanBlockLabels(const std::vector<Token> &toks, std::map<std::string, size_t> &out)
+{
+    for (size_t i = 0; i + 2 < toks.size(); i++)
+    {
+        if (toks[i].type != TOK_IDENT || toks[i].strVal != "label") continue;
+        if (toks[i + 1].type != TOK_IDENT) continue;
+        if (toks[i + 2].type != TOK_COLON) continue;
+        bool stmtStart = (i == 0);
+        if (!stmtStart)
+        {
+            TokenType pv = toks[i - 1].type;
+            stmtStart = (pv == TOK_NEWLINE || pv == TOK_SEMI || pv == TOK_LBRACE || pv == TOK_INDENT);
+        }
+        if (!stmtStart) continue;
+        out[toks[i + 1].strVal] = i + 3;
+    }
+}
+
+class Parser;
+
+// 顶层（流式解析）没有整块 token，只能拿词法位置来跳：从头扫一遍源码记 label 的位置再回到原处。
+static void scanSourceLabels(Parser &p, std::map<std::string, size_t> &out);
+
 class Parser {
 public:
     Lexer &lex;
@@ -153,6 +195,35 @@ public:
         for (size_t i = 0; i < recSizes.size(); i++) lex.recFrames[i]->resize(recSizes[i]);
     }
 };
+
+// 顶层（流式解析）没有整块 token，只能拿词法位置来跳：从头扫一遍源码记 label 的位置再回到原处。
+static void scanSourceLabels(Parser &p, std::map<std::string, size_t> &out)
+{
+    Lexer &lex = p.lex;
+    Lexer::Snap snap = lex.snapshot();
+    Token saveTok = p.current;
+    std::vector<size_t> saves;
+    for (size_t i = 0; i < lex.recFrames.size(); i++) saves.push_back(lex.recFrames[i]->size());
+
+    bool have1 = false, have2 = false;
+    Token prev1, prev2;
+    while (p.current.type != TOK_EOF && p.current.type != TOK_ERROR)
+    {
+        // 已经读到冒号：前面两个正好是 label + 名字
+        if (p.current.type == TOK_COLON && have2 &&
+            prev1.type == TOK_IDENT && prev2.type == TOK_IDENT && prev2.strVal == "label")
+            out[prev1.strVal] = (size_t)lex.getPos();
+        prev2 = prev1;
+        have2 = have1;
+        prev1 = p.current;
+        have1 = true;
+        p.advance();
+    }
+
+    for (size_t i = 0; i < lex.recFrames.size() && i < saves.size(); i++) lex.recFrames[i]->resize(saves[i]);
+    lex.restore(snap);
+    p.current = saveTok;
+}
 
 // 判断当前是不是「键 后面跟 :」——是就当字典字面量解析
 bool Parser::isDictAhead()
@@ -7557,13 +7628,42 @@ void execTokenBlockFree(const std::vector<Token> &toks)
     sub.replayMode = true;
     sub.replaySrc = &toks;
     Parser p(sub);
+
+    // 这一层块登记进块栈（goto 从内往外找标签用）
+    GotoBlock blk;
+    blk.id = ++g_gotoSeq;
+    blk.replay = true;
+    blk.funcDepth = g_funcDepth;
+    blk.lex = nullptr;
+    scanBlockLabels(toks, blk.labels);
+    unsigned long long myId = blk.id;
+    g_gotoBlocks.push_back(blk);
+
     while (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI || p.current.type == TOK_INDENT)
         p.advance();
 
     bool savedExec = g_exec;
-    while (p.current.type != TOK_EOF && p.current.type != TOK_DEDENT &&
-           p.current.type != TOK_RBRACE)
+    while (true)
     {
+        // goto 的检测必须排在「块结束」判断之前：goto 正好是最后一条语句时，
+        // current 已经是 EOF / '}'，先判结束就把这次跳转吞了
+        if (g_flow == FLOW_GOTO)
+        {
+            if (g_gotoTargetBlock == myId)
+            {
+                // 落到本块：把执行位置拨回标签处，接着往下跑
+                g_flow = FLOW_NORMAL;
+                p.lex.replayIdx = g_gotoTargetPos;
+                p.current = p.lex.nextToken();
+                if (getenv("ESC_GOTO_DEBUG"))
+                    fprintf(stderr, "[goto] land(free) block #%llu -> idx %zu\n", (unsigned long long)myId, g_gotoTargetPos);
+                continue;
+            }
+            break;   // 跳往外层块，本块立刻收手（token 不用再走）
+        }
+        if (p.current.type == TOK_EOF || p.current.type == TOK_DEDENT ||
+            p.current.type == TOK_RBRACE)
+            break;
         if (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI)
         {
             p.advance();
@@ -7575,6 +7675,7 @@ void execTokenBlockFree(const std::vector<Token> &toks)
         if (p.lex.replayIdx == before) break;   // 解析卡住不前进，直接收手，别死循环
     }
     g_exec = savedExec;
+    if (!g_gotoBlocks.empty() && g_gotoBlocks.back().id == myId) g_gotoBlocks.pop_back();
     if (p.current.type == TOK_RBRACE) p.advance();
 }
 

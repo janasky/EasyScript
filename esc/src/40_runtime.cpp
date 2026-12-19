@@ -556,10 +556,36 @@ void Parser::execTokenBlockWith(Lexer &sub)
     while (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI || p.current.type == TOK_INDENT)
         p.advance();
 
+    // 块栈登记：热循环复用同一个 Lexer，块身份就用它的地址
+    GotoBlock blk;
+    blk.id = ++g_gotoSeq;
+    blk.replay = true;
+    blk.funcDepth = g_funcDepth;
+    blk.lex = &sub;
+    if (sub.replaySrc) scanBlockLabels(*sub.replaySrc, blk.labels);
+    unsigned long long myId = blk.id;
+    g_gotoBlocks.push_back(blk);
+
     bool savedExec = g_exec;
-    while (p.current.type != TOK_EOF && p.current.type != TOK_DEDENT &&
-           p.current.type != TOK_RBRACE)
+    while (true)
     {
+        // goto 检测排在块结束判断之前（goto 是最后一条语句时 current 已是 EOF / '}'）
+        if (g_flow == FLOW_GOTO)
+        {
+            if (g_gotoTargetBlock == myId)
+            {
+                g_flow = FLOW_NORMAL;
+                p.lex.replayIdx = g_gotoTargetPos;
+                p.current = p.lex.nextToken();
+                if (getenv("ESC_GOTO_DEBUG"))
+                    fprintf(stderr, "[goto] land block #%llu -> idx %zu\n", (unsigned long long)myId, g_gotoTargetPos);
+                continue;
+            }
+            break;
+        }
+        if (p.current.type == TOK_EOF || p.current.type == TOK_DEDENT ||
+            p.current.type == TOK_RBRACE)
+            break;
         if (p.current.type == TOK_NEWLINE || p.current.type == TOK_SEMI)
         {
             p.advance();
@@ -571,6 +597,7 @@ void Parser::execTokenBlockWith(Lexer &sub)
         if (p.lex.replayIdx == before) break;   // 解析卡住不前进，直接收手，别死循环
     }
     g_exec = savedExec;
+    if (!g_gotoBlocks.empty() && g_gotoBlocks.back().id == myId) g_gotoBlocks.pop_back();
     if (p.current.type == TOK_RBRACE) p.advance();
 }
 
@@ -689,10 +716,15 @@ void Parser::parseWhile()
     g_loopDepth++;   // 这一遍解析期间，循环体里的 break/continue 是合法的
     std::vector<Token> bodyToks;
     bool savedRec2 = lex.recording;
+    bool savedExecBody = g_exec;
     lex.recFrames.push_back(&bodyToks);
     lex.recording = true;
-    if (brace) parseBraceBody(runFirst);
-    else parseSuite(runFirst);
+    // 只录不执行：第一轮也交给重放（和后面每轮走同一条路径），
+    // 这样 body 里的 label / goto 才有块可落，不会漏到外层去
+    g_exec = false;
+    if (brace) parseBraceBody(false);
+    else parseSuite(false);
+    g_exec = savedExecBody;
     lex.recFrames.pop_back();
     lex.recording = savedRec2;
     g_loopDepth--;
@@ -703,16 +735,24 @@ void Parser::parseWhile()
 
     if (!outer) return;   // 在没执行的分支里，只解析一遍就够了
 
-    // 第一轮可能已经撞上 break / continue / return
-    if (g_flow == FLOW_RETURN) return;
-    if (g_flow == FLOW_BREAK)
+    // 第一轮：和后面每轮一样走重放
+    if (runFirst && g_flow == FLOW_NORMAL)
     {
-        if (flowPassesOut(myLabel)) return;
+        g_loopDepth++;          // 重放时 break/continue 仍然要在循环里
+        execTokenBlock(bodyToks);
+        g_loopDepth--;
+        if (g_flow == FLOW_RETURN) return;
+        if (g_flow == FLOW_GOTO) return;          // 跳往外层块，flow 原样上交
+        if (g_flow == FLOW_BREAK)
+        {
+            if (flowPassesOut(myLabel)) return;
+            g_breakLabel.clear();
+            g_flow = FLOW_NORMAL;
+            return;          // break 出来的，不跑 else
+        }
         g_breakLabel.clear();
         g_flow = FLOW_NORMAL;
-        return;          // break 出来的，不跑 else
     }
-    g_flow = FLOW_NORMAL;
 
     // ---------- 之后每轮：重算条件 → 重放循环体 ----------
     bool broke = false;
@@ -728,6 +768,7 @@ void Parser::parseWhile()
         execTokenBlock(bodyToks);
 
         if (g_flow == FLOW_RETURN) break;
+        if (g_flow == FLOW_GOTO) { g_loopDepth--; return; }   // 跳到本块外面去了，交给外层
         if (g_flow == FLOW_BREAK)
         {
             if (flowPassesOut(myLabel)) { g_loopDepth--; return; }
@@ -4548,12 +4589,74 @@ void Parser::parseStmt()
             return;
         }
     }
+    // label 名字:  块内跳转的标签。本身什么都不做，只是给 goto 一个落脚点；
+    // token 要原样留在块的 token 流里（goto 靠下标找它）
+    if (current.type == TOK_IDENT && current.strVal == "label")
+    {
+        Lexer::Snap snap = lex.snapshot();
+        Token saveTok = current;
+        markRecord();
+        advance();                       // label
+        bool isDef = false;
+        if (current.type == TOK_IDENT)
+        {
+            advance();                   // 名字
+            isDef = (current.type == TOK_COLON);
+        }
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        if (isDef)
+        {
+            advance();                   // label
+            advance();                   // 名字
+            advance();                   // ':'
+            return;
+        }
+    }
+    // goto 名字   跳到同一块（或外层块）里的标签
+    if (current.type == TOK_IDENT && current.strVal == "goto")
+    {
+        Lexer::Snap snap = lex.snapshot();
+        Token saveTok = current;
+        markRecord();
+        advance();
+        bool isGo = (current.type == TOK_IDENT);
+        lex.restore(snap);
+        current = saveTok;
+        rollbackRecord();
+        if (isGo)
+        {
+            advance();                   // goto
+            std::string nm = current.strVal;
+            advance();                   // 名字
+            if (!g_exec) return;         // 录制阶段只记账，不真跳
+            for (int i = (int)g_gotoBlocks.size() - 1; i >= 0; i--)
+            {
+                GotoBlock &b = g_gotoBlocks[i];
+                if (b.funcDepth != g_funcDepth) break;   // 不跨函数跳
+                std::map<std::string, size_t>::iterator it = b.labels.find(nm);
+                if (it == b.labels.end()) continue;
+                g_gotoTargetBlock = b.id;
+                g_gotoTargetPos = it->second;
+                g_flow = FLOW_GOTO;
+                if (getenv("ESC_GOTO_DEBUG"))
+                    fprintf(stderr, "[goto] %s -> block #%llu pos=%zu (stack=%zu depth=%d)\n",
+                            nm.c_str(), (unsigned long long)b.id, it->second, g_gotoBlocks.size(), g_funcDepth);
+                return;
+            }
+            perr(("goto 找不到标签 '" + nm + "'（标签要写在同一块或外层块里，写法是 label " + nm + ":）\n").c_str());
+            return;
+        }
+    }
     // defer { ... }：函数出口统一执行（后写的先执行）
     if (current.type == TOK_IDENT && current.strVal == "defer")
     {
         bool canDefer = !g_deferFrames.empty();
         if (!canDefer && g_exec) perr("defer only works inside a func\n");
         markRecord();          // 连 "defer"/"{" 也要从外层 body 里删掉
+        std::vector<size_t> szBefore;               // 兜底：rollbackRecord 在帧数变化时会整段跳过，这里自己记一份
+        for (size_t i = 0; i < lex.recFrames.size(); i++) szBefore.push_back(lex.recFrames[i]->size());
         advance();             // 吃掉 defer
         if (current.type != TOK_LBRACE)
         {
@@ -4571,6 +4674,8 @@ void Parser::parseStmt()
             lex.recFrames.pop_back();
             std::vector<Token> copy1 = dts;
             rollbackRecord();
+            for (size_t i = 0; i < lex.recFrames.size() && i < szBefore.size(); i++)
+                if (lex.recFrames[i]->size() > szBefore[i]) lex.recFrames[i]->resize(szBefore[i]);
             if (g_curDefers) g_curDefers->push_back(copy1);
             else if (canDefer) g_deferFrames.back().push_back(copy1);
             return;
@@ -4588,6 +4693,8 @@ void Parser::parseStmt()
         lex.recFrames.pop_back();
         std::vector<Token> copy = dts;
         rollbackRecord();      // 这段 token 不要留在外层函数体里（出口才跑）
+        for (size_t i = 0; i < lex.recFrames.size() && i < szBefore.size(); i++)
+            if (lex.recFrames[i]->size() > szBefore[i]) lex.recFrames[i]->resize(szBefore[i]);
         if (g_curDefers) g_curDefers->push_back(copy);
         else if (canDefer) g_deferFrames.back().push_back(copy);
         return;
@@ -5483,6 +5590,19 @@ void Parser::parseStmt()
 void Parser::parseProgram()
 {
     if (!lex.recording && g_funcDepth == 0) prescanFuncs();
+
+    // 顶层也是一个 goto 目标块：整段源码流式解析，跳转只能靠词法位置（pos）。
+    // 源码里没出现过 goto 就完全不做这次预扫，普通脚本一点开销都不多。
+    GotoBlock topBlk;
+    topBlk.id = ++g_gotoSeq;
+    topBlk.replay = false;
+    topBlk.funcDepth = g_funcDepth;
+    topBlk.lex = &lex;
+    bool hasGoto = (lex.src.find("goto") != std::string::npos);
+    if (hasGoto && !lex.replayMode) scanSourceLabels(*this, topBlk.labels);
+    unsigned long long topId = hasGoto ? topBlk.id : 0;
+    if (hasGoto) g_gotoBlocks.push_back(topBlk);
+
     while (current.type != TOK_EOF)
     {
         if (current.type == TOK_NEWLINE || current.type == TOK_SEMI ||
@@ -5491,8 +5611,16 @@ void Parser::parseProgram()
             advance();
             continue;
         }
+        if (hasGoto && g_flow == FLOW_GOTO && g_gotoTargetBlock == topId)
+        {
+            g_flow = FLOW_NORMAL;
+            lex.setPos((int)g_gotoTargetPos);
+            current = lex.nextToken();
+            continue;
+        }
         parseStmt();
     }
+    if (hasGoto && !g_gotoBlocks.empty() && g_gotoBlocks.back().id == topId) g_gotoBlocks.pop_back();
 }
 
 // ---------- 函数当回调调用（.map / .filter 用）----------
@@ -8525,7 +8653,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.58.0";
+static const char *ESC_VERSION = "0.58.1";
 
 static void printUsage()
 {

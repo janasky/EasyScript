@@ -391,7 +391,7 @@ static const std::vector<std::string> &keywordList()
     static const std::vector<std::string> k = {
         "func", "return", "if", "elif", "else", "while", "do", "for", "foreach", "in", "step",
         "break", "continue", "switch", "case", "default", "fallthrough", "match", "when", "yield", "pass",
-        "try", "catch", "finally", "throw", "defer",
+        "try", "catch", "finally", "throw", "defer", "label", "goto",
         "let", "var", "any", "int", "float", "bool", "str", "string", "chr", "array", "dict", "ptr", "void",
         "const", "funcref", "class", "struct", "enum", "interface", "abstract", "private", "protected",
         "public", "static", "override", "super", "this", "init", "get", "set", "extends",

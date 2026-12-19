@@ -169,7 +169,7 @@ EasyScript/
 ├─ lsp/            语言服务器冒烟测试（test-lsp.ps1 / test-lsp.sh）
 ├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
-├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.26.vsix
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.27.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
 └─ run_all.ps1     真正的跑测逻辑，结果写 _run\
 ```
@@ -1354,6 +1354,51 @@ func work() {
     print("先执行")
 }
 ```
+
+块形式里能写多条语句，按书写顺序执行；多份 defer 之间才是后进先出：
+
+```esc
+func work() {
+    defer { print("d1") print("d2") }   # 先 d1 再 d2
+    defer print("d3")
+    defer { print("d4") }
+    print("body")
+}
+work()      # body / d4 / d3 / d1 / d2
+```
+
+**label / goto**：`label 名字:` 在当前位置放一个跳转落点，`goto 名字` 跳过去。两者都只能在同一块里，
+或者 goto 在里层块、标签在外层块（if / while 体里往外跳）；不允许跳进内层块，也不允许跨函数跳。
+
+```esc
+int i = 0
+label top:
+i = i + 1
+print(i)                  # 1 2 3
+if i < 3 { goto top }     # goto 在 if 里，标签在顶层
+
+goto skip
+print("这句不执行")
+label skip:
+print("从这里继续")
+```
+
+函数里当循环用也行，标签跟着函数体走：
+
+```esc
+func total(int n) -> int {
+    int s = 0
+    label again:
+    s = s + n
+    n = n - 1
+    if n > 0 { goto again }
+    return s
+}
+print(total(4))           # 10
+```
+
+几条边界：`label` 语句本身不产生任何运行时动作，只是给 goto 一个位置；`label` / `goto` 都是普通标识符，
+`int label = 7` 这种当变量名用照样合法；标签名找不到时报「goto 找不到标签 'xxx'」，并提示正确的写法。
 
 **static 局部**：跨调用保持，同一函数的多次调用共用一份。
 
