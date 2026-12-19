@@ -2,6 +2,41 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.59.0 — 2026-12-19
+
+**十项新东西：`set`、`catch when`、`?`、`deepCopy`、`:=`、`!`、`spawn`/`execOut`、`esc --watch`、`esc test`、REPL 历史**
+
+- **`set` 集合类型**：`set({1, 2, 2})` 自动去重，`type(s)` 给 `"set"`。方法齐全——`add` / `has` /
+  `remove` / `clear` / `len` / `toArray` / `union` / `inter` / `diff` / `join` / `map` / `filter` /
+  `sort` / `clone`。键按「类型 + 值」算，所以 `set({1, "1", 1.0})` 有 3 个元素（打印都是 `1`）。
+- **`catch e when 条件`**：只捕获满足条件的异常，不满足继续往外抛。语句式和表达式式 `try` 都支持。
+- **`?` 错误传播**：`f()?` 遇到 `null` 直接从当前函数返回，省掉每层手写 `if x == null { return null }`。
+  与三元 / elvis 不冲突（后面跟表达式就当三元处理）。
+- **`deepCopy(v)`**：递归复制 array / dict / set / 对象，改副本不影响原件（`clone()` 只做浅拷贝）。
+- **`:=` 短声明**：`x := 1`，当前作用域没有就声明、有就赋值，省掉 `var` / 显式类型。
+- **`!` 非空断言**：`v!.len()`，`v` 是 `null` 时报 `null value on '!'`，否则原样通过。
+- **`spawn(cmd)` / `execOut(cmd)`**：前者起后台进程返回 pid，后者同步跑并返回 stdout 文本。
+- **`esc --watch <脚本>`**：轮询文件 mtime/size，改动后自动重跑。
+- **`esc test [目录]`**：内置测试运行器，扫 `test/` 下所有 `.esc`，`*_error.esc` 是负例（必须报错才算过），
+  输出 `OK N passed, M failed`，失败时打印现场，退出码可用于 CI。
+- **REPL 增强**：未闭合的 `{ ( [` 和行尾 `:` 自动续行；历史存 `~/.esc_history`（最多 200 条，退出自动保存），
+  新增 `:history [n]` 查看、`:!n` 重放第 n 条。
+
+**顺带修的两个老 bug**
+
+- **`try` 在循环里第二轮起 token 错位**：异常跨栈帧抛出时跳过了 token 录制栈的回滚，`foreach` / `while`
+  里第二次进 `try` 就报 `unexpected token`。改成进 `try` 前快照 `recStack` 深度与各帧大小、`catch` 里按快照裁回。
+- **行首 `/* 注释 */` 后接语句被吞**：行首缩进把块注释的宽度也算成缩进，多发一个 `INDENT`，整行语句被吞掉。
+  现在缩进只按「本行第一个非注释字符」算一次。
+- **下标后面的 `?` / `!` 不生效**：`d["k"]!`、`xs[0]?`、`d["k"] !` 都会报 `unexpected token`——变量取值的下标
+  解析走的是内联路径，预扫阶段遇到未定义变量（`g_exec=false`）时直接 return、把 `]` 之后的 token 留在流里。
+  现在无论预扫还是执行，`[...]` 之后都交回 `parsePostfix`，`?` / `!` 与 `.` / `[` / `(` 一样能接。
+  新增 `test\indexsuffix.esc`。
+
+**兼容性**：token 枚举新增了 `:=`，字节码和增量缓存格式版本同步升到 v2（`ESCB` v2 / `ESCT` v2 / `escbc-5`），
+旧的 `.escb` 和 `.esc_cache` 会自动失效重新生成。REPL 里 `y = 5` 这类未声明赋值以前会被表达式试探静默吞掉，
+现在按语句执行（该报 `undefined var` 就报）。
+
 ## 0.58.3 — 2026-12-19
 
 **修 `array += 标量` 把数组静默变成字符串**

@@ -1456,6 +1456,14 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     bool doProfile = false;
     bool doWatch = false;   // --watch：文件一改就重跑
     bool doDoc = false;     // --doc：把类的函数导成 markdown
+    bool doTest = false;    // --test / test 子命令：跑 test_*.esc 并汇总
+    // esc test [目录...] 子命令：只有在没有同名脚本文件时才当命令
+    if (argc >= 2 && std::string(argv[1]) == "test" && !fileExistsP(argv[1]))
+    {
+        std::vector<std::string> tg;
+        for (int i = 2; i < argc; i++) tg.push_back(argv[i]);
+        return testRun(argv[0], tg);
+    }
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -1544,6 +1552,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
         if (a == "--time") { doTime = true; continue; }
         if (a == "--watch") { doWatch = true; continue; }   // 配脚本路径：esc --watch x.esc
         if (a == "--doc") { doDoc = true; continue; }       // 配脚本路径：esc --doc x.esc
+        if (a == "--test") { doTest = true; continue; }     // 配目录/文件：esc --test [目录]
                 if (a == "--profile" || a == "--prof") { doProfile = true; g_profMode = true; continue; }
         if (a == "--continue-on-error") { g_stopOnError = false; continue; }
         if (a == "--stop-on-error") { g_stopOnError = true; continue; }
@@ -1551,6 +1560,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     }
 
     if (doLsp) return lspRun(argc, argv);
+    if (doTest) return testRun(argv[0], rest);           // 扫 test_*.esc 跑一遍并汇总
 
     // --dap：先在 stdio 上和编辑器握完手（走掉 launch / setBreakpoints / configurationDone），
     // 拿到脚本路径后照常往下跑，断点由 dbgHook 转到 dap::pauseAt
@@ -1592,6 +1602,43 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
         std::string pending;
         std::string carry;
         int quitCode = -1;
+
+        // 历史：放 ~/.esc_history，最多留 200 条；:history 看、:!n 重放
+        std::vector<std::string> hist;
+        std::string histFile;
+        {
+            const char *hp = std::getenv("HOME");
+#ifdef _WIN32
+            if (!hp || !*hp) hp = std::getenv("USERPROFILE");
+#endif
+            if (hp && *hp) histFile = std::string(hp) + "/.esc_history";
+            if (!histFile.empty())
+            {
+                std::ifstream fin(ioPath(histFile).c_str());
+                if (fin)
+                {
+                    std::string l;
+                    while (std::getline(fin, l))
+                    {
+                        while (!l.empty() && (l.back() == '\r' || l.back() == '\n')) l.pop_back();
+                        if (!l.empty()) hist.push_back(l);
+                    }
+                }
+            }
+        }
+        auto histSave = [&]() {
+            if (histFile.empty()) return;
+            std::ofstream fout(ioPath(histFile).c_str(), std::ios::binary);
+            if (!fout) return;
+            size_t st = hist.size() > 200 ? hist.size() - 200 : 0;
+            for (size_t i = st; i < hist.size(); i++) fout << hist[i] << "\n";
+        };
+        auto histAdd = [&](const std::string &s) {
+            if (s.empty()) return;
+            if (!hist.empty() && hist.back() == s) return;   // 连续重复不记
+            hist.push_back(s);
+            histSave();
+        };
 
         auto execPending = [&]()
         {
@@ -1658,6 +1705,28 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
                 }
                 if (cmd == "version" || cmd == "v") { printf("EasyScript %s\n", ESC_VERSION); continue; }
                 if (cmd == "funcs" || cmd == "f") { replListFuncs(); continue; }
+                if (cmd == "history" || cmd == "hist")
+                {
+                    int n = 20;
+                    if (!arg.empty()) n = std::atoi(arg.c_str());
+                    if (n <= 0) n = 20;
+                    int st = (int)hist.size() - n; if (st < 0) st = 0;
+                    for (int k = st; k < (int)hist.size(); k++)
+                        printf("%3d  %s\n", k + 1, hist[k].c_str());
+                    continue;
+                }
+                if (!cmd.empty() && cmd[0] == '!' )
+                {
+                    int idx = std::atoi(cmd.c_str() + 1);
+                    if (idx <= 0 || idx > (int)hist.size()) { printf("没有第 %d 条历史\n", idx); continue; }
+                    std::string replay = hist[idx - 1];
+                    printf("%s\n", replay.c_str());
+                    pending = replay + "\n";   // 走统一的执行路径，状态处理和普通输入完全一致
+                    if (needMoreInput(pending)) continue;
+                    execPending();
+                    if (quitCode >= 0) return quitCode;
+                    continue;
+                }
                 if (cmd == "load" || cmd == "run")
                 {
                     if (arg.empty()) { printf(":load 后面要跟文件路径\n"); continue; }
@@ -1698,6 +1767,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
             }
 
             pending = line + "\n";
+            histAdd(t);
             if (needMoreInput(pending)) continue;         // 等后续行
             execPending();
             if (quitCode >= 0) return quitCode;

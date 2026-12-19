@@ -3610,7 +3610,8 @@ void Parser::parseFor()
         if (iterSrc.tag == Variant::TAG_ARRAY) count = (int)arrOf(iterSrc).size();
         else if (iterSrc.tag == Variant::TAG_STR) count = utf8Len(std::get<std::string>(iterSrc.data));
         else if (iterSrc.tag == Variant::TAG_DICT) count = (int)dictOf(iterSrc).size();
-        else if (g_exec) perr("foreach needs an array, dict, a string or an object with iter()\n");
+        else if (iterSrc.tag == Variant::TAG_SET) count = (int)setOf(iterSrc).size();
+        else if (g_exec) perr("foreach needs an array, dict, set, a string or an object with iter()\n");
 
         advance();   // 吃掉 ':' / '{'
 
@@ -4432,6 +4433,27 @@ void Parser::parseStmt()
             g_asyncNext = true;
             parseFunc();  // func ...
             g_asyncNext = false;
+            return;
+        }
+    }
+    // 短声明：name := expr（当前作用域没有就声明，有就赋值）
+    if (current.type == TOK_IDENT)
+    {
+        Lexer::Snap sCE = lex.snapshot();
+        Token tCE = current;
+        markRecord();
+        std::string nmCE = current.strVal;
+        advance();
+        bool isCE = (current.type == TOK_COLONEQ);
+        lex.restore(sCE);
+        current = tCE;
+        rollbackRecord();
+        if (isCE)
+        {
+            advance();   // 名字
+            advance();   // :=
+            Variant val = parseExpr();
+            if (g_exec) setVar(nmCE, val);
             return;
         }
     }
@@ -7342,6 +7364,219 @@ Variant applyDictMethod(const std::string &m, Variant *slot, std::vector<Variant
     ok = false;
     return Variant(0LL);
 }
+
+// ---------- set 集合 ----------
+// 键 = 类型名 + \x1f + 值的文本：1 和 "1"、1.0 和 1 都不会被当成同一个元素
+std::string setKeyOf(const Variant &v)
+{
+    return variantTypeName(v) + '\x1f' + toStr(v);
+}
+
+// 往集合里放一个元素，返回是否真的新增（已存在返回 false）
+bool setInsert(Variant &s, const Variant &v)
+{
+    SetT &t = setOf(s);
+    std::string k = setKeyOf(v);
+    if (t.find(k) != t.end()) return false;
+    t[k] = v;
+    return true;
+}
+
+bool setHas(const Variant &s, const Variant &v)
+{
+    const SetT &t = setOf(s);
+    return t.find(setKeyOf(v)) != t.end();
+}
+
+// 集合按插入顺序摊成数组
+ArrayT setToArray(const Variant &s)
+{
+    ArrayT out;
+    const SetT &t = setOf(s);
+    for (auto &k : dictKeysOrdered(t))
+    {
+        auto it = t.find(k);
+        if (it != t.end()) out.push_back(it->second);
+    }
+    return out;
+}
+
+// 把另一个容器（array / set / dict 的键）里的元素都塞进集合
+bool setAddFrom(Variant &s, const Variant &src)
+{
+    if (src.tag == Variant::TAG_SET)
+    {
+        for (auto &x : setToArray(src)) setInsert(s, x);
+        return true;
+    }
+    if (src.tag == Variant::TAG_ARRAY)
+    {
+        for (auto &x : arrOf(src)) setInsert(s, x);
+        return true;
+    }
+    if (src.tag == Variant::TAG_DICT)
+    {
+        const DictT &d = dictOf(src);
+        for (auto &k : dictKeysOrdered(d)) setInsert(s, Variant(k));
+        return true;
+    }
+    return false;
+}
+
+Variant applySetMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok)
+{
+    ok = true;
+    auto bad = [&](const char *msg) {
+        if (g_exec) perr(".%s %s\n", m.c_str(), msg);
+        ok = false;
+        return Variant(0LL);
+    };
+
+    if (m == "len" || m == "size" || m == "count")
+    {
+        if (!args.empty()) return Variant((long long)0LL);
+        return Variant((long long)setOf(*slot).size());
+    }
+    if (m == "add" || m == "insert" || m == "push" || m == "put")
+    {
+        if (args.empty()) return bad("needs (value)");
+        if (args.size() == 1 && (args[0].tag == Variant::TAG_ARRAY || args[0].tag == Variant::TAG_SET))
+        {
+            setAddFrom(*slot, args[0]);
+            return Variant((long long)setOf(*slot).size());
+        }
+        return Variant::makeBool(setInsert(*slot, args[0]));
+    }
+    if (m == "has" || m == "contains" || m == "exists" || m == "includes")
+    {
+        if (args.empty()) return bad("needs (value)");
+        return Variant::makeBool(setHas(*slot, args[0]));
+    }
+    if (m == "remove" || m == "del" || m == "delete" || m == "discard")
+    {
+        if (args.empty()) return bad("needs (value)");
+        SetT &t = setOf(*slot);
+        std::string k = setKeyOf(args[0]);
+        if (t.find(k) == t.end()) return Variant::makeBool(false);
+        t.erase(k);
+        return Variant::makeBool(true);
+    }
+    if (m == "clear")
+    {
+        setOf(*slot).clear();
+        return Variant(0LL);
+    }
+    if (m == "toArray" || m == "toarray" || m == "values" || m == "list" || m == "items")
+    {
+        return Variant(setToArray(*slot));
+    }
+    if (m == "clone" || m == "copy")
+    {
+        SetT out;
+        for (auto &x : setToArray(*slot)) out[setKeyOf(x)] = x;
+        return Variant(out);
+    }
+    if (m == "union" || m == "inter" || m == "intersect" || m == "diff" || m == "difference")
+    {
+        if (args.empty()) return bad("needs (another set or array)");
+        SetT out;
+        std::vector<Variant> mine = setToArray(*slot);
+        if (m == "union")
+        {
+            for (auto &x : mine) out[setKeyOf(x)] = x;
+            if (args[0].tag == Variant::TAG_SET)
+                for (auto &x : setToArray(args[0])) out[setKeyOf(x)] = x;
+            else if (args[0].tag == Variant::TAG_ARRAY)
+                for (auto &x : arrOf(args[0])) out[setKeyOf(x)] = x;
+            else return bad("needs a set or an array");
+            return Variant(out);
+        }
+        for (auto &x : mine)
+        {
+            bool inOther = false;
+            if (args[0].tag == Variant::TAG_SET) inOther = setHas(args[0], x);
+            else if (args[0].tag == Variant::TAG_ARRAY)
+                for (auto &y : arrOf(args[0]))
+                    if (setKeyOf(y) == setKeyOf(x)) { inOther = true; break; }
+            else if (args[0].tag == Variant::TAG_DICT) inOther = dictOf(args[0]).find(toStr(x)) != dictOf(args[0]).end();
+            else return bad("needs a set or an array");
+
+            if (m == "inter" || m == "intersect") { if (inOther) out[setKeyOf(x)] = x; }
+            else { if (!inOther) out[setKeyOf(x)] = x; }
+        }
+        return Variant(out);
+    }
+    if (m == "join")
+    {
+        std::string sep = args.empty() ? "," : toStr(args[0]);
+        std::string out;
+        bool first = true;
+        for (auto &x : setToArray(*slot))
+        {
+            if (!first) out += sep;
+            first = false;
+            out += toStr(x);
+        }
+        return Variant(out);
+    }
+    if (m == "map" || m == "filter" || m == "forEach" || m == "each")
+    {
+        if (args.empty()) return bad("needs (func)");
+        std::string fname;
+        if (args[0].tag == Variant::TAG_FUNC) fname = std::get<std::string>(args[0].data);
+        else fname = toStr(args[0]);
+        if (!isFuncName(fname)) return bad("needs the name of a func");
+        std::vector<Variant> mine = setToArray(*slot);
+        if (m == "map")
+        {
+            ArrayT out;
+            for (auto &x : mine)
+            {
+                std::vector<Variant> ca{x};
+                bool found = false;
+                out.push_back(callFuncByName(fname, ca, found));
+                if (!found) break;
+            }
+            return Variant(out);
+        }
+        if (m == "filter")
+        {
+            SetT out;
+            for (auto &x : mine)
+            {
+                std::vector<Variant> ca{x};
+                bool found = false;
+                Variant r = callFuncByName(fname, ca, found);
+                if (!found) break;
+                if (isTruthy(r)) out[setKeyOf(x)] = x;
+            }
+            return Variant(out);
+        }
+        for (auto &x : mine)
+        {
+            std::vector<Variant> ca{x};
+            bool found = false;
+            callFuncByName(fname, ca, found);
+            if (!found || g_flow != FLOW_NORMAL) break;
+        }
+        return Variant(0LL);
+    }
+    if (m == "sort" || m == "sorted")
+    {
+        ArrayT a = setToArray(*slot);
+        std::sort(a.begin(), a.end(), [](const Variant &x, const Variant &y) { return toStr(x) < toStr(y); });
+        return Variant(a);
+    }
+
+    {
+        Variant eo;
+        if (callExtFn("set", m, slot, args, eo)) { ok = true; return eo; }   // 用户挂的扩展方法
+    }
+    if (g_exec) perr("unknown set method .%s\n", m.c_str());
+    ok = false;
+    return Variant(0LL);
+}
+
 std::string evalSnippet(const std::string &code)
 {
     // 片段前面常带空格（${ (a+b) * 2 } 这种写法），而 Lexer 会把行首空格当缩进 → INDENT token，
@@ -7882,7 +8117,7 @@ static bool bcCompile(const std::string &scriptPath, std::string &blob)
     int hit = 0, total = 0;
     // token 缓存的格式版本：TokenType 枚举一变，旧缓存里存的编号就和新二进制对不上，
     // 必须换 key（改枚举时把这个数字加一），否则会出现「直接跑正常、读缓存报错」
-    static const char *BC_FMT_VER = "escbc-4";
+    static const char *BC_FMT_VER = "escbc-5";
 
     g_bcUnits.clear();
 
@@ -8349,6 +8584,135 @@ static int watchRun(const std::string &self, const std::string &file)
     return 0;
 }
 
+// ---------- esc test：扫 test_*.esc / *_test.esc，逐个跑，汇总结果 ----------
+static bool isEscFileName(const std::string &n)
+{
+    return n.size() > 4 && n.compare(n.size() - 4, 4, ".esc") == 0;
+}
+static bool isTestFileName(const std::string &n)
+{
+    if (!isEscFileName(n)) return false;
+    if (n.rfind("test_", 0) == 0) return true;
+    return n.size() > 9 && n.compare(n.size() - 9, 9, "_test.esc") == 0;
+}
+// 约定：*_error.esc 是负例，必须跑失败才算通过
+static bool isErrorCaseName(const std::string &n)
+{
+    return n.size() > 10 && n.compare(n.size() - 10, 10, "_error.esc") == 0;
+}
+
+// wantAll=true：目录里所有 .esc 都算测试；false：只要 test_*.esc / *_test.esc
+static void collectTestFiles(const std::string &dir, std::vector<std::string> &out, int depth, bool wantAll)
+{
+    if (depth > 6) return;
+    std::vector<std::string> fs, ds;
+    listDirNames(dir, fs, ds);
+    for (size_t i = 0; i < fs.size(); i++)
+    {
+        if (wantAll ? isEscFileName(fs[i]) : isTestFileName(fs[i])) out.push_back(dir + "/" + fs[i]);
+    }
+    for (size_t i = 0; i < ds.size(); i++)
+    {
+        const std::string &d = ds[i];
+        if (d == ".git" || d == "dist" || d == "_run" || d == "node_modules" ||
+            d == ".esc_cache" || d == "wasm" || d == "docs" || d == "installer" || d == "_probe")
+            continue;
+        if (!d.empty() && d[0] == '_') continue;   // _mods 这类辅助目录不单独跑
+        collectTestFiles(dir + "/" + d, out, depth + 1, wantAll);
+    }
+}
+
+static int testRun(const std::string &self, std::vector<std::string> targets)
+{
+    std::vector<std::string> files;
+    bool implicit = targets.empty();
+    if (implicit)
+    {
+        // 先看 test/ 目录；没有再扫当前目录的 test_*.esc
+        if (isDirPath("test")) { targets.push_back("test"); }
+        else targets.push_back(".");
+    }
+    for (size_t i = 0; i < targets.size(); i++)
+    {
+        bool all = !implicit || targets[i] != ".";
+        if (isDirPath(targets[i])) collectTestFiles(targets[i], files, 0, all);
+        else files.push_back(targets[i]);
+    }
+    if (files.empty())
+    {
+        printf("%s", trMsg("no test files found (test_*.esc / *_test.esc)\n", "没找到测试文件（test_*.esc / *_test.esc）\n"));
+        return 1;
+    }
+
+    printf(trMsg("run %d test files\n", "共 %d 个测试文件\n"), (int)files.size());
+    int pass = 0, fail = 0;
+    std::vector<std::string> failed;
+    for (size_t i = 0; i < files.size(); i++)
+    {
+        const std::string &f = files[i];
+        bool neg = isErrorCaseName(f);
+        auto t0 = std::chrono::steady_clock::now();   // 别用 clock()：WASI 没有进程时钟，wasm 链不过
+        int code = -1;
+        // 工作目录切到脚本所在目录（和 run_all.ps1 一致：用例里的相对路径按 test/ 解析）
+        std::string wd = dirOfPath(f);
+        std::string base = pathBaseName(f);
+#ifdef _WIN32
+        std::string cmd = "cd /d \"" + wd + "\" && \"" + self + "\" \"" + base + "\"";
+#else
+        std::string cmd = "cd \"" + wd + "\" && \"" + self + "\" \"" + base + "\"";
+#endif
+        std::string out = runCapture(cmd, code);
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        // 判定口径和 run_all.ps1 一致：正常用例看有没有「独立的错误行」，
+        // 负例必须真的报错。脚本自己 catch 后打印的 "caught: line ..: error: .." 不算。
+        bool hasErr = false;
+        {
+            size_t ps = 0;
+            while (ps <= out.size())
+            {
+                size_t pe = out.find('\n', ps);
+                std::string ln = out.substr(ps, (pe == std::string::npos ? out.size() : pe) - ps);
+                size_t b = ln.find_first_not_of(" \t\r");
+                if (b != std::string::npos)
+                {
+                    std::string t = ln.substr(b);
+                    if (t.rfind("error:", 0) == 0) hasErr = true;
+                    else if (t.rfind("line ", 0) == 0)
+                    {
+                        size_t c1 = t.find(':');
+                        size_t c2 = (c1 == std::string::npos) ? std::string::npos : t.find(':', c1 + 1);
+                        if (c2 != std::string::npos && t.compare(c2, 8, ": error:") == 0) hasErr = true;
+                    }
+                }
+                if (pe == std::string::npos) break;
+                ps = pe + 1;
+            }
+        }
+        bool ok = neg ? hasErr : !hasErr;
+        printf("[%d/%d] %-42s %s  (%.0f ms)\n", (int)i + 1, (int)files.size(), f.c_str(),
+               ok ? "PASS" : "FAIL", ms);
+        if (!ok)
+        {
+            fail++;
+            failed.push_back(f);
+            // 失败时把现场摆出来，最多 1200 字
+            std::string show = out.size() > 1200 ? out.substr(0, 1200) + "\n  ...(truncated)" : out;
+            if (!show.empty()) printf("%s\n", show.c_str());
+        }
+        else pass++;
+        fflush(stdout);
+    }
+
+    printf("\n%s %d passed, %d failed, %d total\n",
+           fail ? "FAIL" : "OK", pass, fail, (int)files.size());
+    if (!failed.empty())
+    {
+        printf("failed:\n");
+        for (size_t i = 0; i < failed.size(); i++) printf("  - %s\n", failed[i].c_str());
+    }
+    return fail ? 1 : 0;
+}
+
 // ---------- --fmt / --lint：只按行处理，不改语义 ----------
 static std::vector<std::string> readLinesOf(const std::string &path)
 {
@@ -8807,7 +9171,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.58.3";
+static const char *ESC_VERSION = "0.59.0";
 
 static void printUsage()
 {
@@ -8826,6 +9190,7 @@ static void printUsage()
     printf("  esc --fmt <脚本.esc> --verify      只判断是否已格式化（没格式化退出码 1，CI 里用）\n");
     printf("  esc --doc <脚本.esc>               把源码里的 class / struct / enum / func 连同上方的 // 注释导成 markdown\n");
     printf("  esc --watch <脚本.esc>             文件一改就重跑（每次起独立进程，状态不会串）\n");
+    printf("  esc test [目录/文件...]            跑测试：默认扫 test/，test_*.esc、*_test.esc 为用例，*_error.esc 是负例\n");
     printf("  esc --stop-on-error <脚本.esc>     第一条错就停（默认是把错收齐再汇总）\n");
     printf("  esc --continue-on-error <脚本.esc> 兼容旧写法，等同默认行为\n");
     printf("  esc --trace <脚本.esc>             每条语句执行前打印它的行列位置\n");
@@ -8880,6 +9245,8 @@ static void replMetaHelp()
     printf("  :funcs        列出已定义的函数（def / func 都算）\n");
     printf("  :load 文件    执行一个 .esc 文件（相对当前目录，可写绝对路径）\n");
     printf("  :clear        清屏\n");
+    printf("  :history [n]  看最近 n 条历史（默认 20），存在 ~/.esc_history\n");
+    printf("  :!n           重放第 n 条历史\n");
     printf("  :version      版本号\n");
     printf("  :quit         退出（和 exit 一样）\n\n");
     printf("  其余输入按脚本语句执行：一行一条，括号/花括号没闭合或行尾是 ':' 会自动续行，空行收块。\n\n");
@@ -8929,6 +9296,21 @@ static void replExec(const std::string &code)
     }
 
     if (!stmtHead && t0.type == TOK_IDENT && (t0.strVal == "using" || t0.strVal == "def")) stmtHead = true;
+
+    // `name = ...` / `name := ...` 是赋值语句，别当成表达式试跑一遍：
+    // 否则表达式试探会把赋值当"完整表达式"吞掉，语句根本没执行（REPL 里 y = 5 不生效的老坑）
+    if (!stmtHead && t0.type == TOK_IDENT)
+    {
+        size_t q = 0;
+        while (q < code.size() && (code[q] == ' ' || code[q] == '\t')) q++;
+        while (q < code.size() && (isalnum((unsigned char)code[q]) || code[q] == '_')) q++;
+        while (q < code.size() && (code[q] == ' ' || code[q] == '\t')) q++;
+        if (q < code.size())
+        {
+            if (code[q] == '=') stmtHead = true;
+            else if (code[q] == ':' && q + 1 < code.size() && code[q + 1] == '=') stmtHead = true;
+        }
+    }
 
     if (!stmtHead && t0.type != TOK_NEWLINE && t0.type != TOK_EOF)
     {

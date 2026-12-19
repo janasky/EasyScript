@@ -1,0 +1,28 @@
+// expr? 错误传播：值为 null 就从函数当场返回 null
+func find(array<int> xs, int want) -> int? {
+    foreach x in xs {
+        if x == want { return x }
+    }
+    return null
+}
+func sum2(array<int> xs) -> int? {
+    var a = find(xs, 2)?
+    var b = find(xs, 3)?
+    return a + b
+}
+print(sum2({1, 2, 3}))
+print(sum2({1, 2}))
+
+// 非 null 时不影响结果
+func twice() -> int? {
+    var v = find({4}, 4)?
+    return v * 2
+}
+print(twice())
+
+// 三元 / elvis 不受影响
+print(true ? 10 : 20)
+print(false ? 10 : 20)
+print(null ?: 7)
+var m = 5
+print(m > 3 ? "big" : "small")

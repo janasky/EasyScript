@@ -169,7 +169,7 @@ EasyScript/
 ├─ lsp/            语言服务器冒烟测试（test-lsp.ps1 / test-lsp.sh）
 ├─ examples/       官方示例：snake.esc（贪吃蛇）、window_demo.esc（鼠标画板）
 ├─ bench/          性能基准：bench.esc + REPORT.md（跑分记录）
-├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.29.vsix
+├─ vscode-esc/     VS Code 扩展源码（高亮/片段/诊断/补全/格式化/调试/跳转/图标）和打包好的 esc-0.9.30.vsix
 ├─ run_all.bat     跑全部用例（转发到 run_all.ps1，每例 5 秒超时）
 └─ run_all.ps1     真正的跑测逻辑，结果写 _run\
 ```
@@ -2928,6 +2928,56 @@ str f = tm.fileStamp(now()) + ".save"
 writeFile(f, "玩家名字：happ")
 ```
 
+### 集合、空值传播与短声明（0.59.0）
+
+```esc
+# set：自动去重，键按「类型 + 值」区分，所以 1 / "1" / 1.0 是三样东西
+var s = set({3, 1, 2, 2})
+print(s.len(), s.has(2), type(s))        # 3 true set
+s.add(4)
+print(s.toArray())                       # [3, 1, 2, 4]
+print(set({1, "1", 1.0}).len())          # 3
+print(set({1, 2, 3}).inter(set({2, 3, 9})))   # {2, 3}
+# 还有 union / diff / join / map / filter / sort / clone / remove / clear
+
+# catch e when 条件：不满足条件继续往外抛
+try {
+    throw "disk full"
+} catch e when e == "disk full" {
+    print("兜住了: " + e)
+}
+
+# ? 错误传播：值为 null 就从当前函数当场返回，省掉每层 if
+func nameOf(dict u) -> any {
+    return u["name"]?          # 缺这个键就直接返回 null
+}
+print(nameOf({"name": "esc"}))  # esc
+print(nameOf({}))               # null
+
+# deepCopy：深拷贝容器（clone() 是浅的）
+array<array<int>> a = [[1], [2]]
+array<array<int>> b = deepCopy(a)
+b[0][0] = 99
+print(a[0][0], b[0][0])      # 1 99
+
+# := 短声明：当前作用域没有就声明，有就赋值
+x := 41
+x := 42
+print(x)                     # 42
+
+# ! 非空断言：为 null 时报错，否则原样通过
+str? n = "hi"
+print(n!.upper())            # HI
+str? m = null
+# print(m!.upper())          # 报错：null value on '!'
+
+# 下标后面也能直接跟 ? / !：d["k"]! / xs[0]?
+# 子进程
+int pid = spawn("echo hello > out.txt")   # 后台跑，返回 pid
+str out = execOut("echo 纯文本结果")       # 同步跑，返回 stdout
+print(out)
+```
+
 ### 模式、类型与装饰器（0.54.0 补齐）
 
 ```esc
@@ -3146,7 +3196,12 @@ esc\esc.exe --debug test\sort.esc --break 3,12     :: 第 3、12 行各一个断
 ```bat
 run_all.bat                  :: 跑 test\*.esc，结果写 _run\
 run_all.bat -TimeoutSec 10   :: 单个用例超时改 10 秒（默认 5 秒）
+esc test                     :: 内置运行器：不依赖 PowerShell，扫 test/ 全部跑一遍
+esc test test\sugar3.esc     :: 只跑指定的几个文件或目录
 ```
+
+`esc test` 的判定和 `run_all.ps1` 同一套：正常用例要求零错误行，`*_error.esc` 必须真报错。
+输出 `OK 220 passed, 0 failed, 220 total`，有失败时打印现场，退出码 1 可以直接给 CI 用。
 
 判定规则：文件名以 `_error.esc` 结尾的是负例，必须真的报错（输出里出现 `error:`）才算通过；
 其余用例要求零 `error:`，`test\baseline\` 里有同名文件的还要逐字一致。

@@ -1,0 +1,34 @@
+// catch e when 条件：按条件分流，前面的分支不匹配才轮到后面
+func risky(int n) -> int {
+    if n == 60 { throw 60 }
+    if n == 99 { throw "oops" }
+    if n < 0 { throw 1 / 0 }
+    return n
+}
+
+foreach v in {1, 60, 99, -1} {
+    try {
+        print("ok", risky(v))
+    } catch e when e == 60 {
+        print("sixty")
+    } catch e when e == "oops" {
+        print("oops")
+    } catch e {
+        print("other", e)
+    }
+}
+
+// 表达式式 try 也支持 when
+var a = try { risky(60) } catch e when e == 60 { "sixty-expr" }
+print(a)
+
+// when 不成立就继续往外抛，外层能接住
+try {
+    try {
+        throw "inner"
+    } catch e when e == "nope" {
+        print("wrong branch")
+    }
+} catch e {
+    print("outer got", e)
+}

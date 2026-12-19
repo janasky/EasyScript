@@ -639,6 +639,10 @@ Variant Parser::parseTryExpr()
 
     Lexer::Snap bodySnap = lex.snapshot();
     Token bodyTok = current;
+    // 同 parseTry：异常会跳过 rollback，先记一份干净的录制状态
+    size_t recStackBeforeE = recStack.size();
+    std::vector<size_t> recSizeSnapE;
+    for (auto f : lex.recFrames) recSizeSnapE.push_back(f->size());
 
     size_t frameDepthBefore = frames.size();
     size_t stackDepthBefore = g_callStack.size();
@@ -649,6 +653,8 @@ Variant Parser::parseTryExpr()
     Variant res(0LL);
     bool raised = false;
     Variant errVal(0LL);
+    bool wasExit = false;
+    int exitCode = 0;
 
     if (outer)
     {
@@ -668,6 +674,8 @@ Variant Parser::parseTryExpr()
     catch (const EvalError &e)
     {
         raised = true;
+        wasExit = e.fromExit;
+        exitCode = e.exitCode;
         if (e.fromThrow && g_throwHasVal) errVal = g_throwVal;
         else if (e.fromExit) errVal = Variant((long long)e.exitCode);
         else errVal = Variant(e.msg);
@@ -678,7 +686,9 @@ Variant Parser::parseTryExpr()
         // 出错点可能停在表达式中间：回到块开头，静默重扫到 }
         lex.restore(bodySnap);
         current = bodyTok;
-        rollbackRecord();
+        recStack.resize(recStackBeforeE);
+        for (size_t i = 0; i < lex.recFrames.size() && i < recSizeSnapE.size(); i++)
+            if (lex.recFrames[i]->size() > recSizeSnapE[i]) lex.recFrames[i]->resize(recSizeSnapE[i]);
         bool se2 = g_exec;
         bool sThrow = g_throwErrors;
         int sDepth = g_tryDepth;
@@ -738,6 +748,33 @@ Variant Parser::parseTryExpr()
         advance();
     }
 
+    // catch e when 条件：条件为真才算接住（不接就继续往外抛）
+    bool takeWhen = true;
+    if (current.type == TOK_IDENT && current.strVal == "when" && !varName.empty())
+    {
+        advance();
+        Variant cw;
+        bool we = g_exec;
+        if (raised && outer)
+        {
+            g_exec = true;
+            // 条件里能读 e：先把错误值绑进一个临时作用域
+            frames.push_back({});
+            frameLevel.push_back(true);
+            declareLocal(varName, errVal);
+            cw = parseExpr();
+            frames.pop_back();
+            frameLevel.pop_back();
+        }
+        else
+        {
+            g_exec = false;
+            cw = parseExpr();
+        }
+        g_exec = we;
+        takeWhen = isTruthy(cw);
+    }
+
     while (current.type == TOK_NEWLINE || current.type == TOK_SEMI) advance();
     if (current.type != TOK_LBRACE)
     {
@@ -750,7 +787,7 @@ Variant Parser::parseTryExpr()
     frames.push_back({});
     frameLevel.push_back(true);
     if (!varName.empty()) declareLocal(varName, errVal);
-    g_exec = outer && raised;
+    g_exec = outer && raised && takeWhen;
     catchVal = parseExpr();
     while (current.type == TOK_NEWLINE || current.type == TOK_SEMI) advance();
     if (current.type != TOK_RBRACE) perr("need '}' after catch expression\n");
@@ -760,6 +797,19 @@ Variant Parser::parseTryExpr()
     g_exec = savedExecIn;
 
     if (!outer) return Variant(0LL);
+    if (raised && !takeWhen)
+    {
+        // when 不成立：这条错误不归它管，原样往外抛
+        EvalError ex;
+        ex.fromExit = wasExit;
+        ex.fromThrow = g_throwHasVal;
+        ex.exitCode = exitCode;
+        ex.msg = g_lastErrMsg.empty() ? toStr(errVal) : g_lastErrMsg;
+        ex.stack = g_lastErrStack;
+        ex.line = g_lastErrLine;
+        if (wasExit) throw ExitSignal{exitCode};
+        throw ex;
+    }
     return raised ? catchVal : res;
 }
 
@@ -788,6 +838,10 @@ void Parser::parseTry()
     // 记下块开头：出异常时从这里重扫，保证能准确停在 try 块尾
     Lexer::Snap trySnap = lex.snapshot();
     Token tryTok = current;
+    // 异常会跳过 markRecord 的 rollback，recStack / 录制缓冲会留脏；进 try 前记一份干净的
+    size_t recStackBefore = recStack.size();
+    std::vector<size_t> recSizeSnap;
+    for (auto f : lex.recFrames) recSizeSnap.push_back(f->size());
 
     bool ok = true;
     bool wasExit = false;          // 这次异常是 exit 变的（catch 没接住就继续退出）
@@ -839,7 +893,10 @@ void Parser::parseTry()
         // 重扫期间静默：语法还是错的（比如 x = 后面空着），不该再抛一次把 catch 冲掉
         lex.restore(trySnap);
         current = tryTok;
-        rollbackRecord();
+        // 异常是跨栈帧抛上来的，中间那些 markRecord 没来得及 rollback：先清干净再截录制缓冲
+        recStack.resize(recStackBefore);
+        for (size_t i = 0; i < lex.recFrames.size() && i < recSizeSnap.size(); i++)
+            if (lex.recFrames[i]->size() > recSizeSnap[i]) lex.recFrames[i]->resize(recSizeSnap[i]);
         bool se2 = g_exec;
         bool sThrow = g_throwErrors;
         int  sDepth = g_tryDepth;
@@ -944,6 +1001,24 @@ void Parser::parseTry()
             ev = current.strVal;
             advance();
         }
+        // catch e when 条件：条件为真才进这个分支（条件里能用 e）
+        bool hasWhen = false;
+        Variant whenVal(0LL);
+        bool whereExec = g_exec;
+        if (current.type == TOK_IDENT && current.strVal == "when" && !ev.empty())
+        {
+            hasWhen = true;
+            advance();
+            if (!ok && outer)
+            {
+                g_exec = true;
+                if (!ev.empty()) setVar(ev, errVal);            // 先绑定，条件里能读 e
+            }
+            else g_exec = false;                                // try 成功了：只录不跑
+            whenVal = parseExpr();
+            g_exec = whereExec;
+        }
+
         skipBlockGap();
         if (current.type != TOK_LBRACE)
         {
@@ -975,7 +1050,7 @@ void Parser::parseTry()
                          isA(std::get<ObjT>(errVal.data).type, eclss[q]));
         }
 
-        bool take = (!ok && !caught && match);
+        bool take = (!ok && !caught && match && (!hasWhen || isTruthy(whenVal)));
         if (take)
         {
             caught = true;
@@ -5402,8 +5477,10 @@ Variant Parser::parsePrimary()
                 g_errLine = nameLine;
                 g_errCol = nameCol;
                 perr("undefined var %s\n", name.c_str());
+                return parsePostfix(Variant(0LL));
             }
-            return Variant(0LL);
+            // 预扫阶段变量还没有：下标 / 后缀照样吃掉，别把 ']' '!' '?' 留在流里
+            return parsePostfix(Variant(0LL));
         }
 
         // 逐级钻进去：数组按整数下标、字典按字符串键，最后一级留给取值/方法/自增
@@ -5413,7 +5490,7 @@ Variant Parser::parsePrimary()
             if (!nx)
             {
                 if (g_exec) perr("%s: no element for index %s\n", name.c_str(), toStr(path[k]).c_str());
-                return Variant(0LL);
+                return parsePostfix(Variant(0LL));
             }
             slot = nx;
         }
@@ -5655,6 +5732,50 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
     bool safeChain = safeInit;   // 走过 ?. / ?[ 就是安全链，链中出 null 后面一律短路
     while (true)
     {
+        // expr?：值为 null 就当场从这个函数返回（错误传播）；非 null 原样往下走
+        // 要和三元 a ? b : c 区分：? 后面跟的是表达式开头 → 三元，否则是后缀
+        if (current.type == TOK_QUESTION)
+        {
+            Lexer::Snap sQ = lex.snapshot();
+            Token tQ = current;
+            markRecord();
+            advance();
+            TokenType nt = current.type;
+            bool exprStart = (nt == TOK_IDENT || nt == TOK_NUMBER || nt == TOK_STRING ||
+                              nt == TOK_CHR || nt == TOK_LPAREN || nt == TOK_LBRACK || nt == TOK_LBRACE ||
+                              nt == TOK_NOT || nt == TOK_MINUS || nt == TOK_PLUS || nt == TOK_TILDE ||
+                              nt == TOK_FUNC || nt == TOK_IF || nt == TOK_SWITCH || nt == TOK_TRY ||
+                              nt == TOK_THROW || nt == TOK_NULL || nt == TOK_COLON);   // ?: 是 elvis
+            lex.restore(sQ);
+            current = tQ;
+            rollbackRecord();
+            if (!exprStart)
+            {
+                advance();   // 吃掉 ?
+                if (v.tag == Variant::TAG_NULL)
+                {
+                    if (g_funcDepth == 0)
+                    {
+                        perr("'?' (null propagation) can only be used inside a function\n");
+                        return v;
+                    }
+                    g_retVal = v;
+                    g_flow = FLOW_RETURN;
+                }
+                continue;
+            }
+        }
+        // expr!：非空断言 —— null 就报错，非 null 原样往下走（链式用：m!.len()）
+        if (current.type == TOK_NOT)
+        {
+            advance();
+            if (v.tag == Variant::TAG_NULL)
+            {
+                perr("null value on '!' (non-null assertion)\n");
+                return v;
+            }
+            continue;
+        }
         // 安全链中段炸出 null（o?.a.b 里 a 是 null）：后面 . [ ( 全不吃，直接给 null
         if (safeChain && v.tag == Variant::TAG_NULL &&
             (current.type == TOK_DOT || current.type == TOK_SAFEDOT || current.type == TOK_LBRACK ||
@@ -6182,6 +6303,10 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
             return parsePostfix(res);
         }
         res = applyDictMethod(m, slot, args, ok);
+    }
+    else if (slot && slot->tag == Variant::TAG_SET)
+    {
+        res = applySetMethod(m, slot, args, ok);
     }
     else if (slot && slot->tag == Variant::TAG_OBJ)
     {
@@ -6960,6 +7085,7 @@ Variant Parser::parseExpr(bool allowRange)
             if (v.tag == Variant::TAG_ARRAY) mr = applyArrayMethod(pnm, &recv, margs, mok);
             else if (v.tag == Variant::TAG_STR) mr = applyStrMethod(pnm, &recv, margs, mok);
             else if (v.tag == Variant::TAG_DICT) mr = applyDictMethod(pnm, &recv, margs, mok);
+            else if (v.tag == Variant::TAG_SET) mr = applySetMethod(pnm, &recv, margs, mok);
             else if (v.tag == Variant::TAG_OBJ)
             {
                 bool ofound = false;

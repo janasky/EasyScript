@@ -1,0 +1,23 @@
+// 循环里 try/catch 反复抛异常：异常跨栈帧抛出后录制状态不能留脏
+func boom(int n) -> int {
+    throw "b" + str(n)
+}
+var hits = []
+foreach v in {1, 2, 3} {
+    try {
+        print("try", v, boom(v))
+    } catch e {
+        hits.push(e)
+    }
+}
+print(hits.join(","))
+var i = 0
+while i < 3 {
+    i += 1
+    try {
+        if i == 2 { throw i * 10 }
+        print("ok", i)
+    } catch e {
+        print("caught", e)
+    }
+}

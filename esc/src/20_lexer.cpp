@@ -22,6 +22,7 @@ public:
     int bracketDepth = 0;   // 括号内换行不算语句结束
     int braceDepth = 0;     // {} 块里不产生 INDENT / DEDENT（块内靠换行分句，不靠缩进）
     bool rawOpNext = false; // 刚读到 operator：下一个符号整串原样当一个 token
+    int lineIndentCol = -1; // 行首缩进缓存：-1 表示这一行的缩进还没算（跳注释后要沿用同一个值）
 
     // ---------- token 录制 / 回放（while 用） ----------
     // recording 时，所有吐出去的 token 追加进 recFrames 里的每个缓冲
@@ -464,27 +465,42 @@ public:
         // ---------- 行首：缩进 / 空行 / 整行注释 ----------
         while (atLineStart)
         {
-            int col = 0;
-            while (true)
+            // 行首缩进只在「这一行的第一个非注释字符」处算一次：
+            // /* c */ print(1) 里注释的宽度不算缩进，不能因此多发一个 INDENT
+            if (lineIndentCol < 0)
             {
-                if (peek() == ' ')       { col += 1; advance(); }
-                else if (peek() == '\t') { col += 4; advance(); }
-                else break;
+                int col0 = 0;
+                while (true)
+                {
+                    if (peek() == ' ')       { col0 += 1; advance(); }
+                    else if (peek() == '\t') { col0 += 4; advance(); }
+                    else break;
+                }
+                lineIndentCol = col0;
             }
+            int col = lineIndentCol;
 
-            if (peek() == '\n') { advance(); continue; }   // 空行
-            if (peek() == '\r') { advance(); continue; }
-            if (peek() == '#') { skipLineComment(); continue; }
-            if (peek() == '/' && peekNext() == '/') { skipLineComment(); continue; }
-            if (peek() == '/' && peekNext() == '*') { skipBlockComment(); continue; }
+            if (peek() == '\n') { advance(); lineIndentCol = -1; continue; }   // 空行
+            if (peek() == '\r') { advance(); lineIndentCol = -1; continue; }
+            if (peek() == '#') { skipLineComment(); lineIndentCol = -1; continue; }
+            if (peek() == '/' && peekNext() == '/') { skipLineComment(); lineIndentCol = -1; continue; }
+            if (peek() == '/' && peekNext() == '*')
+            {
+                int ln0 = line;
+                skipBlockComment();
+                if (line != ln0) lineIndentCol = -1;   // 跨行注释：后面那行重新算缩进
+                continue;
+            }
 
             if (peek() == '\0')
             {
                 atLineStart = false;
+                lineIndentCol = -1;
                 return endOfFile();
             }
 
             atLineStart = false;
+            lineIndentCol = -1;
             curLineCol = col;
             g_lineIndent = col;
 
@@ -697,7 +713,9 @@ public:
                     return Token(TOK_DOTDOT);
                 }
                 return Token(TOK_DOT);
-            case ':': return Token(TOK_COLON);
+            case ':':
+                if (peek() == '=') { advance(); return Token(TOK_COLONEQ); }   // name := value
+                return Token(TOK_COLON);
             case ';': return Token(TOK_SEMI);
             case '&':
                 if (peek() == '=') { advance(); return Token(TOK_BITAND_EQ); }
@@ -1631,6 +1649,7 @@ bool isBuiltinName(const std::string &n)
         "winKey", "winMouseX", "winMouseY", "winMouseDown", "winClick",
         "winWidth", "winHeight", "winTime", "winFps", "winTitle",
         "range", "enumerate", "zip", "sorted", "sum",
+        "set", "deepCopy", "spawn", "execOut",
         "rand", "randInt", "lastError", "stackTrace",
         "reMatch", "reFullMatch", "reFind", "reFindAll",
         "reReplace", "reReplaceFirst", "reSplit", "reGroups",
@@ -2148,7 +2167,7 @@ static std::string bcSerialize()
 {
     std::string out;
     out += "ESCB";
-    bcPutU32(out, 1);
+    bcPutU32(out, 2);
     bcPutU32(out, (unsigned)g_bcUnits.size());
     for (size_t i = 0; i < g_bcUnits.size(); i++)
     {
@@ -2165,7 +2184,7 @@ static bool bcDeserialize(const std::string &blob)
     if (blob.size() < 12 || blob.compare(0, 4, "ESCB") != 0) return false;
     BcReader r(blob);
     r.p = 4;
-    if (r.u32() != 1) return false;
+    if (r.u32() != 2) return false;
     unsigned n = r.u32();
     if (!r.ok || n == 0 || n > 100000) return false;
     g_bcUnits.clear();
@@ -2213,7 +2232,7 @@ static std::string bcHex64(unsigned long long v)
 static bool bcCacheSave(const std::string &path, const std::vector<Token> &toks)
 {
     std::string out = "ESCT";
-    bcPutU32(out, 1);
+    bcPutU32(out, 2);
     bcPutToks(out, toks);
     std::ofstream f(ioPath(path).c_str(), std::ios::binary | std::ios::trunc);
     if (!f) return false;
@@ -2229,7 +2248,7 @@ static bool bcCacheLoad(const std::string &path, std::vector<Token> &toks)
     if (blob.size() < 12 || blob.compare(0, 4, "ESCT") != 0) return false;
     BcReader r(blob);
     r.p = 4;
-    if (r.u32() != 1) return false;
+    if (r.u32() != 2) return false;
     unsigned tc = r.u32();
     if (!bcGetToks(r, toks, tc)) return false;
     return r.p <= blob.size() && !toks.empty();
@@ -2817,6 +2836,133 @@ static std::string netNameFromUrl(const std::string &u)
         if (bad.find(name[i]) != std::string::npos) name[i] = '_';
     if (name.size() > 120) name = name.substr(0, 120);
     return name;
+}
+
+// 集合的几个核心操作定义在 40_runtime.cpp（要用到 dictKeysOrdered 等）
+bool setInsert(Variant &s, const Variant &v);
+bool setAddFrom(Variant &s, const Variant &src);
+
+// 深拷贝：数组/字典/集合/对象逐层复制，普通值直接抄
+static Variant deepCopyImpl(const Variant &v)
+{
+    if (v.tag == Variant::TAG_ARRAY)
+    {
+        ArrayT out;
+        for (auto &x : arrOf(v)) out.push_back(deepCopyImpl(x));
+        return Variant(out);
+    }
+    if (v.tag == Variant::TAG_DICT)
+    {
+        DictT out;
+        const DictT &d = dictOf(v);
+        for (auto &k : dictKeysOrdered(d))
+        {
+            auto it = d.find(k);
+            if (it != d.end()) out[k] = deepCopyImpl(it->second);
+        }
+        out.keyKind = d.keyKind;
+        return Variant(out);
+    }
+    if (v.tag == Variant::TAG_SET)
+    {
+        SetT out;
+        const SetT &s = setOf(v);
+        for (auto &k : dictKeysOrdered(s))
+        {
+            auto it = s.find(k);
+            if (it != s.end()) out[k] = deepCopyImpl(it->second);
+        }
+        return Variant(out);
+    }
+    if (v.tag == Variant::TAG_OBJ)
+    {
+        ObjT o = std::get<ObjT>(v.data);
+        DictT out;
+        for (auto &k : dictKeysOrdered(o.fields))
+        {
+            auto it = o.fields.find(k);
+            if (it != o.fields.end()) out[k] = deepCopyImpl(it->second);
+        }
+        out.keyKind = o.fields.keyKind;
+        o.fields = out;
+        return Variant(o);
+    }
+    return v;
+}
+
+// Windows 上把命令交给 cmd.exe（popen 走的是 sh，直接给 echo/dir 这类命令找不到）
+static std::string shellWrap(const std::string &cmd)
+{
+#ifdef _WIN32
+    const char *cs = std::getenv("COMSPEC");
+    std::string sh = cs ? cs : "C:\\Windows\\System32\\cmd.exe";
+    return "\"" + sh + "\" /c \"" + cmd + "\"";
+#else
+    return cmd;
+#endif
+}
+
+// 跑一条命令，把它吐到 stdout/stderr 的东西收成字符串；code 回填退出码
+static std::string runCapture(const std::string &cmd, int &code)
+{
+    code = -1;
+#if defined(ESC_WASM)
+    (void)cmd;
+    return std::string();
+#else
+    std::string full = cmd + " 2>&1";
+#ifdef _WIN32
+    FILE *p = _popen(ioPath(full).c_str(), "r");
+#else
+    FILE *p = popen(full.c_str(), "r");
+#endif
+    if (!p) return std::string();
+    std::string out;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), p)) > 0) out.append(buf, n);
+#ifdef _WIN32
+    code = _pclose(p);
+#else
+    int st = pclose(p);
+    code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return out;
+#endif
+}
+
+// 后台起一条命令，不等待；返回进程号（失败 -1）
+static long long spawnDetached(const std::string &cmd)
+{
+#if defined(ESC_WASM)
+    (void)cmd;
+    return -1;
+#elif defined(_WIN32)
+    std::string c = shellWrap(cmd);
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(nullptr, c.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return -1;
+    long long pid = (long long)pi.dwProcessId;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);   // 关掉句柄，进程自己继续跑
+    return pid;
+#else
+    std::vector<char *> av;
+    std::string shell = "/bin/sh";
+    std::string flag = "-c";
+    std::string c = cmd;
+    av.push_back((char *)shell.c_str());
+    av.push_back((char *)flag.c_str());
+    av.push_back((char *)c.c_str());
+    av.push_back(nullptr);
+    int pid = 0;
+    if (posix_spawn(&pid, shell.c_str(), nullptr, nullptr, av.data(), environ) != 0) return -1;
+    return (long long)pid;
+#endif
 }
 
 Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
@@ -3668,6 +3814,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         case Variant::TAG_STR: return Variant(std::string("str"));
         case Variant::TAG_ARRAY: return Variant(std::string("array"));
         case Variant::TAG_DICT: return Variant(std::string("dict"));
+        case Variant::TAG_SET: return Variant(std::string("set"));
         case Variant::TAG_FUNC: return Variant(std::string("func"));
         case Variant::TAG_PTR: return Variant(std::string("ptr"));
         case Variant::TAG_OBJ: return Variant(std::get<ObjT>(args[0].data).type);   // 返回类名
@@ -3734,9 +3881,45 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         gcCollect();
         return Variant(g_gcLiveCount);   // 回收后判定存活的容器数
     }
-    if (fn == "len")
+    if (fn == "set")
+    {
+        SetT s;
+        Variant sv(s);
+        for (auto &a : args)
+            if (!setAddFrom(sv, a)) setInsert(sv, a);   // 单个值也能塞（set(1) = {1}）
+        return sv;
+    }
+    if (fn == "deepCopy" || fn == "deepcopy")
     {
         if (args.empty())
+        {
+            if (g_exec) perr("deepCopy needs (x)\n");
+            return Variant(0LL);
+        }
+        return deepCopyImpl(args[0]);
+    }
+    if (fn == "spawn")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("spawn needs (cmd)\n");
+            return Variant(-1LL);
+        }
+        return Variant((long long)spawnDetached(toStr(args[0])));
+    }
+    if (fn == "execOut")
+    {
+        if (args.empty())
+        {
+            if (g_exec) perr("execOut needs (cmd)\n");
+            return Variant(std::string(""));
+        }
+        int code = 0;
+        std::string out = runCapture(toStr(args[0]), code);
+        return Variant(out);
+    }
+    if (fn == "len")
+    {        if (args.empty())
         {
             if (g_exec) perr("len needs (x)\n");
             return Variant(0LL);
@@ -3744,6 +3927,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         if (args[0].tag == Variant::TAG_ARRAY) return Variant((long long)arrOf(args[0]).size());
         if (args[0].tag == Variant::TAG_STR) return Variant((long long)utf8Len(std::get<std::string>(args[0].data)));
         if (args[0].tag == Variant::TAG_DICT) return Variant((long long)dictOf(args[0]).size());
+        if (args[0].tag == Variant::TAG_SET) return Variant((long long)setOf(args[0]).size());
         return Variant(1LL);   // chr / 数字都算 1 个
     }
     if (fn == "substr")
@@ -3906,6 +4090,16 @@ void foreachPair(const Variant &c, int i, bool wantPair, Variant &idx, Variant &
         elem = wantPair ? (it == d.end() ? Variant(0LL) : it->second) : Variant(ks[i]);
         return;
     }
+    if (c.tag == Variant::TAG_SET)
+    {
+        // 集合按插入顺序取第 i 个；带下标时给位置序号
+        const SetT &s = setOf(c);
+        std::vector<std::string> ks = dictKeysOrdered(s);
+        if (i < 0 || i >= (int)ks.size()) return;
+        auto it = s.find(ks[i]);
+        elem = (it == s.end()) ? Variant(0LL) : it->second;
+        return;
+    }
     elemAt(c, i, elem);
 }
 
@@ -3951,6 +4145,7 @@ Variant callStaticMethod(const std::string &cls, const std::string &m,
 Variant applyArrayMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 Variant applyStrMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 Variant applyDictMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
+Variant applySetMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 Variant applyEnumValMethod(const std::string &m, Variant *slot, std::vector<Variant> &args, bool &ok);
 int asyncSpawn(const std::string &fn, const std::vector<Variant> &args);
 Variant asyncAwait(int id);

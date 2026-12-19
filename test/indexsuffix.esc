@@ -1,0 +1,17 @@
+// 下标之后的 ? / ! 后缀（0.59.0 修）
+func pick(dict d, array<str> xs) -> any {
+    var a = d["k"]!
+    var b = xs[0]!
+    var c = xs[0]?
+    return a + b + c
+}
+print(pick({"k": "A"}, ["B"]))
+func early(dict d) -> any {
+    var v = d["nope"]?
+    return "not-reached"
+}
+print(early({}))
+func nest(dict d) -> any {
+    return d["a"]["b"]!
+}
+print(nest({"a": {"b": "deep"}}))

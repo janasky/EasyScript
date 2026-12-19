@@ -439,6 +439,11 @@ struct ObjT {
     DictT fields;
 };
 
+// 集合：不重复的元素，保持插入顺序。
+// 底层直接复用 DictT——键是「类型名 + \x1f + 值的文本」，值是原值，
+// 这样 1 和 "1"、1 和 1.0 各自独立，查重 O(log n)，遍历顺序就是加入顺序。
+struct SetT : DictT { };
+
 // 指针：指向某个变量（可选再带一串下标/键），解引用时按 frame + name 现场找，
 // 不存裸地址——栈帧是 vector，随时可能重新分配
 struct PtrT {
@@ -456,9 +461,10 @@ struct Variant {
     // 想要独立副本用 arrCopy / clone()。要拿真正的 vector/map 用 arrOf / dictOf。
     std::variant<std::monostate, long long, double, std::string,
                  std::shared_ptr<ArrayT>, std::shared_ptr<DictT>, PtrT, ObjT,
-                 std::shared_ptr<GenState>, std::shared_ptr<BigInt>> data;
+                 std::shared_ptr<GenState>, std::shared_ptr<BigInt>,
+                 std::shared_ptr<SetT>> data;
 
-    enum TypeTag { TAG_NULL, TAG_INT, TAG_FLOAT, TAG_CHR, TAG_STR, TAG_ARRAY, TAG_DICT, TAG_FUNC, TAG_PTR, TAG_OBJ, TAG_GEN, TAG_BIG, TAG_DEC } tag;
+    enum TypeTag { TAG_NULL, TAG_INT, TAG_FLOAT, TAG_CHR, TAG_STR, TAG_ARRAY, TAG_DICT, TAG_FUNC, TAG_PTR, TAG_OBJ, TAG_GEN, TAG_BIG, TAG_DEC, TAG_SET } tag;
 
     Variant() : data(std::monostate{}), tag(TAG_NULL) {}
     Variant(long long v) : data(v), tag(TAG_INT) {}
@@ -479,6 +485,12 @@ struct Variant {
     }
     Variant(PtrT v) : data(std::move(v)), tag(TAG_PTR) {}
     Variant(ObjT v) : data(std::move(v)), tag(TAG_OBJ) {}
+    Variant(SetT v) : data(std::monostate{}), tag(TAG_SET)
+    {
+        std::shared_ptr<SetT> sp = std::make_shared<SetT>(std::move(v));
+        data = sp;
+        gcReg(sp, 3);
+    }
     Variant(std::shared_ptr<GenState> v) : data(std::move(v)), tag(TAG_GEN) {}   // 生成器（惰性 yield）
     Variant(BigInt v) : data(std::make_shared<BigInt>(std::move(v))), tag(TAG_BIG) {}
 
@@ -559,6 +571,8 @@ inline ArrayT &arrOf(Variant &v) { return *std::get<std::shared_ptr<ArrayT>>(v.d
 inline const ArrayT &arrOf(const Variant &v) { return *std::get<std::shared_ptr<ArrayT>>(v.data); }
 inline DictT &dictOf(Variant &v) { return *std::get<std::shared_ptr<DictT>>(v.data); }
 inline const DictT &dictOf(const Variant &v) { return *std::get<std::shared_ptr<DictT>>(v.data); }
+inline SetT &setOf(Variant &v) { return *std::get<std::shared_ptr<SetT>>(v.data); }
+inline const SetT &setOf(const Variant &v) { return *std::get<std::shared_ptr<SetT>>(v.data); }
 
 // DictT 的插入/删除要同步维护 order（写在 Variant 完整定义之后）
 inline Variant &DictT::operator[](const std::string &k)
@@ -642,6 +656,11 @@ void gcCollect()
             ArrayT &a = *static_cast<ArrayT *>(holds[i].get());
             for (auto &x : a) gcChildPtrs(x, kids);
         }
+        else if (pool[i].kind == 3)
+        {
+            SetT &s = *static_cast<SetT *>(holds[i].get());
+            for (auto &kv : s) gcChildPtrs(kv.second, kids);
+        }
         else
         {
             DictT &d = *static_cast<DictT *>(holds[i].get());
@@ -672,6 +691,11 @@ void gcCollect()
             ArrayT &a = *static_cast<ArrayT *>(holds[i].get());
             for (auto &x : a) gcChildPtrs(x, kids);
         }
+        else if (pool[i].kind == 3)
+        {
+            SetT &s = *static_cast<SetT *>(holds[i].get());
+            for (auto &kv : s) gcChildPtrs(kv.second, kids);
+        }
         else
         {
             DictT &d = *static_cast<DictT *>(holds[i].get());
@@ -695,6 +719,7 @@ void gcCollect()
         {
             freed++;
             if (pool[i].kind == 1) static_cast<ArrayT *>(holds[i].get())->clear();
+            else if (pool[i].kind == 3) static_cast<SetT *>(holds[i].get())->clear();
             else static_cast<DictT *>(holds[i].get())->clear();
         }
         else alive++;
@@ -1043,6 +1068,7 @@ std::string variantTypeName(const Variant &v)
         case Variant::TAG_CHR: return "chr";
         case Variant::TAG_ARRAY: return "array";
         case Variant::TAG_DICT: return "dict";
+        case Variant::TAG_SET: return "set";
         case Variant::TAG_PTR: return "ptr";
         case Variant::TAG_FUNC: return "func";
         case Variant::TAG_NULL: return "null";
@@ -2843,6 +2869,7 @@ long long toInt(const Variant &v)
         case Variant::TAG_ARRAY: return 0;
         case Variant::TAG_NULL: return 0;
         case Variant::TAG_DICT: return 0;
+        case Variant::TAG_SET: return 0;
         case Variant::TAG_FUNC: return 0;
         case Variant::TAG_PTR: return 0;
         case Variant::TAG_DEC:
@@ -2879,6 +2906,7 @@ double toDouble(const Variant &v)
         case Variant::TAG_ARRAY: return 0.0;
         case Variant::TAG_NULL: return 0.0;
         case Variant::TAG_DICT: return 0.0;
+        case Variant::TAG_SET: return 0.0;
         case Variant::TAG_FUNC: return 0.0;
         case Variant::TAG_PTR: return 0.0;
         case Variant::TAG_DEC:
@@ -3119,6 +3147,22 @@ std::string toStr(const Variant &v)
             out += "}";
             return out;
         }
+        case Variant::TAG_SET:
+        {
+            const SetT &s = setOf(v);
+            std::string out;
+            bool first = true;
+            for (auto &k : dictKeysOrdered(s))
+            {
+                auto it = s.find(k);
+                if (it == s.end()) continue;
+                if (!first) out += ", ";
+                first = false;
+                out += toStr(it->second);
+            }
+            if (first) return "set()";   // 空集合打成 set()，和空字典 {} 区分开
+            return "{" + out + "}";
+        }
         case Variant::TAG_NULL:
             return "null";
         case Variant::TAG_GEN:
@@ -3200,6 +3244,7 @@ bool isTruthy(const Variant &v)
         case Variant::TAG_STR: return !std::get<std::string>(v.data).empty();
         case Variant::TAG_ARRAY: return !arrOf(v).empty();
         case Variant::TAG_DICT: return !dictOf(v).empty();
+        case Variant::TAG_SET: return !setOf(v).empty();
         case Variant::TAG_NULL: return false;
         case Variant::TAG_FUNC: return true;
         case Variant::TAG_PTR: return !std::get<PtrT>(v.data).isNull;

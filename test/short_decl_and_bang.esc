@@ -1,0 +1,35 @@
+// := 短声明 / 重赋值
+x := 10
+print(x)
+x := x + 5
+print(x)
+func f() -> int {
+    a := 3
+    b := a * 2
+    a := 7
+    return a + b
+}
+print(f())
+foreach i in {1, 2} {
+    t := i * 100
+    print(t)
+}
+class P { int x = 1 }
+p := P()
+print(p.x)
+
+// ! 非空断言：非 null 原样通过，null 报错
+func mayNull(int n) -> str? {
+    if n > 0 { return "v" + str(n) }
+    return null
+}
+var v = mayNull(3)
+print(v!.len(), v!.upper())
+try {
+    var b = mayNull(0)
+    print(b!.len())
+} catch e {
+    print("caught:", e)
+}
+print(!true)
+print(1 != 2)

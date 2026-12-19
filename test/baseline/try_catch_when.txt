@@ -1,0 +1,6 @@
+ok 1
+sixty
+oops
+other line 5:27: divide by zero
+sixty-expr
+outer got inner

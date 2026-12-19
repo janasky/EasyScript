@@ -1,0 +1,17 @@
+/* 行首块注释后面直接跟语句：不能因为注释的宽度多发缩进 */
+/* hi */ print("one")
+var a = 2 /* mid */ + 3
+print(a)
+/* 独占一行 */
+print("two")
+func g(int n) -> int {
+    /* c1 */ if n > 0 {
+        return 1
+    }
+    /* c2
+       c3 */ return 2
+}
+print(g(1), g(-1))
+/* multi
+   line */
+print("three")
