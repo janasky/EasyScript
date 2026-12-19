@@ -1,0 +1,16 @@
+(1, a, true)
+type=tuple len=3
+t[0]=1 t[1]=a t.2=true
+解构: 1 / a / true
+reversed=[true, a, 1]
+slice=[1, a]
+join=1-a-true
+contains=true
+index=1
+(1,)
+()
+((1, 2), (3, 4))
+m.1.0=(3, 4)
+for 求和=60
+两元解构=7,8
+deepCopy type=tuple -> (1, a, true)

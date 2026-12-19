@@ -1,0 +1,78 @@
+name: pkg-index
+
+# 自动收录社区包：任何在仓库上打 easyscript-pkg topic 的项目，每天夜里会被
+# 拉进 docs/pkg-index.txt 的「自动收录」区段，再由 Pages 发出去。
+# 手工维护的条目写在区段外面，不会被覆盖。
+
+on:
+  schedule:
+    - cron: "37 18 * * *"   # 每天 UTC 18:37 = 北京时间 02:37
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 拉取 topic 为 easyscript-pkg 的仓库
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p _pkg
+          : > _pkg/auto.txt
+          for page in 1 2 3; do
+            curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $TOKEN" \
+              "https://api.github.com/search/repositories?q=topic:easyscript-pkg&per_page=100&page=$page&sort=stars&order=desc" \
+              > _pkg/page.json
+            count=$(jq '.items | length' _pkg/page.json)
+            if [ "$count" = "0" ]; then break; fi
+            jq -r '.items[] | [.full_name, (.description // "（无描述）"), ([.topics[]? | select(. != "easyscript-pkg")] | join(","))] | @tsv' \
+              _pkg/page.json >> _pkg/auto.txt
+            if [ "$count" -lt 100 ]; then break; fi
+          done
+          sort -u _pkg/auto.txt -o _pkg/auto.txt || true
+          echo "auto entries: $(wc -l < _pkg/auto.txt)"
+
+      - name: 重写 docs/pkg-index.txt 的自动区段
+        run: |
+          set -euo pipefail
+          SRC=docs/pkg-index.txt
+          B=_pkg/new.txt
+          awk '
+            /^# --- 自动收录开始/ { print; while ((getline line < "_pkg/auto.txt") > 0) print line; skip=1; next }
+            /^# --- 自动收录结束/ { skip=0 }
+            skip != 1 { print }
+          ' "$SRC" > "$B"
+
+          # 文件里还没有这两个标记时，把区段补到末尾（保留原有内容）
+          if ! grep -q '自动收录开始' "$B"; then
+            {
+              echo ""
+              echo "# --- 自动收录开始（CI 生成，勿手改）---"
+              cat _pkg/auto.txt
+              echo "# --- 自动收录结束 ---"
+            } >> "$B"
+          fi
+
+          mv "$B" "$SRC"
+          echo "--- 结果 ---"
+          cat "$SRC"
+
+      - name: 提交
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- docs/pkg-index.txt; then
+            echo "没有变化"
+            exit 0
+          fi
+          git add docs/pkg-index.txt
+          git commit -m "docs: 刷新包索引（自动收录 easyscript-pkg topic）"
+          git push

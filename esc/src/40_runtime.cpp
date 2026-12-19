@@ -722,8 +722,11 @@ void Parser::parseWhile()
     // 只录不执行：第一轮也交给重放（和后面每轮走同一条路径），
     // 这样 body 里的 label / goto 才有块可落，不会漏到外层去
     g_exec = false;
+    bool savedRecOnly = g_recOnly;
+    g_recOnly = true;      // 粘住：这一遍里被调用到的用户函数也不能顺手把副作用做了
     if (brace) parseBraceBody(false);
     else parseSuite(false);
+    g_recOnly = savedRecOnly;
     g_exec = savedExecBody;
     lex.recFrames.pop_back();
     lex.recording = savedRec2;
@@ -6429,6 +6432,16 @@ Variant applyArrayMethod(const std::string &m, Variant *slot, std::vector<Varian
         return Variant(0LL);
     };
 
+    // 元组不可变：改自身的方法一律拒绝，返回新值的（slice/sorted/map/filter…）照常可用
+    if (slot->isTuple)
+    {
+        static const char *kMut[] = {"push", "append", "pop", "insert", "remove", "clear",
+                                     "reverse", "sort", "rsort", "fill", "shuffle",
+                                     "removeIf", "splice"};
+        for (const char *w : kMut)
+            if (m == w) return bad("cannot modify a tuple (tuples are immutable; build an array instead)");
+    }
+
     if (m == "push" || m == "append")
     {
         if (args.empty()) return bad("needs (value)");
@@ -9255,7 +9268,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.60.8";
+static const char *ESC_VERSION = "0.60.9";
 
 static void printUsage()
 {

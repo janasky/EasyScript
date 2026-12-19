@@ -5,7 +5,13 @@
 # 缓存位置： ~/.esc/pkg/index.txt；强制刷新： esc --pkg update
 # 换清单地址（内网/自建索引）： 设环境变量 ESC_PKG_INDEX
 #
+# 想让自己的库被自动收录：给仓库加 topic `easyscript-pkg`，CI 每天北京时间 02:37
+# 会按 star 数拉一遍写进下面的「自动收录」区段，不用发 PR。
+#
 # 示例（去掉行首的 # 就能被 esc --pkg search 搜到）：
 # someone/esc-utils	常用工具函数	utils,tools,helper
 
-# --- 下面开始正式条目 ---
+# --- 手工条目（CI 不会动这一区）---
+
+# --- 自动收录开始（CI 生成，勿手改）---
+# --- 自动收录结束 ---

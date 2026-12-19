@@ -1,0 +1,53 @@
+# lib/http.esc 的「纯协议」那一半：不发网络，只拼报文 / 拆报文。
+# 真发请求的那一半要靠本地服务器，不适合进 CI，单独用 _srv.py 手测。
+import "../lib/http.esc" as http
+import "../lib/str.esc" as strext
+
+# ---- URL 拆解 ----
+var u = http.parseUrl("http://user:pw@example.com:8080/a/b?x=1&y=2#frag")
+print("scheme=" + u["scheme"] + " host=" + u["host"] + " port=" + str(u["port"]))
+print("user=" + u["user"] + " path=" + u["path"] + " query=" + u["query"] + " hash=" + u["hash"])
+
+var u2 = http.parseUrl("https://example.com")
+print("默认端口=" + str(u2["port"]) + " path=[" + u2["path"] + "]")
+
+# ---- URL 拼装（往返）----
+print("回拼=" + http.buildUrl(u))
+
+# ---- 查询串 ----
+var q = http.queryEncode({"a": "x y", "b": "1&2", "c": "中"})
+print("encode=" + q)
+var pairs = http.parseQuery(q)
+print("parseQuery 段数=" + str(pairs.len()))
+print("decode a=" + http.queryDecode(q)["a"] + " b=" + http.queryDecode(q)["b"])
+print("buildQuery=" + http.buildQuery({{"k", "v"}, {"k2", "v2"}}))
+
+# ---- 状态码文案 ----
+print("200=" + http.statusText(200) + " 404=" + http.statusText(404) + " 999=[" + http.statusText(999) + "]")
+
+# ---- 请求报文 ----
+# 报文里带 CRLF，直接 print 会让输出里混进控制字符（基线不好比），
+# 按行拆开打印，行首加 | 表示这是一行报文
+str req = http.buildRequest("POST", "http://example.com/api?a=1", {"Content-Type": "application/json"}, "{\"k\":1}")
+print("---- 请求报文 ----")
+array rl = strext.splitLines(req)
+int ri = 0
+while ri < rl.len() {
+    print("| " + rl[ri])
+    ri++
+}
+print("请求行数=" + str(rl.len()))
+
+# ---- 响应报文解析（含重复头、Set-Cookie）----
+str raw = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\nContent-Length: 5\r\n\r\nhello"
+var r = http.parseResponse(raw)
+print("status=" + str(r["status"]) + " text=" + r["text"] + " ct=" + http.header(r["headers"], "content-type"))
+print("setCookie 数=" + str(r["setCookie"].len()))
+
+# ---- Cookie ----
+var c = http.parseSetCookie("sid=abc; Path=/; HttpOnly; Max-Age=60")
+print("cookie name=" + c["name"] + " value=" + c["value"] + " httpOnly=" + str(c["httpOnly"]))
+print("cookieHeader=" + http.cookieHeader({"sid": "abc", "t": "1"}))
+
+# ---- toCurl ----
+print("curl=" + http.toCurl("GET", "http://example.com/a b", {"X-A": "1"}, ""))

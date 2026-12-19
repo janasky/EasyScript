@@ -507,6 +507,12 @@ struct Variant {
     // 值仍然是 1/0（bool 就是 int 的别名，参与算术、比较都不变），只是打印成 true/false。
     bool isBool = false;
 
+    // 这个 array 其实是元组：底层数据仍是 TAG_ARRAY 的 shared_ptr<ArrayT>，
+    // 只是多一个标记，让 type() 说 tuple、打印用圆括号、写操作一律拒绝。
+    // 不新开 TAG 是有意的：元组要能当数组用（下标、len、for 遍历、解构），
+    // 另开一个 TAG 就得把 70 多处 TAG_ARRAY 分支全部改成「array 或 tuple」，风险远大于收益。
+    bool isTuple = false;
+
     // 只有 TAG_DEC 用：值是 decMant / 10^decScale
     int decScale = 0;
 
@@ -843,6 +849,13 @@ std::vector<std::vector<Token>> *g_curDefers = nullptr;   // 正在录制的函�
 // 当前是否处于「真正要执行」的分支：if/elif/else 里没命中的分支只解析不执行
 bool g_exec = true;
 
+// 粘性版：while / repeat 的循环体是「先整段扫一遍只录 token，再回放执行」，
+// 扫的这遍 g_exec 也是 false。但用户函数一旦被调用，callFuncByName 会把 g_exec
+// 置回 true，于是函数里的 tcpConnect / writeFile 之类副作用会真跑一次（结果被丢掉，
+// 表现为「循环里的网络/文件操作执行了两遍」）。g_recOnly 在整个录制期间恒为 true，
+// 用它拦住副作用内置和有副作用的用户函数调用。
+bool g_recOnly = false;
+
 // --check：只查语法。这个模式下 import 也要跟着展开，被导入模块的语法错才算查得出来
 bool g_checkMode = false;
 
@@ -1066,7 +1079,7 @@ std::string variantTypeName(const Variant &v)
         case Variant::TAG_FLOAT: return "float";
         case Variant::TAG_STR: return "str";
         case Variant::TAG_CHR: return "chr";
-        case Variant::TAG_ARRAY: return "array";
+        case Variant::TAG_ARRAY: return v.isTuple ? "tuple" : "array";
         case Variant::TAG_DICT: return "dict";
         case Variant::TAG_SET: return "set";
         case Variant::TAG_PTR: return "ptr";
@@ -3124,14 +3137,15 @@ std::string toStr(const Variant &v)
             return decToStr(v);
         case Variant::TAG_ARRAY:
         {
-            std::string out = "[";
             const ArrayT &arr = arrOf(v);
+            std::string out = v.isTuple ? "(" : "[";
             for (int i = 0; i < (int)arr.size(); i++)
             {
                 if (i) out += ", ";
                 out += toStr(arr[i]);
             }
-            out += "]";
+            if (v.isTuple && arr.size() == 1) out += ",";   // 单元素元组打成 (1,)，和 (1) 区分
+            out += v.isTuple ? ")" : "]";
             return out;
         }
         case Variant::TAG_DICT:

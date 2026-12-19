@@ -1,0 +1,22 @@
+scheme=http host=example.com port=8080
+user=user path=/a/b query=x=1&y=2 hash=frag
+默认端口=443 path=[/]
+回拼=http://user:pw@example.com:8080/a/b?x=1&y=2#frag
+encode=a=x%20y&b=1%262&c=%E4%B8%AD
+parseQuery 段数=3
+decode a=x y b=1&2
+buildQuery=k=v&k2=v2
+200=OK 404=Not Found 999=[Server Error]
+---- 请求报文 ----
+| POST /api?a=1 HTTP/1.1
+| Content-Type: application/json
+| Host: example.com
+| Content-Length: 7
+| 
+| {"k":1}
+请求行数=6
+status=200 text=hello ct=text/plain
+setCookie 数=2
+cookie name=sid value=abc httpOnly=1
+cookieHeader=sid=abc; t=1
+curl=curl -sS -i -X GET 'http://example.com/a b' -H 'X-A: 1'

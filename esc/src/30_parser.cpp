@@ -5703,6 +5703,19 @@ Variant Parser::parsePrimary()
                 // f?.(...)：左边不是 null，按普通函数值调用走（parsePostfix 里的 '(' 分支）
                 return parsePostfix(*target, target);
             }
+            // 数组 / 元组的点号下标：t.0 t.1 t.0.2（和 parsePostfix 主循环里的那条同义）
+            if (current.type == TOK_NUMBER && target && target->tag == Variant::TAG_ARRAY)
+            {
+                long long idx = current.hasInt ? current.intVal : (long long)current.numberVal;
+                advance();
+                Variant *slot = elemRef(target, Variant(idx), false);
+                if (!slot)
+                {
+                    if (g_exec) perr("%s has no element %lld\n", target->isTuple ? "tuple" : "array", idx);
+                    return Variant::makeNull();
+                }
+                return parsePostfix(*slot);
+            }
             if (current.type != TOK_IDENT)
             {
                 perr("need a method name after '.'\n");
@@ -6169,6 +6182,20 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
             bool safe = (current.type == TOK_SAFEDOT);
             if (safe) safeChain = true;
             advance();
+            // 元组 / 数组的下标也能用点号写：t.0 t.1（Python 那边就是这么写的）
+            if (v.tag == Variant::TAG_ARRAY && current.type == TOK_NUMBER)
+            {
+                long long idx = current.hasInt ? current.intVal : (long long)current.numberVal;
+                advance();
+                Variant *slot = elemRef(&v, Variant(idx), false);
+                if (!slot)
+                {
+                    if (g_exec) perr("%s has no element %lld\n", v.isTuple ? "tuple" : "array", idx);
+                    v = Variant::makeNull();
+                }
+                else v = *slot;
+                continue;
+            }
             if (current.type != TOK_IDENT)
             {
                 perr("need a method name after '.'\n");
@@ -7238,12 +7265,19 @@ Variant Parser::parseExpr(bool allowRange)
     while (current.type == TOK_PIPE)
     {
         advance();
-        if (current.type != TOK_IDENT)
+        // 右侧允许裸函数名：标识符，以及 str/int/float/chr 这几个「关键字形式的内置转换」
+        std::string pnm;
+        bool castPipe = false;
+        if (current.type == TOK_IDENT) pnm = current.strVal;
+        else if (current.type == TOK_STR) { pnm = "str"; castPipe = true; }
+        else if (current.type == TOK_INT) { pnm = "int"; castPipe = true; }
+        else if (current.type == TOK_FLOAT) { pnm = "float"; castPipe = true; }
+        else if (current.type == TOK_CHR) { pnm = "chr"; castPipe = true; }
+        else
         {
             perr("|> needs a function name on the right\n");
             break;
         }
-        std::string pnm = current.strVal;
         advance();
         std::vector<Variant> pargs;
         pargs.push_back(v);
@@ -7273,7 +7307,9 @@ Variant Parser::parseExpr(bool allowRange)
         // 方法排在内置前面是因为内置也注册在 funcs 里：`xs |> sum` 该按数组方法算，
         // 而不是拿内置 sum 去凑（对象上叫 sum 的方法同理）。
         if (userBody) pr = callFuncByName(pnm, pargs, pfound);
-        if (!pfound && g_exec)
+        // str/int/float/chr 在右边时只可能是在调转换函数，别去左边值上找同名方法
+        // （`"42" |> int` 以前会报 unknown string method .int）
+        if (!pfound && g_exec && !castPipe)
         {
             std::vector<Variant> margs(pargs.begin() + 1, pargs.end());
             Variant recv = v;

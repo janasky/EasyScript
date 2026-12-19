@@ -2,6 +2,56 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.60.9 — 2026-12-19
+
+**「全做，按 1-2-3-4-5-6-7-8 的顺序」里的 1 / 2 / 3 / 4 / 5**
+
+### 1. lib/http.esc 能真发请求了
+
+以前这个库只有「拼报文 / 拆报文」的纯协议部分，**不发网络**。现在补了完整客户端：`request` / `get` / `getWith` / `getText` / `post` / `postJson` / `postForm` / `put` / `httpDelete` / `httpHead`，走内置 `tcp*`。
+
+- 自动补 `Host` / `Connection: close` / `Accept-Encoding: gzip, deflate` / `User-Agent`
+- 响应链：找 `\r\n\r\n` 拆头体 → 头名小写、重复头用 `", "` 合并 → chunked 解码 → gzip/deflate 解压 → UTF-8 出文本
+- 返回 `{status, statusLine, headers, body, text, url, ok}`；3xx 默认跟随（303 降级 GET 并清 body）
+- HTTPS 直接报错提示改用 `download` / `fetch`（内置 tcp 只到明文）
+
+顺带修了 `lib/http.esc` 里三处：`parseUrl` 没写端口时不再回 0，按 scheme 补 80/443（`buildUrl` 遇到默认端口不输出，回拼不变）；`parseResponse` 补 `text` 字段和 `setCookie` 数组（`Set-Cookie` 重复是常态，合并成一行就再也拆不开）。
+
+### 2. 文档过时三处
+
+`lib/http.esc` 头注释、README 的 `download / fetch` 段、README 的 lib 约定条目，原文都写着「解释器本身没有 socket，这个库不发真实网络请求」——已按实际行为重写。README 的已知限制里「进程内仍是单线程，没有 std::thread」也换成了三档说明（`thread()` 独立进程 / `async` 独立进程+await / `lockFile` 进程间互斥）。
+
+### 3. tuple：不可变的定长序列
+
+```esc
+var t = tuple(1, "a", true)
+print(t)              # (1, a, true)
+print(type(t))        # tuple
+print(t[0], t.1)      # 1 a
+var a, b, c = t       # 解构
+# t.push(4)           # 报错：cannot modify a tuple
+```
+
+底层仍是 `TAG_ARRAY` 的 `shared_ptr<ArrayT>`，只多一个 `isTuple` 标记——这样下标、`len`、`for` 遍历、解构、只读方法（`slice` / `reversed` / `map` / `filter` / `sorted` …）全都直接可用，不用把 70 多处 `TAG_ARRAY` 分支翻一遍。`push` / `pop` / `insert` / `remove` / `clear` / `sort` / `rsort` / `reverse` / `fill` / `shuffle` / `removeIf` / `splice` 一律拒绝。单元素打印成 `(1,)`，和括号表达式区分开。
+
+顺带给数组和元组加了点号下标 `t.0` `t.1`：词法层在 `.` 前面紧跟名字/右括号时不把 `.0` 当小数读进来。
+
+### 4. 管道 `|>` 支持裸函数名
+
+`1 |> str`、`255 |> chr`、`"42" |> int` 以前报 `|> needs a function name on the right`——`str`/`int`/`float`/`chr` 是关键字不是标识符。现在右侧认这四个转换名，且不再去字符串上找同名方法（否则会报 `unknown string method .int`）。
+
+### 5. 包索引 CI 自动收录
+
+新增 `.github/workflows/pkg-index.yml`：每天北京时间 02:37 用 GitHub Search API 拉 `topic:easyscript-pkg` 的仓库（按 star 降序，最多 3 页 × 100），把 `owner/repo`、描述、topics 写进 `docs/pkg-index.txt` 的「自动收录」区。没有变化就不提交。想让自己的库进来，给仓库打个 `easyscript-pkg` topic 就行。
+
+### 附带修掉的一个解释器级 bug：循环体「录制」那遍真的执行了副作用
+
+`while` 的循环体要先整段扫一遍只录 token（`g_exec = false`），再回放执行。但 `parseExpr` 求值完全不看 `g_exec`，`callBuiltin` 里 `tcpConnect` / `tcpRecv` / `appendFile` 这些也没保护——于是「扫一遍」真把 socket 连了、数据读了、文件写了，结果还丢掉。
+
+现象很直观：`while` 里直接调 `tcpConnect` 会连两次（socket 序号 +2），`tcpRecv` 恒返回空数组（第一次把数据读空、第二次读到 EOF）；包一层用户函数就正常。
+
+修法：加一个粘性标志 `g_recOnly`，`parseWhile` 录制段置 true，`callBuiltin` 开头对 30 来个有副作用的内置短路返回占位值（`tcpRecv` → 空数组、`tcpConnect` → -1、其余 → `false`）。实测 `if` / `for` / `while` 三处的 `tcp*`、`appendFile` 都只走一次。新增 `test/loop_sidefx.esc` 钉住行为。
+
 ## 0.60.8 — 2026-12-19
 
 **一次补完「差什么」清单里的 11 项**

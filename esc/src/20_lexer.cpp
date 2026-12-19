@@ -635,7 +635,12 @@ public:
         }
         if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80)
             return readIdent();
-        if (isdigit(c) || (c == '.' && isdigit(peekNext())))
+        // .5 这种省略整数部分的小数照旧；但 t.0 / xs.1 这种「. 紧跟数字」属于
+        // 成员访问下标，前面的字符是名字/右括号时不能当小数读进来
+        bool dotAfterExpr = (c == '.' && pos > 0 &&
+                             (isalnum((unsigned char)src[pos - 1]) || src[pos - 1] == '_' ||
+                              src[pos - 1] == ')' || src[pos - 1] == ']'));
+        if (isdigit(c) || (c == '.' && !dotAfterExpr && isdigit(peekNext())))
             return readNumber();
 
         // operator 后面那一个符号：整串原样吃进来（还没注册也认得）
@@ -1877,7 +1882,7 @@ bool isBuiltinName(const std::string &n)
         "split", "join", "find", "trim", "replace",
         "writeFile", "appendFile", "readText", "import", "readBin", "writeBin",
         "tcpConnect", "tcpListen", "tcpAccept", "tcpSend", "tcpRecv", "tcpClose", "tcpTimeout", "lockFile", "unlockFile", "sqliteOpen", "sqliteClose", "sqliteExec", "sqliteQuery", "sqliteErr", "sqliteChanges",
-        "exit", "type", "typeof", "format",
+        "exit", "type", "typeof", "format", "tuple",
         "getenv", "readDir", "exists", "fileSize",
         "removeFile", "renameFile", "mkdir",
         "now", "nowMs", "timeParts", "sleep",
@@ -3095,7 +3100,9 @@ static Variant deepCopyImpl(const Variant &v)
     {
         ArrayT out;
         for (auto &x : arrOf(v)) out.push_back(deepCopyImpl(x));
-        return Variant(out);
+        Variant r(out);
+        r.isTuple = v.isTuple;   // 元组深拷贝还是元组
+        return r;
     }
     if (v.tag == Variant::TAG_DICT)
     {
@@ -3239,6 +3246,33 @@ static Variant execCodeValue(const std::string &cmd)
     return Variant::makeDict(std::move(d));
 }
 
+// 有外部副作用、录制阶段（只收 token 不执行）绝不能真跑的内置。
+// 名字按 callBuiltin 里的分支拼写逐个列，漏了不会误伤语义，只是那一个还会被执行一次。
+static bool isSideFxBuiltin(const std::string &fn)
+{
+    return fn == "tcpConnect" || fn == "tcpListen" || fn == "tcpAccept" ||
+           fn == "tcpSend" || fn == "tcpRecv" || fn == "tcpClose" || fn == "tcpTimeout" ||
+           fn == "sqliteOpen" || fn == "sqliteClose" || fn == "sqliteExec" ||
+           fn == "sqliteQuery" || fn == "sqliteChanges" || fn == "sqliteErr" ||
+           fn == "lockFile" || fn == "unlockFile" ||
+           fn == "sqliteQueryOne" ||
+           fn == "system" || fn == "execOut" || fn == "spawn" || fn == "spawnOut" ||
+           fn == "writeFile" || fn == "appendFile" || fn == "removeFile" || fn == "renameFile" ||
+           fn == "copyFile" || fn == "mkdir" || fn == "rmdir" || fn == "deleteFile" ||
+           fn == "download" || fn == "fetch" || fn == "sleep" ||
+           fn == "input" || fn == "readLine" || fn == "setEnv" || fn == "chdir";
+}
+
+// 录制阶段的替身返回值：形状要对，否则后面 .len() / 数值运算会在「本该不执行」的这遍里报错
+static Variant recPlaceholder(const std::string &fn)
+{
+    if (fn == "tcpRecv" || fn == "sqliteQuery" || fn == "tcpAccept")
+        return Variant(ArrayT());
+    if (fn == "tcpConnect" || fn == "tcpListen" || fn == "sqliteOpen")
+        return Variant(-1LL);
+    return Variant::makeBool(false);
+}
+
 Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
 {
     // win* 是动作类内置：顶层裸调用时不要把返回值回显出来（否则游戏循环每帧刷 0）
@@ -3246,6 +3280,10 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     // 预扫 / 回滚录制 / 短路求值（g_exec=false）阶段绝不能真去开窗、画图
     if (fn.rfind("win", 0) == 0 && !g_exec) return Variant(0LL);
     if (fn.rfind("win", 0) == 0 && g_trial) return Variant(0LL);   // 试跑：别弹窗、别画图
+    // 录制阶段（while / repeat 的循环体先整段扫一遍只录 token）绝不能真发网络请求、
+    // 写文件、起进程：那一遍的返回值全被丢掉，副作用却留下了 → 循环里的 tcpConnect
+    // 会连两次、tcpRecv 第一次把数据读空。这里统一短路掉。
+    if ((g_recOnly || !g_exec) && isSideFxBuiltin(fn)) return recPlaceholder(fn);
     if (fn == "format") return fmtArgs(args);
 
     // 类型转换也能被别名调到（str/int/float/chr 在语法里是关键字，这里补一份同名实现）
@@ -4086,7 +4124,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         case Variant::TAG_FLOAT: return Variant(std::string("float"));
         case Variant::TAG_CHR: return Variant(std::string("chr"));
         case Variant::TAG_STR: return Variant(std::string("str"));
-        case Variant::TAG_ARRAY: return Variant(std::string("array"));
+        case Variant::TAG_ARRAY: return Variant(std::string(args[0].isTuple ? "tuple" : "array"));
         case Variant::TAG_DICT: return Variant(std::string("dict"));
         case Variant::TAG_SET: return Variant(std::string("set"));
         case Variant::TAG_FUNC: return Variant(std::string("func"));
@@ -4478,6 +4516,16 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         for (auto &a : args)
             if (!setAddFrom(sv, a)) setInsert(sv, a);   // 单个值也能塞（set(1) = {1}）
         return sv;
+    }
+    if (fn == "tuple")
+    {
+        // tuple(1, 2, 3) / tuple()：不可变的定长序列，底层还是 array（省一次大改），
+        // 只是带上 isTuple 标记，type() 说 tuple、打印用圆括号、写操作全拒绝
+        ArrayT a;
+        for (auto &x : args) a.push_back(x);
+        Variant tv(a);
+        tv.isTuple = true;
+        return tv;
     }
     if (fn == "deepCopy" || fn == "deepcopy")
     {

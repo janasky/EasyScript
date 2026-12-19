@@ -2857,7 +2857,7 @@ print(nm)                        # ann
 
 ### 网络：`download` / `fetch`
 
-解释器本身不连 socket，这两个内置把请求交给系统自带的 `curl`（Win10 1803+ / macOS / Linux 都有），只认 `http://` 和 `https://`：
+这两个内置把请求交给系统自带的 `curl`（Win10 1803+ / macOS / Linux 都有），只认 `http://` 和 `https://`。要自己拼请求、读响应头、走长连接，用下面的 `tcp*` 内置或 `lib/http.esc`：
 
 ```esc
 bool ok = download("https://example.com/data.csv", "data.csv")        # 下载到文件，返回 true / false
@@ -2998,8 +2998,19 @@ str? m = null
 # print(m!.upper())          # 报错：null value on '!'
 
 # 下标后面也能直接跟 ? / !：d["k"]! / xs[0]?
-# 子进程
-int pid = spawn("echo hello > out.txt")   # 后台跑，不等待，返回 pid
+
+# tuple：不可变的定长序列（0.60.9）
+var t = tuple(1, "a", true)
+print(t)                     # (1, a, true)
+print(type(t), t.len())      # tuple 3
+print(t[0], t.1)             # 1 a —— 点号下标也能取
+var a, b, c = t              # 解构
+print(a, b, c)               # 1 a true
+print(t.reversed())          # [true, a, 1] —— 只读方法照常可用
+# t.push(4)                  # 报错：tuples are immutable，要用 array
+print(tuple(1))              # (1,) —— 单元素元组带尾逗号
+
+# 子进程int pid = spawn("echo hello > out.txt")   # 后台跑，不等待，返回 pid
 str out = execOut("echo 纯文本结果")       # 同步跑，返回 stdout + stderr
 print(out)
 int rc = system("dir")                     # 同步跑，输出直通终端，只要退出码
@@ -3205,7 +3216,7 @@ print(http.toCurl("GET", "https://api.x.com/v1/y", {"Accept": "application/json"
 - `date` 自己用儒略日（JDN）算日期，不碰 `timeParts`（它对 1970 年以前的时间戳返回空数组）；时区偏移取 `timeParts(0)[3]`，跟 `lib/time.esc` 一致。
 - `hash` 的 32 位算法靠 `& 4294967295` 模拟无符号截断，`fnv1a64` 用 `& 18446744073709551615`；没有 `auto` 关键字。
 - `ini` 的顶层键放在 `""` 这个 section 里（`ini.get(cfg, "", "key", d)`），`sections()` 不返回它；值里含 `;` `#` `=`、首尾空格或换行时 `encode` 会加双引号，`parse` 认 `"..."` 里的 `\n` `\t` `\\` 转义。
-- `http` 不发真实请求（解释器没有 socket）：要么 `toCurl()` 生成命令交给系统 `curl`，要么拿抓回的原始报文喂 `parseResponse()`。同名头出现多次时合成 `a, b`，取头大小写不敏感。
+- `http` 有两个用法：`http.get("http://example.com/a")` 走内置 `tcp*` 真发请求、自动处理 chunked / gzip / 3xx 并返回 `{status, headers, text, body, url, ok}`；`toCurl()` / `parseResponse()` 仍是纯协议侧工具，方便把抓回来的原始报文塞进去解析。同名头出现多次时合成 `a, b`，取头大小写不敏感。HTTPS 用内置 `download` / `fetch`（走系统 curl）。
 ## 二进制 / 网络 / 数据库 / 文件锁（内置，不是 lib）
 
 ### 二进制读写
@@ -3487,8 +3498,10 @@ code --install-extension vscode-esc\esc-0.9.7.vsix
   「引用计数差 + 标记」——只有确定没有任何外部引用的环才会被清空，判活非常保守。
   实测 20 万对互指数组峰值工作集 77 → 22.2 MB。类实例（`ObjT` 按值存储）字段里的环不参与回收，
   这类写在代码里手动断开（`a = null`）最稳。
-- 并行用 `thread("脚本.esc")` 起独立进程（0.45.0）：进程内仍是单线程，没有 `std::thread`、`async`、锁，
-  共享状态得自己走文件或 stdout；好处是完全不用操心全局变量互相踩。
+- 并行有三档：`thread("脚本.esc")` 起独立进程（0.45.0，进程间共享状态得走文件或 stdout）；
+  `async func` 也是独立进程，但由解释器统一调度、能用 `await` 收结果；
+  同一个进程内的互斥用 `lockFile(path)` / `unlockFile(path)`（Windows 独占打开、POSIX flock）。
+  进程内仍没有抢占式线程——解释器状态是全局的，真线程要重写成每线程一份运行时。
 
 ## 许可
 

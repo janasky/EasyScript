@@ -1,0 +1,30 @@
+# while 的循环体是「先整段扫一遍只录 token，再回放执行」。
+# 扫的那一遍 g_exec 是 false，但不该真的把副作用做出来 ——
+# 早期版本里「扫一遍」会把 appendFile / tcpConnect 真跑一次，于是循环体里的
+# 写文件、发请求全部执行两遍（第一遍结果还丢掉）。
+# 这个用例把行为钉住：while 体里 appendFile 3 次，文件内容就该是 3 个 x，不是 6 个。
+
+str f = "_sidefx.tmp"
+var o1 = writeFile(f, "")
+
+int i = 0
+while i < 3 {
+    appendFile(f, "x")
+    i++
+}
+
+str got = readText(f)
+print("while 3 轮 -> " + str(got.len()) + " 字节")
+var o2 = removeFile(f)
+
+# 循环体里调用户函数，函数里的副作用同样只能出一次
+int calls = 0
+func bump() {
+    calls++
+}
+int k = 0
+while k < 4 {
+    bump()
+    k++
+}
+print("while 4 轮调用 bump -> calls=" + str(calls))

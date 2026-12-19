@@ -1,19 +1,24 @@
 # EasyScript HTTP 协议工具库
 # import "../lib/http.esc" as http
 #
-# 解释器本身没有 socket：只做一次简单 GET 用内置 download / fetch（走系统 curl），
-# 这个库不发真实网络请求，只做协议侧的活：
-#   - URL 拆解 / 拼装（scheme user pass host port path query hash）
-#   - 查询串、表单编解码（application/x-www-form-urlencoded）
-#   - HTTP 请求报文与响应报文的构造 / 解析
-#   - 状态码文案、Cookie（Set-Cookie 解析、Cookie 头拼装）
-#   - toCurl() 把请求翻译成 curl 命令，真发请求交给系统 curl
+# 两种用法：
+#   1) 真发请求：http.get / post / postJson / postForm / put / httpDelete / httpHead
+#      走解释器内置的 tcp*（明文 HTTP/1.1），自动处理 Content-Length / chunked、
+#      gzip / deflate 解压、3xx 跟随，返回 {status, headers, body, text, url, ok}
+#      dict r = http.get("http://example.com/a?b=1")
+#      print(r["status"], r["text"])
+#   2) 纯协议工具（不发网络）：
+#      - URL 拆解 / 拼装（scheme user pass host port path query hash）
+#      - 查询串、表单编解码（application/x-www-form-urlencoded）
+#      - HTTP 请求报文与响应报文的构造 / 解析
+#      - 状态码文案、Cookie（Set-Cookie 解析、Cookie 头拼装）
+#      - toCurl() 把请求翻译成 curl 命令
 #
-#   dict r = http.parseResponse(raw)      # raw 是 curl -i 抓回来的全文
-#   print(r["status"], http.header(r["headers"], "content-type"))
+# HTTPS 用内置 download / fetch（交给系统 curl）；内置 tcp 只到明文。
 
 import "../lib/str.esc" as str
 import "../lib/codec.esc" as codec
+import "../lib/zlib.esc" as zlib
 
 # ---------------------------------------------------------------- URL
 
@@ -72,6 +77,9 @@ func parseUrl(str url) -> dict {
     }
     u["host"] = auth
     if u["path"] == "" { u["path"] = "/" }
+    # 没写端口就补 scheme 的默认端口（80 / 443），省得调用方每次自己判；
+    # buildUrl 只在端口非默认时才输出，所以回拼不会多出 :80
+    if u["port"] == 0 { u["port"] = defaultPort(u["scheme"]) }
     return u
 }
 
@@ -333,18 +341,22 @@ func parseResponse(str raw) -> dict {
         if sp.len() > 2 { reason = status[version.len() + 1 + sp[1].len() + 1:status.len()] }
     }
     dict headers = {}
+    array setCookie = {}
     int i = 0
     while i < kv.len() {
         array e = kv[i]
         str key = e[0]
         str val = e[1]
+        # Set-Cookie 重复是常态，合并成一行就再也拆不开了，单独收一份
+        if str.lower(key) == "set-cookie" { setCookie.push(parseSetCookie(val)) }
         if header(headers, key) != "" { val = header(headers, key) + ", " + val }
         headers[key] = val
         i++
     }
     if reason.len() > 0 && code == 0 { code = _toInt(reason.split(" ")[0]) }
     return { "version": version, "status": code, "reason": reason,
-             "headers": headers, "body": hb[1], "raw": raw }
+             "headers": headers, "setCookie": setCookie,
+             "body": hb[1], "text": hb[1], "raw": raw }
 }
 
 # 反过来：解析一个请求报文（写服务端 / 抓包时有用）
@@ -449,3 +461,262 @@ func toCurl(str method, str url, dict headers, str body) -> str {
     if body.len() > 0 { out = out + " --data-binary " + _shq(body) }
     return out
 }
+
+# ============================================================ 真发请求
+# 0.60.8 起解释器内置了 tcp*，这里补一个真正的 HTTP/1.1 客户端：
+#
+#   import lib/http.esc as http
+#   dict r = http.get("http://example.com/a?b=1")
+#   print(r["status"], r["text"])
+#
+# 已经处理的细节：Content-Length / chunked、gzip / deflate 解压、3xx 重定向、
+# 自定义 header、POST 表单与 JSON。HTTPS 见 https.esc（内置 tcp 只到明文）。
+
+func _subArr(array a, int from, int to) -> array {
+    array r = []
+    if from < 0 { from = 0 }
+    int i = from
+    while i < to && i < a.len() {
+        r.push(a[i])
+        i++
+    }
+    return r
+}
+
+func _findSeq(array a, int from, array pat) -> int {
+    int m = pat.len()
+    if m == 0 { return -1 }
+    int i = from
+    while i + m <= a.len() {
+        bool hit = true
+        int j = 0
+        while j < m {
+            if a[i + j] != pat[j] { hit = false; break }
+            j++
+        }
+        if hit { return i }
+        i++
+    }
+    return -1
+}
+
+func _hexToInt(str s) -> int {
+    int v = 0
+    int i = 0
+    while i < s.len() {
+        int c = ord(s[i])
+        int d = -1
+        if c >= 48 && c <= 57 { d = c - 48 }
+        elif c >= 97 && c <= 102 { d = c - 87 }
+        elif c >= 65 && c <= 70 { d = c - 55 }
+        else { break }
+        v = v * 16 + d
+        i++
+    }
+    return v
+}
+
+# chunked 解码：<hexlen CRLF data CRLF>... 0 CRLF CRLF
+func _dechunk(array a) -> array {
+    array out = []
+    int i = 0
+    while i < a.len() {
+        int e = i
+        while e < a.len() && a[e] != 10 { e++ }
+        if e >= a.len() { break }
+        str line = str.trim(codec.fromBytes(_subArr(a, i, e)))
+        int semi = line.find(";")
+        if semi >= 0 { line = line[0:semi] }
+        int n = _hexToInt(line)
+        i = e + 1
+        if n <= 0 { break }
+        array piece = _subArr(a, i, i + n)
+        int k = 0
+        while k < piece.len() {
+            out.push(piece[k])
+            k++
+        }
+        i = i + n
+        while i < a.len() && (a[i] == 13 || a[i] == 10) { i++ }
+    }
+    return out
+}
+
+func _readAll(int sock) -> array {
+    array all = []
+    array part = []
+    int n = 0
+    while true {
+        part = tcpRecv(sock, 8192)
+        n = part.len()
+        if n == 0 { break }
+        int i = 0
+        while i < n {
+            all.push(part[i])
+            i++
+        }
+    }
+    return all
+}
+
+func _splitRaw(array raw) -> dict {
+    int pos = _findSeq(raw, 0, [13, 10, 13, 10])
+    if pos < 0 { return { "head": "", "body": raw } }
+    return { "head": codec.fromBytes(_subArr(raw, 0, pos)), "body": _subArr(raw, pos + 4, raw.len()) }
+}
+
+func _headToDict(str head) -> dict {
+    dict out = { "statusLine": "", "status": 0, "headers": {} }
+    array lines = str.splitLines(head)
+    if lines.len() == 0 { return out }
+    out["statusLine"] = lines[0]
+    array sp = str.split(lines[0], " ")
+    if sp.len() >= 2 { out["status"] = int(sp[1]) }
+    dict h = {}
+    int i = 1
+    while i < lines.len() {
+        str ln = lines[i]
+        int c = ln.find(":")
+        if c > 0 {
+            str k = str.lower(str.trim(ln[0:c]))
+            str v = str.trim(ln[c + 1:ln.len()])
+            if h.has(k) { h[k] = format("%s, %s", h[k], v) } else { h[k] = v }
+        }
+        i++
+    }
+    out["headers"] = h
+    return out
+}
+
+# 把一个相对 Location 补成绝对 URL
+func _absUrl(str base, str loc) -> str {
+    if loc.find("://") > 0 { return loc }
+    dict u = parseUrl(base)
+    str scheme = format("%s", u["scheme"])
+    str root = format("%s://%s", scheme, format("%s", u["host"]))
+    int port = u["port"]
+    if port != 0 && port != defaultPort(scheme) { root = format("%s:%d", root, port) }
+    if loc.len() > 0 && loc[0] == "/" { return root + loc }
+    str path = format("%s", u["path"])
+    int slash = _lastIndexOf(path, "/")
+    if slash >= 0 { path = path[0:slash + 1] }
+    return root + path + loc
+}
+
+# 发一次（不跟重定向）。返回 status / headers / body(字节数组) / text / statusLine / error
+func _once(str method, str url, dict headers, str body, int timeout) -> dict {
+    dict res = { "status": 0, "headers": {}, "body": [], "text": "", "statusLine": "", "error": "" }
+    dict u = parseUrl(url)
+    str scheme = str.lower(format("%s", u["scheme"]))
+    str host = format("%s", u["host"])
+    int port = u["port"]
+    if port == 0 { port = defaultPort(scheme) }
+    if port == 0 { port = 80 }
+    if _isHttps(scheme) {
+        res["error"] = "https 要用 https.esc（内置 tcp 只到明文）"
+        return res
+    }
+    if host == "" {
+        res["error"] = "bad url: " + url
+        return res
+    }
+    int sock = tcpConnect(host, port, timeout)
+    if sock < 0 {
+        res["error"] = format("connect %s:%d failed", host, port)
+        return res
+    }
+    tcpTimeout(sock, timeout)
+    dict h = {}
+    array ks = headers.keys()
+    int i = 0
+    while i < ks.len() {
+        h[ks[i]] = headers[ks[i]]
+        i++
+    }
+    h["Host"] = host
+    if header(h, "connection") == "" { h["Connection"] = "close" }
+    if header(h, "accept-encoding") == "" { h["Accept-Encoding"] = "gzip, deflate" }
+    if header(h, "user-agent") == "" { h["User-Agent"] = "easyscript-http/1.0" }
+    str req = buildRequest(method, url, h, body)
+    tcpSend(sock, req)
+    array raw = _readAll(sock)
+    tcpClose(sock)
+    dict sp = _splitRaw(raw)
+    dict hp = _headToDict(format("%s", sp["head"]))
+    dict rh = hp["headers"]
+    array bd = sp["body"]
+    str te = str.lower(format("%s", header(rh, "transfer-encoding")))
+    if te.find("chunked") >= 0 { bd = _dechunk(bd) }
+    str ce = str.lower(format("%s", header(rh, "content-encoding")))
+    if ce.find("gzip") >= 0 { bd = zlib.gunzipArr(bd) }
+    elif ce.find("deflate") >= 0 { bd = zlib.unzlibArr(bd) }
+    res["status"] = hp["status"]
+    res["statusLine"] = hp["statusLine"]
+    res["headers"] = rh
+    res["body"] = bd
+    res["text"] = codec.fromBytes(bd)
+    return res
+}
+
+func _isHttps(str scheme) -> bool {
+    return scheme == "https"
+}
+
+# 主入口：opt = {url, method, headers, body, timeout, follow}
+func request(dict opt) -> dict {
+    str method = "GET"
+    if opt.has("method") { method = str.upper(format("%s", opt["method"])) }
+    str url = format("%s", opt["url"])
+    dict headers = {}
+    if opt.has("headers") { headers = opt["headers"] }
+    str body = ""
+    if opt.has("body") { body = format("%s", opt["body"]) }
+    int timeout = 8000
+    if opt.has("timeout") { timeout = int(opt["timeout"]) }
+    int follow = 5
+    if opt.has("follow") { follow = int(opt["follow"]) }
+    str cur = url
+    int hop = 0
+    while true {
+        dict r = _once(method, cur, headers, body, timeout)
+        int st = r["status"]
+        if st >= 300 && st < 400 && hop < follow {
+            str loc = format("%s", header(r["headers"], "location"))
+            if loc != "" {
+                cur = _absUrl(cur, loc)
+                if st == 303 { method = "GET"; body = "" }
+                hop++
+                continue
+            }
+        }
+        r["url"] = cur
+        r["ok"] = (st >= 200 && st < 300)
+        return r
+    }
+    return { "status": 0, "headers": {}, "body": [], "text": "", "ok": false, "error": "redirect loop" }
+}
+
+func get(str url) -> dict { return request({ "url": url }) }
+
+func getWith(str url, dict headers) -> dict { return request({ "url": url, "headers": headers }) }
+
+func getText(str url) -> str { return request({ "url": url })["text"] }
+
+func post(str url, str body) -> dict { return request({ "url": url, "method": "POST", "body": body }) }
+
+func postJson(str url, str json) -> dict {
+    return request({ "url": url, "method": "POST", "body": json,
+                     "headers": { "Content-Type": "application/json" } })
+}
+
+func postForm(str url, dict form) -> dict {
+    return request({ "url": url, "method": "POST", "body": formEncode(form),
+                     "headers": { "Content-Type": "application/x-www-form-urlencoded" } })
+}
+
+func put(str url, str body) -> dict { return request({ "url": url, "method": "PUT", "body": body }) }
+
+func httpDelete(str url) -> dict { return request({ "url": url, "method": "DELETE" }) }
+
+func httpHead(str url) -> dict { return request({ "url": url, "method": "HEAD" }) }
+

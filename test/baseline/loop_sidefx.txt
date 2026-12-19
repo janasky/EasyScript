@@ -1,0 +1,5 @@
+true
+true
+true
+while 3 轮 -> 3 字节
+while 4 轮调用 bump -> calls=4

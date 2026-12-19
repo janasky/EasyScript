@@ -1,0 +1,47 @@
+# tuple(...)：不可变的定长序列。底层还是 array（所以下标、len、for、解构全都能用），
+# 区别在于 type() 说 tuple、打印用圆括号、所有写操作被拒绝、不能和 array 混为一谈。
+import "../lib/str.esc" as strext
+
+var t = tuple(1, "a", true)
+print(t)
+print("type=" + type(t) + " len=" + str(t.len()))
+
+# 下标：方括号和点号两种写法
+print("t[0]=" + str(t[0]) + " t[1]=" + t[1] + " t.2=" + str(t.2))
+
+# 解构
+var a, b, c = t
+print("解构: " + str(a) + " / " + b + " / " + str(c))
+
+func toText(any x) -> str { return str(x) }
+
+# 只读方法照常可用（返回新值，不动自己）
+print("reversed=" + str(t.reversed()))
+print("slice=" + str(t.slice(0, 2)))
+print("join=" + t.map(toText).join("-"))
+print("contains=" + str(t.contains("a")))
+print("index=" + str(t.index("a")))
+
+# 单元素元组打印带尾逗号，(1,) 和括号表达式 (1) 不是一回事
+print(tuple(1))
+print(tuple())
+
+# 元组套元组
+var m = tuple(tuple(1, 2), tuple(3, 4))
+print(m)
+print("m.1.0=" + str(m.1.0))
+
+# for 遍历照常
+int sum = 0
+for x in tuple(10, 20, 30) {
+    sum = sum + x
+}
+print("for 求和=" + str(sum))
+
+# 长度固定：解构时元素不够会报错（这里只演示够的情况）
+var p, q = tuple(7, 8)
+print("两元解构=" + str(p) + "," + str(q))
+
+# deepCopy 之后仍是元组
+var d = deepCopy(t)
+print("deepCopy type=" + type(d) + " -> " + str(d))

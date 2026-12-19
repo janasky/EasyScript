@@ -318,6 +318,7 @@ int g_tryDepth = 0;
 // 预扫 / 录制阶段（g_exec = false）不触发，免得好几条预扫路径被同一条错误炸掉
 struct EscFatal { int code; };
 extern bool g_exec;           // 定义在下面
+extern bool g_recOnly;        // 录制阶段（只收 token 不执行）的粘性标志
 bool g_stopOnError = false;   // --stop-on-error 打开：第一处错就退出
 bool g_suppressErr = false;   // try 出错后重扫块尾：静默吃语法，不再报
 bool g_trace = false;         // --trace：每条语句执行前打印位置
