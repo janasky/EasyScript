@@ -2825,6 +2825,7 @@ print(nm)                        # ann
 | `readText(路径)` `writeFile(路径, 内容)` `appendFile(路径, 内容)` | 文本读写 |
 | `download(url[, 路径])` `fetch(url)` | 下载 / 取文本（只认 http/https，走系统 curl；`download` 不给路径就按 URL 最后一段命名，见下面「网络」一节） |
 | `system(cmd)` `execCode(cmd)` `execOut(cmd)` `spawn(cmd)` | 子进程：`system` 输出直通终端只给退出码；`execCode` 返回 `{"code":…, "out":…}`；`execOut` 只要合并后的输出；`spawn` 后台起进程给 pid |
+| `interp(模板, 变量字典)` | 延迟插值：把 `{表达式}` 用字典里的变量求值，`{{` `}}` 输出花括号本身。适合「值要等到运行时才知道」的模板，例如进度条尾巴 `"{percent}% {fulls}/{len}"` |
 
 `readText` / `writeFile` / `appendFile` / `removeFile` / `renameFile` / `mkdir` 的**路径必须是字符串、不能为空**，
 传数字会直接报错（`writeFile: path must be a string, got int`）—— 不然 `writeFile(0, 0)`
@@ -3119,7 +3120,7 @@ print(h.peek(), h.pop())                # 1 1
 | 模块 | 干什么 | 主要函数 |
 |---|---|---|
 | `cli.esc` | 命令行参数 | `parse(argv, spec)` → `{opts,pos,unknown,error}`、`scan(argv)`、`get/flag/has/posAt/ok`、`usage` |
-| `term.esc` | ANSI 终端样式 | `red/green/yellow/blue/cyan/gray`、`bold/dim/underline`、`fg/bg/rgb`、`bar`（宽度可省，默认 20 格）、`barFit`（整行定长）、`barColored`、`barCustom`（模式/长度/宽度/满格字符/空格字符/尾巴全可换）、`spinner`、`hr/center/left/right/kv`、`heading`、`badge`、`clear/moveTo`、`enable` |
+| `term.esc` | ANSI 终端样式 | `red/green/yellow/blue/cyan/gray`、`bold/dim/underline`、`fg/bg/rgb`、`bar`（宽度可省，默认 20 格）、`barFit`（整行定长）、`barColored`、`barCustom`（模式/格数/宽度/满格字符/空格字符/尾巴模板）、`spinner`、`hr/center/left/right/kv`、`heading`、`badge`、`clear/moveTo`、`enable` |
 | `graph.esc` | 图算法 | `newGraph/fromEdges/addEdge/addEdgeW`、`bfs/dfs/bfsPath/dijkstra`、`topoSort/hasCycle`、`components/componentCount`、`transpose`、`toString` |
 | `trie.esc` | 前缀树 | `newTrie/trieOf/insert/has/startsWith`、`completions/countPrefix/longestPrefix`、`remove/words/count` |
 | `lru.esc` | LRU 缓存 | `LRU(cap)` → `get/put/peek/has/remove/keys/oldest/newest/len/hitRate/stats` |

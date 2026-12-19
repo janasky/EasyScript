@@ -465,7 +465,7 @@ static const std::vector<std::string> &builtinList()
         "factorial", "fac", "gcd", "decimal", "dec", "limit", "lcm", "comb", "binom", "perm",
         "isPrime", "nextPrime", "stackTrace", "str", "substr", "timeParts", "trim", "type", "typeof",
         "upper", "writeFile", "zip", "sum", "clamp", "download", "fetch",
-        "spawn", "execOut", "system", "execCode",
+        "spawn", "execOut", "system", "execCode", "interp",
         "thread", "threadWait", "threadRunning"};
     return b;
 }

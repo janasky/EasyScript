@@ -816,6 +816,7 @@ std::string resolveDollarInterp(const std::string &raw);
 
 // 内置函数分派 / 按名调函数（callBuiltin 里 sorted(arr, cmp) 要用，得先声明）
 bool isFuncName(const std::string &nm);
+Variant interpTemplate(const std::string &tpl, const DictT &vars);
 Variant callFuncByName(const std::string &nm, std::vector<Variant> &args, bool &found, const std::vector<char> *given = nullptr);
 
 // 比较器语义探测（bool 谓词 or 三路），定义在数组方法一节
@@ -1668,7 +1669,7 @@ bool isBuiltinName(const std::string &n)
         "winKey", "winMouseX", "winMouseY", "winMouseDown", "winClick",
         "winWidth", "winHeight", "winTime", "winFps", "winTitle",
         "range", "enumerate", "zip", "sorted", "sum",
-        "set", "deepCopy", "spawn", "execOut", "system", "execCode",
+        "set", "deepCopy", "spawn", "execOut", "system", "execCode", "interp",
         "rand", "randInt", "lastError", "stackTrace",
         "reMatch", "reFullMatch", "reFind", "reFindAll",
         "reReplace", "reReplaceFirst", "reSplit", "reGroups",
@@ -3987,6 +3988,15 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             return Variant::makeDict(std::move(empty));
         }
         return execCodeValue(toStr(args[0]));
+    }
+    // interp(tpl, vars)：模板里 {表达式} / ${表达式} 用 vars 当变量环境求值，{{ }} 输出花括号本身
+    if (fn == "interp")
+    {
+        if (!g_exec) return Variant(args.empty() ? std::string("") : toStr(args[0]));
+        std::string tpl = args.empty() ? std::string("") : toStr(args[0]);
+        DictT vs;
+        if (args.size() >= 2 && args[1].tag == Variant::TAG_DICT) vs = dictOf(args[1]);
+        return Variant(interpTemplate(tpl, vs));
     }
     if (fn == "len")
     {        if (args.empty())

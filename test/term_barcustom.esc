@@ -1,20 +1,20 @@
-# term.barCustom：模式 / 长度 / 宽度 / 满字符 / 空字符 / 尾巴全可换（0.60.6）
+# term.barCustom：模式 / 格数 / 宽度(不含尾巴) / 满字符 / 空字符 / 尾巴模板（0.60.7）
 import term
 
 term.enable(0)   # 关颜色，输出才稳定
 
 print("默认      =[" + term.barCustom(0.5) + "]")
 print("bar len10 =[" + term.barCustom(0.5, "bar", 10) + "]")
-print("barFit 30 =[" + term.barCustom(0.5, "barFit", 20, 30, "█", "░", "${int(0.5*100)}%") + "]")
-print("自定义字符=[" + term.barCustom(0.25, "bar", 12, 0, "#", "-", "${int(0.25*100)}%") + "]")
-print("定长 20    len=" + str(term.barCustom(0.5, "barFit", 20, 20, "#", ".", "50%").len()))
-print("定长 20@1  len=" + str(term.barCustom(1.0, "barFit", 20, 20, "#", ".", "100%").len()))
+print("barFit 30 =[" + term.barCustom(0.5, "barFit", 20, 30) + "]")
+print("尾巴模板  =[" + term.barCustom(0.5, "barFit", 20, 20, "#", ".", "{pct * 100}% {fulls} / {len}") + "]")
+print("尾巴算术  =[" + term.barCustom(0.37, "barFit", 20, 12, "=", "-", "{fulls}/{halfs} = {fulls + halfs}") + "]")
+print("自定义字符=[" + term.barCustom(0.25, "bar", 12, 0, "#", "-", "{percent}%") + "]")
+print("width不含尾 len=" + str(term.barCustom(0.5, "barFit", 20, 20, "#", ".", "{percent}%").len()))
 print("彩色模式  =[" + term.barCustom(0.3, "barColored", 10) + "]")
 print("无尾巴    =[" + term.barCustom(0.5, "barFit", 20, 20, "#", ".", "") + "]")
 print("越界下限  =[" + term.barCustom(-3, "bar", 6) + "]")
 print("越界上限  =[" + term.barCustom(5, "bar", 6) + "]")
-
-# 命名实参：ns.func(...) 也认
-print("命名实参  =[" + term.barCustom(pct=0.5, mode="barFit", width=24, full="#", half=".", label="50%") + "]")
+print("命名实参  =[" + term.barCustom(pct=0.5, mode="barFit", width=24, full="#", half=".", label="{percent}%") + "]")
 print("命名缺省  len=" + str(term.barFit(pct=0.5).len()))
 print("位置+命名 =[" + term.kv("口", w=6, val=2) + "]")
+print("interp    =[" + interp("a={1+1} {pct}", {"pct": 0.75}) + "]")

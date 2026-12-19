@@ -5797,6 +5797,76 @@ bool isFuncName(const std::string &nm)
     return false;
 }
 
+// interp(tpl, vars)：模板里 {表达式} / ${表达式} 用 vars 当变量环境求值，{{ }} 输出花括号本身。
+// 用在"调用点还不知道值"的场合，比如 term.barCustom 的 label 要引用 fulls/halfs。
+Variant interpTemplate(const std::string &tpl, const DictT &vars)
+{
+    std::vector<Var> fr;
+    for (auto it = vars.begin(); it != vars.end(); ++it)
+        fr.push_back(makeVar(it->first, it->second));
+    frames.push_back(std::move(fr));
+    frameLevel.push_back(false);
+    bool savedExec = g_exec;
+    g_exec = true;
+
+    std::string out;
+    try
+    {
+        size_t i = 0;
+        while (i < tpl.size())
+        {
+            char c = tpl[i];
+            if (c == '{' && i + 1 < tpl.size() && tpl[i + 1] == '{') { out += '{'; i += 2; continue; }
+            if (c == '}' && i + 1 < tpl.size() && tpl[i + 1] == '}') { out += '}'; i += 2; continue; }
+            bool dollar = (c == '$' && i + 1 < tpl.size() && tpl[i + 1] == '{');
+            if (c == '{' || dollar)
+            {
+                size_t st = dollar ? i + 2 : i + 1;
+                int depth = 1;
+                size_t j = st;
+                char q = 0;
+                for (; j < tpl.size(); j++)
+                {
+                    char d = tpl[j];
+                    if (q) { if (d == q) q = 0; continue; }
+                    if (d == '"' || d == '\'') { q = d; continue; }
+                    if (d == '{') depth++;
+                    else if (d == '}') { depth--; if (depth == 0) break; }
+                }
+                if (j >= tpl.size()) { out += c; i++; continue; }   // 没有闭合：原样留着
+                std::string expr = tpl.substr(st, j - st);
+                bool any = false;
+                for (size_t k = 0; k < expr.size(); k++)
+                    if (!isspace((unsigned char)expr[k])) { any = true; break; }
+                Variant v(0LL);
+                if (any)
+                {
+                    Lexer lx(expr);
+                    Parser pp(lx);
+                    v = pp.parseExpr();
+                }
+                out += toStr(v);
+                i = j + 1;
+                continue;
+            }
+            out += c;
+            i++;
+        }
+    }
+    catch (...)
+    {
+        g_exec = savedExec;
+        frames.pop_back();
+        frameLevel.pop_back();
+        throw;
+    }
+
+    g_exec = savedExec;
+    frames.pop_back();
+    frameLevel.pop_back();
+    return Variant(out);
+}
+
 Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool &found,
                        const std::vector<char> *given)
 {
@@ -9177,7 +9247,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.60.6";
+static const char *ESC_VERSION = "0.60.7";
 
 static void printUsage()
 {
