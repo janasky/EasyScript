@@ -2,6 +2,44 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.62.0 — 2026-12-20
+
+**跨平台窗口：Linux 也能 `window.open()` 了**
+
+「1-2-3-4-5-6-7-8」里的第七项。以前 `lib/window.esc` 是 Windows 独占：别的平台 `open()` 返回 0，其余函数安静地什么都不做。现在 Linux 走 X11，接口一个没变。
+
+和 HTTPS 一个思路——**运行期 dlopen，不引入任何编译期依赖**：
+
+| 平台 | 后端 |
+|---|---|
+| Windows | Win32 GDI（原有） |
+| Linux | X11（`dlopen("libX11.so.6")`）|
+| macOS | 仍返回 0（Cocoa 只能走 ObjC runtime，暂不做）|
+
+```esc
+import "lib/window.esc"
+if window.open("我的窗口", 640, 480) == 0 { print("开不了窗口"); exit(1) }
+while window.poll() {
+    window.clear(window.rgb(18, 20, 26))
+    window.rect(20, 20, 120, 60, window.rgb(34, 204, 136))
+    window.text(30, 100, "你好 EasyScript", window.rgb(255, 255, 255), 18)
+    window.flip()
+}
+```
+
+- **双缓冲**：一直在 `XCreatePixmap` 的离屏位图上画，`flip()` 时一次 `XCopyArea` 上屏，不闪
+- **中文文字**：有 `libXft` 就用 Xft 画 UTF-8（实测正常显示），没有就退到 core font 只画 ASCII，非 ASCII 打成 `?`
+- **键盘**：X keysym 映射回 Windows 虚拟键码，所以 `lib/window.esc` 的 `K_ESC` / `K_LEFT` / `keyCode("f5")` 这些常量在两个平台上数值一致，脚本不用改
+- **关闭窗口**：装了 `WM_DELETE_WINDOW`，点 X 之后 `poll()` 返回 false
+- `winSupported()` 语义改成「这个平台现在能不能开窗」：Windows 恒 1，Linux 要 `libX11` 能 dlopen 且 `$DISPLAY` 非空，macOS 0
+
+实测（云主机 + Xvfb，`DISPLAY=:99`）：开窗、矩形、圆、线、中英文文字全部正常，截图核对无误。
+
+### 顺带修的两处构建问题
+
+- `20_lexer.cpp` 用了 `flock()` 却没 `#include <sys/file.h>`，在 glibc 2.35（Ubuntu 22.04）上会把它解析成 `struct flock` 直接编不过——补上头文件
+- `escgui` 的 Linux 分支里 `open()` 内部调 `close()` 被解析成 `::close(int)`，加前置声明
+
 ## 0.61.0 — 2026-12-20
 
 **HTTPS：内置 `httpsRequest`，零依赖动态加载**

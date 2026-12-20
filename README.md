@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.61.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.62.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -494,8 +494,8 @@ print(xs |> sum)                         # 6
 
 ### 0.41.0 新增库：window（开窗口）与 game（游戏服务）
 
-解释器新增一族 `win*` 内置函数（Win32 GDI），`lib/window.esc` 与 `lib/game.esc` 是它们的封装。
-**只有 Windows 上有真窗口**：别的平台 `window.open()` 返回 0，其余窗口函数安静地什么都不做，所以脚本照样能编能跑。
+解释器新增一族 `win*` 内置函数，`lib/window.esc` 与 `lib/game.esc` 是它们的封装。
+Windows 走 Win32 GDI；Linux 从 0.62.0 起走 X11（**运行期 dlopen `libX11`，不引入编译依赖**，有 `libXft` 就能画中文，没有就退到 core font 只画 ASCII）。macOS 上 `window.open()` 返回 0，其余窗口函数安静地什么都不做，脚本照样能编能跑。
 
 ```esc
 import "../lib/window.esc"
@@ -521,8 +521,8 @@ while window.poll() {                      # 条件本身就是「窗口还开�
 | 函数 | 说明 |
 |---|---|
 | `rgb(r,g,b)` / `hex("#ff8800")` | 颜色，统一成 `0xRRGGBB` 整数；`hex` 接受 `#f80` 三位写法 |
-| `supported()` | 当前平台有没有真窗口（Windows 1，其它 0），先用它判断再决定要不要画 |
-| `open(标题, 宽, 高)` | 开窗（固定尺寸），成功 1、失败 0（非 Windows 恒 0）|
+| `supported()` | 当前平台有没有真窗口（Windows 恒 1；Linux 看能不能 dlopen `libX11` 与 `$DISPLAY`；macOS 0），先用它判断再决定要不要画 |
+| `open(标题, 宽, 高)` | 开窗（固定尺寸），成功 1、失败 0（没有显示环境时也是 0）|
 | `poll()` | 抽系统消息，返回窗口是否还开着 |
 | `close()` / `closed()` | 关窗 / 查询是否已被关掉（点窗口 X 也算）|
 | `clear(色)` `rect(x,y,w,h,色)` `line(x1,y1,x2,y2,色)` `thickLine(...,粗)` `circle(cx,cy,r,色)` `text(x,y,文本,色,字号)` | 画图，全画在后台缓冲里 |

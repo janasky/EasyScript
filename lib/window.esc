@@ -9,7 +9,8 @@
 #     window.flip()
 # }
 #
-# 注意：只有 Windows 上有真窗口；别的平台 open 返回 0，其余函数安静地什么都不做。
+# 平台：Windows 用 Win32 GDI；Linux 用 X11（运行期 dlopen libX11，有 libXft 就画中文，
+# 没有就退到 core font 只画 ASCII）。macOS 上 open 返回 0，其余函数安静地什么都不做。
 
 # ---------- 颜色 ----------
 # rgb(255, 136, 0) -> 整数 0xRRGGBB，所有画图函数的颜色参数都用这个格式

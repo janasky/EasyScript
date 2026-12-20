@@ -3310,6 +3310,470 @@ double timeSec()
 {
     return (double)GetTickCount64() / 1000.0 - t0;
 }
+
+void setTitle(const std::string &t)
+{
+    if (hwnd) SetWindowTextW(hwnd, wide(t).c_str());
+}
+
+bool supported() { return true; }
+}   // namespace escgui
+#endif
+
+#ifdef ESC_USE_X11
+// ================= 图形窗口（X11）=================
+// 和 Windows 段接口完全一致，lib/window.esc / lib/game.esc 不用知道底层是谁。
+// 全部 dlopen：缺 libX11 时 winSupported() 回 0，其余窗口函数安静地什么都不做。
+// 有没有 libXft 决定文字能不能画中文：有就画 UTF-8，没有就退到 core font 只画 ASCII。
+namespace escgui
+{
+#include <dlfcn.h>
+
+typedef struct _XDisplayX Display;
+typedef unsigned long XIDX;
+typedef XIDX XWin;
+typedef XIDX XPix;
+typedef XIDX XGC;
+typedef XIDX XFont;
+typedef XIDX XAtom;
+typedef unsigned long XKeySym;
+
+struct XAnyEv
+{
+    int type; unsigned long serial; int send_event; Display *display; XWin window;
+};
+struct XKeyEv
+{
+    int type; unsigned long serial; int send_event; Display *display; XWin window;
+    XWin root, subwindow; unsigned long time; int x, y, x_root, y_root;
+    unsigned int state; unsigned int keycode; int same_screen;
+};
+struct XBtnEv
+{
+    int type; unsigned long serial; int send_event; Display *display; XWin window;
+    XWin root, subwindow; unsigned long time; int x, y, x_root, y_root;
+    unsigned int state; unsigned int button; int same_screen;
+};
+struct XMotEv
+{
+    int type; unsigned long serial; int send_event; Display *display; XWin window;
+    XWin root, subwindow; unsigned long time; int x, y, x_root, y_root;
+    unsigned int state; int is_hint_pad; int same_screen;
+};
+union XEv { int type; XAnyEv any; XKeyEv key; XBtnEv button; XMotEv motion; long pad[24]; };
+
+struct XVisualInfoX
+{
+    void *visual;
+    XIDX visualid;
+    int screen, depth, klass;
+    unsigned long red_mask, green_mask, blue_mask;
+    int colormap_size, bits_per_rgb;
+};
+
+struct XRenderColorX { unsigned short red, green, blue, alpha; };
+
+Display *(*p_openDisplay)(const char *) = nullptr;
+int (*p_closeDisplay)(Display *) = nullptr;
+XWin (*p_defaultRootWindow)(Display *) = nullptr;
+XWin (*p_createSimpleWindow)(Display *, XWin, int, int, unsigned, unsigned, unsigned, unsigned long,
+                             unsigned long) = nullptr;
+int (*p_selectInput)(Display *, XWin, long) = nullptr;
+int (*p_mapWindow)(Display *, XWin) = nullptr;
+int (*p_storeName)(Display *, XWin, const char *) = nullptr;
+int (*p_flush)(Display *) = nullptr;
+int (*p_pending)(Display *) = nullptr;
+int (*p_nextEvent)(Display *, XEv *) = nullptr;
+int (*p_destroyWindow)(Display *, XWin) = nullptr;
+XGC (*p_createGC)(Display *, XWin, unsigned long, void *) = nullptr;
+int (*p_freeGC)(Display *, XGC) = nullptr;
+int (*p_setForeground)(Display *, XGC, unsigned long) = nullptr;
+int (*p_fillRectangle)(Display *, XWin, XGC, int, int, unsigned, unsigned) = nullptr;
+int (*p_drawLine)(Display *, XWin, XGC, int, int, int, int) = nullptr;
+int (*p_fillArc)(Display *, XWin, XGC, int, int, unsigned, unsigned, int, int) = nullptr;
+int (*p_setLineAttributes)(Display *, XGC, unsigned, int, int, int) = nullptr;
+int (*p_drawString)(Display *, XWin, XGC, int, int, const char *, int) = nullptr;
+XFont (*p_loadFont)(Display *, const char *) = nullptr;
+int (*p_setFont)(Display *, XGC, XFont) = nullptr;
+XPix (*p_createPixmap)(Display *, XWin, unsigned, unsigned, unsigned) = nullptr;
+int (*p_copyArea)(Display *, XWin, XWin, XGC, int, int, unsigned, unsigned, int, int) = nullptr;
+int (*p_freePixmap)(Display *, XPix) = nullptr;
+int (*p_sync)(Display *, int) = nullptr;
+XAtom (*p_internAtom)(Display *, const char *, int) = nullptr;
+int (*p_setWMProtocols)(Display *, XWin, XAtom *, int) = nullptr;
+int (*p_defaultScreen)(Display *) = nullptr;
+int (*p_defaultDepth)(Display *, int) = nullptr;
+int (*p_matchVisualInfo)(Display *, int, int, int, XVisualInfoX *) = nullptr;
+XIDX (*p_createColormap)(Display *, XWin, void *, int) = nullptr;
+XIDX (*p_defaultColormap)(Display *, int) = nullptr;
+XKeySym (*p_lookupKeysym)(XKeyEv *, int) = nullptr;
+
+void *(*p_xftFontOpenName)(Display *, int, const char *) = nullptr;
+void *(*p_xftDrawCreate)(Display *, XWin, void *, XIDX) = nullptr;
+void (*p_xftDrawStringUtf8)(void *, void *, void *, int, int, const unsigned char *, int) = nullptr;
+int (*p_xftColorAllocValue)(Display *, void *, XIDX, void *, void *) = nullptr;
+void (*p_xftDrawDestroy)(void *) = nullptr;
+void (*p_xftFontClose)(Display *, void *) = nullptr;
+bool xftReady = false;
+
+void close();
+
+Display *dpy = nullptr;
+int scr = 0;
+XWin win = 0;
+XPix pix = 0;
+XGC gc = 0;
+XAtom wmDelete = 0;
+void *xftDraw = nullptr;
+void *xftFont = nullptr;
+void *visual = nullptr;
+XIDX cmap = 0;
+int gw = 800, gh = 600;
+bool closedFlag = false, opened = false;
+bool keys[256] = {false};
+int mouseX = 0, mouseY = 0;
+bool mouseDown = false, clickPending = false;
+double t0 = 0.0;
+int frameCount = 0;
+long long fpsStamp = 0;
+double fpsVal = 0.0;
+int textSize = 18;
+bool coreFontLoaded = false;
+bool libOk = false;
+
+// X 的 keysym → Windows 虚拟键码（lib/window.esc 的 key() 传的是后者）
+static int xkToVk(unsigned long ks)
+{
+    if (ks >= 'a' && ks <= 'z') return (int)(ks - 'a' + 'A');
+    if (ks >= 'A' && ks <= 'Z') return (int)ks;
+    if (ks >= '0' && ks <= '9') return (int)ks;
+    if (ks == 0x20) return 32;
+    switch (ks)
+    {
+    case 0xFF0D: return 13;      // Return
+    case 0xFF1B: return 27;      // Escape
+    case 0xFF08: return 8;       // BackSpace
+    case 0xFF09: return 9;       // Tab
+    case 0xFF51: return 37;      // Left
+    case 0xFF52: return 38;      // Up
+    case 0xFF53: return 39;      // Right
+    case 0xFF54: return 40;      // Down
+    case 0xFFE1: case 0xFFE2: return 16;
+    case 0xFFE3: case 0xFFE4: return 17;
+    case 0xFFE9: case 0xFFEA: return 18;
+    case 0xFFFF: return 46;      // Delete
+    case 0xFF50: return 36;      // Home
+    case 0xFF57: return 35;      // End
+    }
+    if (ks >= 0xFFBE && ks <= 0xFFC9) return 112 + (int)(ks - 0xFFBE);   // F1..F12
+    if (ks >= 0xFF95 && ks <= 0xFF9E) return 96 + (int)(ks - 0xFF95);    // 小键盘 0..9
+    return 0;
+}
+
+static bool loadLib()
+{
+    if (libOk) return true;
+    void *h = dlopen("libX11.so.6", RTLD_LAZY);
+    if (!h) h = dlopen("libX11.so", RTLD_LAZY);
+    if (!h) return false;
+
+#define XS(field, name)                                  \
+    field = (decltype(field))dlsym(h, name);              \
+    if (!field) return false;
+    XS(p_openDisplay, "XOpenDisplay")
+    XS(p_closeDisplay, "XCloseDisplay")
+    XS(p_defaultRootWindow, "XDefaultRootWindow")
+    XS(p_createSimpleWindow, "XCreateSimpleWindow")
+    XS(p_selectInput, "XSelectInput")
+    XS(p_mapWindow, "XMapWindow")
+    XS(p_storeName, "XStoreName")
+    XS(p_flush, "XFlush")
+    XS(p_pending, "XPending")
+    XS(p_nextEvent, "XNextEvent")
+    XS(p_destroyWindow, "XDestroyWindow")
+    XS(p_createGC, "XCreateGC")
+    XS(p_freeGC, "XFreeGC")
+    XS(p_setForeground, "XSetForeground")
+    XS(p_fillRectangle, "XFillRectangle")
+    XS(p_drawLine, "XDrawLine")
+    XS(p_fillArc, "XFillArc")
+    XS(p_setLineAttributes, "XSetLineAttributes")
+    XS(p_drawString, "XDrawString")
+    XS(p_loadFont, "XLoadFont")
+    XS(p_setFont, "XSetFont")
+    XS(p_createPixmap, "XCreatePixmap")
+    XS(p_copyArea, "XCopyArea")
+    XS(p_freePixmap, "XFreePixmap")
+    XS(p_sync, "XSync")
+    XS(p_internAtom, "XInternAtom")
+    XS(p_setWMProtocols, "XSetWMProtocols")
+    XS(p_defaultScreen, "XDefaultScreen")
+    XS(p_defaultDepth, "XDefaultDepth")
+    XS(p_matchVisualInfo, "XMatchVisualInfo")
+    XS(p_createColormap, "XCreateColormap")
+    XS(p_defaultColormap, "XDefaultColormap")
+    XS(p_lookupKeysym, "XLookupKeysym")
+#undef XS
+
+    // Xft 是可选件：缺了就退化到 core font
+    void *hx = dlopen("libXft.so.2", RTLD_LAZY);
+    if (hx)
+    {
+        p_xftFontOpenName = (decltype(p_xftFontOpenName))dlsym(hx, "XftFontOpenName");
+        p_xftDrawCreate = (decltype(p_xftDrawCreate))dlsym(hx, "XftDrawCreate");
+        p_xftDrawStringUtf8 = (decltype(p_xftDrawStringUtf8))dlsym(hx, "XftDrawStringUtf8");
+        p_xftColorAllocValue = (decltype(p_xftColorAllocValue))dlsym(hx, "XftColorAllocValue");
+        p_xftDrawDestroy = (decltype(p_xftDrawDestroy))dlsym(hx, "XftDrawDestroy");
+        p_xftFontClose = (decltype(p_xftFontClose))dlsym(hx, "XftFontClose");
+        bool all = p_xftFontOpenName && p_xftDrawCreate && p_xftDrawStringUtf8 &&
+                   p_xftColorAllocValue && p_xftDrawDestroy && p_xftFontClose;
+        xftReady = all;
+    }
+    libOk = true;
+    return true;
+}
+
+bool open(const std::string &title, int w, int h)
+{
+    if (opened) return true;
+    if (!loadLib()) return false;
+    if (w < 64) w = 64;
+    if (h < 64) h = 64;
+    if (w > 4096) w = 4096;
+    if (h > 4096) h = 4096;
+    gw = w;
+    gh = h;
+    closedFlag = false;
+
+    dpy = p_openDisplay(nullptr);
+    if (!dpy) return false;   // 没有 DISPLAY：ssh / 容器里就是这样
+    scr = p_defaultScreen(dpy);
+    int depth = p_defaultDepth(dpy, scr);
+    win = p_createSimpleWindow(dpy, p_defaultRootWindow(dpy), 0, 0, (unsigned)w, (unsigned)h, 0, 1, 0);
+    if (!win) { close(); return false; }
+
+    p_storeName(dpy, win, title.empty() ? "EasyScript" : title.c_str());
+    long mask = (1L << 0) | (1L << 1) | (1L << 2) | (1L << 3) | (1L << 6) | (1L << 17) | (1L << 15);
+    // Exposure | KeyPress | KeyRelease | ButtonPress | ButtonRelease | StructureNotify | VisibilityChange
+    mask |= (1L << 9);   // PointerMotion
+    p_selectInput(dpy, win, mask);
+    wmDelete = p_internAtom(dpy, "WM_DELETE_WINDOW", 0);
+    if (wmDelete) { XAtom a = wmDelete; p_setWMProtocols(dpy, win, &a, 1); }
+
+    // 真彩色 24 位 visual，拿不到就用默认
+    XVisualInfoX vi;
+    memset(&vi, 0, sizeof(vi));
+    if (p_matchVisualInfo(dpy, scr, depth, 4, &vi) && vi.visual)
+    {
+        visual = vi.visual;
+        cmap = p_createColormap(dpy, p_defaultRootWindow(dpy), visual, 0);
+    }
+    else
+    {
+        visual = nullptr;
+        cmap = p_defaultColormap(dpy, scr);
+    }
+
+    pix = p_createPixmap(dpy, win, (unsigned)w, (unsigned)h, (unsigned)depth);
+    if (!pix) { close(); return false; }
+    gc = p_createGC(dpy, pix, 0, nullptr);
+    if (!gc) { close(); return false; }
+
+    if (xftReady && visual)
+    {
+        xftDraw = p_xftDrawCreate(dpy, pix, visual, cmap);
+        if (!xftDraw) xftReady = false;
+    }
+    else
+    {
+        xftReady = false;
+    }
+    if (!xftReady)
+    {
+        XFont f = p_loadFont(dpy, "fixed");
+        if (f) { p_setFont(dpy, gc, f); coreFontLoaded = true; }
+    }
+
+    p_mapWindow(dpy, win);
+    p_flush(dpy);
+    opened = true;
+    t0 = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
+    fpsStamp = (long long)(t0 * 1000.0);
+    frameCount = 0;
+    fpsVal = 0.0;
+    return true;
+}
+
+void close()
+{
+    if (!opened && !dpy) return;
+    if (p_xftDrawDestroy && xftDraw) p_xftDrawDestroy(xftDraw);
+    xftDraw = nullptr;
+    if (p_xftFontClose && xftFont && dpy) p_xftFontClose(dpy, xftFont);
+    xftFont = nullptr;
+    if (p_freePixmap && pix && dpy) p_freePixmap(dpy, pix);
+    pix = 0;
+    if (p_freeGC && gc && dpy) p_freeGC(dpy, gc);
+    gc = 0;
+    if (p_destroyWindow && win && dpy) p_destroyWindow(dpy, win);
+    win = 0;
+    if (p_closeDisplay && dpy) p_closeDisplay(dpy);
+    dpy = nullptr;
+    opened = false;
+    closedFlag = true;
+}
+
+bool poll()
+{
+    if (!opened || !dpy) return false;
+    while (p_pending(dpy) > 0)
+    {
+        XEv e;
+        memset(&e, 0, sizeof(e));
+        p_nextEvent(dpy, &e);
+        int t = e.type;
+        if (t == 2 || t == 3)
+        {
+            unsigned long ks = p_lookupKeysym(&e.key, 0);
+            int vk = xkToVk(ks);
+            if (vk > 0 && vk < 256) keys[vk] = (t == 2);
+        }
+        else if (t == 4)
+        {
+            mouseDown = true;
+            clickPending = true;
+            mouseX = e.button.x;
+            mouseY = e.button.y;
+        }
+        else if (t == 5)
+        {
+            mouseDown = false;
+        }
+        else if (t == 6)
+        {
+            mouseX = e.motion.x;
+            mouseY = e.motion.y;
+        }
+        else if (t == 33) { closedFlag = true; }   // ClientMessage：点了关闭
+        else if (t == 17) { closedFlag = true; }   // DestroyNotify
+    }
+    return !closedFlag;
+}
+
+static void setFg(int rgb)
+{
+    if (gc) p_setForeground(dpy, gc, (unsigned long)(rgb & 0xFFFFFF));
+}
+
+void clear(int rgb)
+{
+    if (!pix || !gc) return;
+    setFg(rgb);
+    p_fillRectangle(dpy, pix, gc, 0, 0, (unsigned)gw, (unsigned)gh);
+}
+
+void rect(int x, int y, int w, int h, int rgb)
+{
+    if (!pix || !gc) return;
+    if (w < 0) { x += w; w = -w; }
+    if (h < 0) { y += h; h = -h; }
+    setFg(rgb);
+    p_fillRectangle(dpy, pix, gc, x, y, (unsigned)w, (unsigned)h);
+}
+
+void line(int x1, int y1, int x2, int y2, int rgb, int thick)
+{
+    if (!pix || !gc) return;
+    if (thick < 1) thick = 1;
+    setFg(rgb);
+    p_setLineAttributes(dpy, gc, (unsigned)thick, 0, 1, 0);
+    p_drawLine(dpy, pix, gc, x1, y1, x2, y2);
+    p_setLineAttributes(dpy, gc, 1, 0, 1, 0);
+}
+
+void circle(int cx, int cy, int r, int rgb)
+{
+    if (!pix || !gc) return;
+    if (r < 1) r = 1;
+    setFg(rgb);
+    p_fillArc(dpy, pix, gc, cx - r, cy - r, (unsigned)(r * 2), (unsigned)(r * 2), 0, 360 * 64);
+}
+
+void text(int x, int y, const std::string &s, int rgb, int size)
+{
+    if (!pix || !gc || s.empty()) return;
+    if (xftReady && xftDraw && p_xftDrawStringUtf8)
+    {
+        if (!xftFont || size != textSize)
+        {
+            if (xftFont) p_xftFontClose(dpy, xftFont);
+            char name[64];
+            snprintf(name, sizeof(name), "sans-%d",
+                     size < 4 ? 4 : (size > 200 ? 200 : size));
+            xftFont = p_xftFontOpenName(dpy, scr, name);
+            textSize = size;
+        }
+        if (xftFont)
+        {
+            XRenderColorX rc;
+            rc.red = (unsigned short)(((rgb >> 16) & 0xFF) * 257);
+            rc.green = (unsigned short)(((rgb >> 8) & 0xFF) * 257);
+            rc.blue = (unsigned short)((rgb & 0xFF) * 257);
+            rc.alpha = 0xFFFF;
+            char colBuf[64];
+            memset(colBuf, 0, sizeof(colBuf));
+            if (p_xftColorAllocValue(dpy, visual, cmap, &rc, colBuf))
+            {
+                p_xftDrawStringUtf8(xftDraw, colBuf, xftFont, x, y + size,
+                                    (const unsigned char *)s.c_str(), (int)s.size());
+                return;
+            }
+        }
+    }
+    // core font 兜底：只认 ASCII，其余字符打成 '?'
+    std::string asc;
+    asc.reserve(s.size());
+    for (unsigned char c : s) asc += (c < 128 ? (char)c : '?');
+    setFg(rgb);
+    p_drawString(dpy, pix, gc, x, y + (int)(size * 0.8), asc.c_str(), (int)asc.size());
+}
+
+void flip()
+{
+    if (!opened || !pix || !gc) return;
+    p_copyArea(dpy, pix, win, gc, 0, 0, (unsigned)gw, (unsigned)gh, 0, 0);
+    p_flush(dpy);
+    frameCount++;
+    long long now = (long long)(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (now - fpsStamp >= 500)
+    {
+        fpsVal = (double)frameCount * 1000.0 / (double)(now - fpsStamp);
+        fpsStamp = now;
+        frameCount = 0;
+    }
+}
+
+int key(int vk)
+{
+    if (vk < 0 || vk > 255) return 0;
+    return keys[vk] ? 1 : 0;
+}
+
+double timeSec()
+{
+    double now = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
+    return now - t0;
+}
+
+void setTitle(const std::string &t)
+{
+    if (dpy && win) p_storeName(dpy, win, t.c_str());
+}
+
+bool supported() { return loadLib() && getenv("DISPLAY") != nullptr; }
 }   // namespace escgui
 #endif
 
@@ -4347,9 +4811,9 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             for (auto &x : arrOf(args[0])) acc = opAdd(acc, x);
         return acc;
     }
-#ifdef ESC_WIN_GUI
+#if defined(ESC_WIN_GUI) || defined(ESC_USE_X11)
     // ---- 图形窗口（lib/window + lib/game）----
-    if (fn == "winSupported") return Variant(1LL);
+    if (fn == "winSupported") return Variant(escgui::supported() ? 1LL : 0LL);
     if (fn == "winOpen")
     {
         std::string title = args.size() > 0 ? toStr(args[0]) : "EasyScript";
@@ -4406,8 +4870,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     if (fn == "winFps") { return Variant(escgui::fpsVal); }
     if (fn == "winTitle")
     {
-        if (!args.empty() && escgui::hwnd)
-            SetWindowTextW(escgui::hwnd, escgui::wide(toStr(args[0])).c_str());
+        if (!args.empty()) escgui::setTitle(toStr(args[0]));
         return Variant(0LL);
     }
 #else

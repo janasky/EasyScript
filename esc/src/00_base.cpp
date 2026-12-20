@@ -87,6 +87,7 @@
 #include <netdb.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>     // flock：不可移植到别的头，Linux 上不 include 就只剩 struct flock
 #include <errno.h>
 #endif
 #ifdef __APPLE__
@@ -96,6 +97,11 @@
 
 // 跨平台小件：编目录/删目录，以及协程入口的调用约定
 // （协程本身：Windows 用 Fiber，POSIX 用 ucontext，都是同一个线程里手动切栈）
+// Linux 上的图形窗口走 X11（运行期 dlopen，不引入编译依赖）
+#if defined(__linux__) && !defined(ESC_WASM)
+#define ESC_USE_X11 1
+#endif
+
 #ifdef _WIN32
 #define ESC_STDCALL __stdcall
 #define escMkdir(p) _mkdir(p)
