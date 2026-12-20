@@ -1758,7 +1758,15 @@ static long long escLockFile(const std::string &path, int timeoutMs)
     long long waited = 0;
     for (;;)
     {
-        if (flock(fd, LOCK_EX | LOCK_NB) == 0)
+        // 用 fcntl 记录锁而不是 flock()：macOS 的 <sys/file.h> 把 struct flock 提到了普通命名空间，
+        // 同一个名字的 flock() 函数会被类型名遮蔽，clang 直接报 "no matching constructor"。
+        struct flock fl;
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        fl.l_start = 0;
+        fl.l_len = 0;
+        if (fcntl(fd, F_SETLK, &fl) == 0)
         {
             long long id = ++g_lockSeq;
             g_locks[id] = (long long)fd;
@@ -1786,7 +1794,13 @@ static bool escUnlockFile(long long id)
     CloseHandle(h);
 #else
     int fd = (int)it->second;
-    flock(fd, LOCK_UN);
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_UNLCK;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = 0;
+    fl.l_len = 0;
+    fcntl(fd, F_SETLK, &fl);
     ::close(fd);
 #endif
     g_locks.erase(it);

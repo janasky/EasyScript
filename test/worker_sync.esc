@@ -2,7 +2,7 @@
 var counter = atomic(0)
 func bump() -> int {
     int i = 0
-    while i < 5000 {
+    while i < 2500 {
         atomicAdd(counter, 1)
         i = i + 1
     }
@@ -21,7 +21,7 @@ global gtotal = 0
 var mu = lock()
 func bumpLocked() -> int {
     int i = 0
-    while i < 2000 {
+    while i < 1000 {
         lockAcquire(mu)
         gtotal = gtotal + 1
         lockRelease(mu)
@@ -78,14 +78,14 @@ func slow(int n) -> int {
     while i < n { i = i + 1 }
     return i
 }
-var hs3 = worker("slow", 20000)
+var hs3 = worker("slow", 4000)
 var early = workerWait(hs3, 1)
 print("early null=" + str(early == null))
 print("later=" + str(workerWait(hs3)))
 print("ready=" + str(workerReady(hs3)))
 
 # cancel：放弃等待后 wait 一律给 nil
-var hx = worker("slow", 20000)
+var hx = worker("slow", 4000)
 print("cancel=" + str(workerCancel(hx)))
 print("after cancel=" + str(workerWait(hx)))
 

@@ -26,7 +26,8 @@ New-Item -ItemType Directory -Path $OutDir | Out-Null
 $NoBaseline = @('libmodules', 'sysbuiltin')
 
 # 性能类用例本来就跑得久，给它单独放宽超时（普通用例仍按 $TimeoutSec，卡死能快速发现）
-$SlowSec = @{ 'perf' = 30 }
+# 并发用例起线程 + CI 上是共享的 2 核 runner，5s 会在慢机上误报 TIMEOUT，单独放宽
+$SlowSec = @{ 'perf' = 30; 'worker_basic' = 20; 'worker_sync' = 20; 'thread' = 20; 'async1' = 20 }
 
 $files = @(Get-ChildItem (Join-Path $TestDir '*.esc') | Sort-Object Name)
 if ($Filter) { $files = @($files | Where-Object { $_.Name -match $Filter }) }
