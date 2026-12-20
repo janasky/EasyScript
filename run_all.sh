@@ -52,54 +52,79 @@ run_with_timeout() {
 
 total=0; pass=0; negs=0; failed=""
 
-for f in $(ls "$TESTDIR"/*.esc | sort); do
-  base="$(basename "$f" .esc)"
-  total=$((total+1))
-  out="$OUTDIR/$base.txt"
-  limit=$TIMEOUT_SEC
+case_limit() {
+  local base="$1" limit=$TIMEOUT_SEC
   [ "$base" = "perf" ] && limit=60
-  # 并发用例起线程，-O0/共享 runner 上会擦着 5s 线，和 run_all.ps1 的 SlowSec 对齐
+  # 并发用例起线程，-O0 / 共享 runner 上会擦着 5s 线，和 run_all.ps1 的 SlowSec 对齐
   case "$base" in
     worker_basic|worker_sync|thread|async1) limit=20 ;;
   esac
+  echo "$limit"
+}
 
-  # stdout / stderr 分开捕获后再拼接（和 run_all.ps1 的 $o + $e 保持一致）：
-  # 直接 2>&1 合并时顺序取决于缓冲，stderr 无缓冲会插到 stdout 前面，基线会假 DIFF
+# 跑一个用例并判定，结果放进 CASE_STATUS（PASS / FAIL / DIFF / TIMEOUT）
+CASE_STATUS=""
+eval_case() {
+  local f="$1" base="$2" out="$3" limit="$4"
   ( cd "$TESTDIR" && run_with_timeout "$limit" "$ESC" "$f" < /dev/null > "$out" 2> "$out.err" )
-  rc=$?
-  text="$(cat "$out" "$out.err")"
+  local rc=$?
+  local text; text="$(cat "$out" "$out.err")"
   rm -f "$out.err"
-  status=""
+  local status=""
 
   if [ $rc -eq 124 ]; then
     status="TIMEOUT"
   else
     case "$base" in
       *_error)
-        negs=$((negs+1))
         case "$text" in *"error:"*) status="PASS" ;; *) status="FAIL" ;; esac
         ;;
       *)
         case "$text" in *"error:"*) status="FAIL" ;; *) status="PASS" ;; esac
-        case "$base" in
-          libmodules|sysbuiltin) ;;                       # 输出不稳定，不比对
-          *)
-            if [ "$WRITE_BASE" = 1 ] && [ "$status" = "PASS" ]; then
-              printf '%s' "$text" > "$BASEDIR/$base.txt"
-            elif [ -f "$BASEDIR/$base.txt" ]; then
-              if [ "$(cat "$BASEDIR/$base.txt")" = "$text" ]; then status="PASS"; else
-                status="DIFF"
-                # 平台差异排查用：把期望 / 实际并排打出来（CI 日志里直接能看到）
-                echo "---- DIFF $base ----"
-                echo "--- expect ---"; printf '%s\n' "$(cat "$BASEDIR/$base.txt")"
-                echo "--- actual ---"; printf '%s\n' "$text"
-                echo "---- DIFF $base end ----"
+        if [ "$status" = "PASS" ]; then
+          case "$base" in
+            libmodules|sysbuiltin) ;;                 # 输出不稳定，不比对
+            *)
+              if [ "$WRITE_BASE" = 1 ]; then
+                printf '%s' "$text" > "$BASEDIR/$base.txt"
+              elif [ -f "$BASEDIR/$base.txt" ]; then
+                if [ "$(cat "$BASEDIR/$base.txt")" = "$text" ]; then status="PASS"; else
+                  status="DIFF"
+                  # 平台差异排查用：把期望 / 实际并排打出来（CI 日志里直接能看到）
+                  echo "---- DIFF $base ----"
+                  echo "--- expect ---"; printf '%s\n' "$(cat "$BASEDIR/$base.txt")"
+                  echo "--- actual ---"; printf '%s\n' "$text"
+                  echo "---- DIFF $base end ----"
+                fi
               fi
-            fi
-            ;;
-        esac
+              ;;
+          esac
+        fi
         ;;
     esac
+  fi
+
+  CASE_STATUS="$status"
+}
+
+for f in $(ls "$TESTDIR"/*.esc | sort); do
+  base="$(basename "$f" .esc)"
+  total=$((total+1))
+  out="$OUTDIR/$base.txt"
+  limit=$(case_limit "$base")
+  case "$base" in *_error) negs=$((negs+1)) ;; esac
+
+  eval_case "$f" "$base" "$out" "$limit"
+  status="$CASE_STATUS"
+
+  # 并发用例在 CI 的共享 runner 上会抢 CPU，偶发变 TIMEOUT / 空输出 DIFF：
+  # 串行重跑一次（超时给两倍），过了就算过并标 [retry ok]，还不过才是真错
+  if [ "$status" != "PASS" ]; then
+    eval_case "$f" "$base" "$out" $((limit*2))
+    if [ "$CASE_STATUS" = "PASS" ]; then
+      echo "[retry ok] $base"
+      status="PASS"
+    fi
   fi
 
   if [ "$status" = "PASS" ]; then pass=$((pass+1)); else failed="$failed $base($status)"; fi

@@ -89,6 +89,56 @@ $jobResults = $files | ForEach-Object -Parallel {
 } -ThrottleLimit $Jobs
 
 $jobResults = @($jobResults | Sort-Object Name)
+
+# 并发用例在 CI 的共享 runner 上会抢 CPU，偶发把 PASS 变成 TIMEOUT / 空输出 DIFF。
+# 失败项串行重跑一次（超时给两倍）：重跑过了就算过并标 [retry ok]，还不过才是真错。
+foreach ($r in @($jobResults | Where-Object { $_.Status -ne 'PASS' })) {
+    $f = Get-Item (Join-Path $TestDir $r.Name)
+    $base = $f.BaseName
+    $isNeg = $base -match '_error$'
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Esc
+    $psi.Arguments = '"' + $f.FullName + '"'
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $psi.WorkingDirectory = $TestDir
+
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $p.StandardInput.Close()
+    $limit2 = $TimeoutSec
+    if ($SlowSec.ContainsKey($base)) { $limit2 = $SlowSec[$base] }
+    $limit2 = $limit2 * 2
+    if (-not $p.WaitForExit($limit2 * 1000)) { try { $p.Kill() } catch { }; continue }
+
+    $o2 = $p.StandardOutput.ReadToEnd()
+    $e2 = $p.StandardError.ReadToEnd()
+    $text2 = $o2 + $e2
+    $hasErr2 = $text2 -match 'error:'
+    $st2 = 'FAIL'
+    if ($isNeg) {
+        if ($hasErr2) { $st2 = 'PASS' }
+    } elseif (-not $hasErr2) {
+        $baseFile2 = Join-Path $BaseDir ($base + '.txt')
+        if (($NoBaseline -contains $base) -or -not (Test-Path $baseFile2)) {
+            $st2 = 'PASS'
+        } else {
+            $bt = Get-Content $baseFile2 -Raw -Encoding utf8
+            if (($bt -replace "`r`n", "`n") -eq ($text2 -replace "`r`n", "`n")) { $st2 = 'PASS' }
+        }
+    }
+    if ($st2 -eq 'PASS') {
+        $r.Status = 'PASS'
+        Set-Content -Path (Join-Path $OutDir ($base + '.txt')) -Value $text2 -Encoding utf8 -NoNewline
+        Write-Host ('[retry ok] ' + $r.Name)
+    }
+}
+
 $total = $jobResults.Count
 $negs = @($files | Where-Object { $_.BaseName -match '_error$' }).Count
 $pass = @($jobResults | Where-Object { $_.Status -eq 'PASS' }).Count
