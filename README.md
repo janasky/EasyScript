@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.55.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.61.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -2870,7 +2870,29 @@ print(len(txt))
 - 路径相对**当前工作目录**，和 `writeFile` 一个规矩（不是脚本目录）。
 - 跟随重定向、失败重试 2~3 次、20 秒连接超时都写死在命令里，不用另外配。
 - `--diagnose --run` 试跑时这两函数直接假成功，不会真联网。
-- 需要请求头、POST、Cookie、状态码这些协议侧的东西，用 `lib/http.esc`：它负责拼请求报文，`http.toCurl()` 产出 curl 命令，真要发请求还是走这里。
+- 需要请求头、POST、Cookie、状态码这些协议侧的东西，用 `lib/http.esc`：`http.get("https://…")` 直接真发（HTTPS 走内置 `httpsRequest`），`http.toCurl()` / `http.parseResponse()` 负责纯协议侧。
+
+### HTTPS：`httpsRequest`
+
+内置 `tcp*` 只到明文，`https://` 走这个内置。为了守住「单文件、零依赖」，它**不静态链接任何 TLS 库**：用到时才动态加载，缺库只返回一句人话。
+
+| 平台 | 后端 |
+|---|---|
+| Windows | `winhttp.dll`（系统自带，`LoadLibraryA` + `GetProcAddress`） |
+| Linux / macOS | `libcurl.so.4` / `libcurl.dylib`（`dlopen`），没有就报错 |
+
+```esc
+dict r = httpsRequest({"url": "https://api.github.com/zen",
+                       "method": "GET",
+                       "headers": {"Accept": "application/json"},
+                       "timeout": 15000})
+print(r["ok"], r["status"])     # true 200
+print(r["error"])               # 出错时是原因说明
+```
+
+- 返回 `{ok, status, headers, bytes, error}`。`headers` 是原始响应头文本，`bytes` 是字节数组（二进制安全，不受 `codec.toBytes` 那套 UTF-8 规则影响）。
+- 不跟随重定向（返回 3xx），跟随由 `lib/http.esc` 的 `request()` 循环处理。
+- 只接受 `https://`，明文请用 `tcp*`；wasm 构建里这个内置不可用。
 
 ### 极限与定义函数
 
@@ -3216,7 +3238,7 @@ print(http.toCurl("GET", "https://api.x.com/v1/y", {"Accept": "application/json"
 - `date` 自己用儒略日（JDN）算日期，不碰 `timeParts`（它对 1970 年以前的时间戳返回空数组）；时区偏移取 `timeParts(0)[3]`，跟 `lib/time.esc` 一致。
 - `hash` 的 32 位算法靠 `& 4294967295` 模拟无符号截断，`fnv1a64` 用 `& 18446744073709551615`；没有 `auto` 关键字。
 - `ini` 的顶层键放在 `""` 这个 section 里（`ini.get(cfg, "", "key", d)`），`sections()` 不返回它；值里含 `;` `#` `=`、首尾空格或换行时 `encode` 会加双引号，`parse` 认 `"..."` 里的 `\n` `\t` `\\` 转义。
-- `http` 有两个用法：`http.get("http://example.com/a")` 走内置 `tcp*` 真发请求、自动处理 chunked / gzip / 3xx 并返回 `{status, headers, text, body, url, ok}`；`toCurl()` / `parseResponse()` 仍是纯协议侧工具，方便把抓回来的原始报文塞进去解析。同名头出现多次时合成 `a, b`，取头大小写不敏感。HTTPS 用内置 `download` / `fetch`（走系统 curl）。
+- `http` 有两个用法：`http.get("http://example.com/a")` 走内置 `tcp*` 真发请求、`http.get("https://…")` 走内置 `httpsRequest`（WinHTTP / libcurl 动态加载），两者都自动处理 chunked / gzip / 3xx 并返回 `{status, headers, text, body, url, ok}`；`toCurl()` / `parseResponse()` 仍是纯协议侧工具，方便把抓回来的原始报文塞进去解析。同名头出现多次时合成 `a, b`，取头大小写不敏感。
 ## 二进制 / 网络 / 数据库 / 文件锁（内置，不是 lib）
 
 ### 二进制读写

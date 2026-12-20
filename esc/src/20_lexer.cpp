@@ -1794,6 +1794,357 @@ static bool escUnlockFile(long long id)
 }
 #endif
 
+// ---------- HTTPS：Windows 走 WinHTTP、Linux/macOS 走 libcurl，全是动态加载 ----------
+// 内置 tcp* 只到明文。为了守住「单文件、零依赖」，这里不静态链接任何 TLS 库：
+// 用到时 LoadLibrary / dlopen 拿函数指针，缺库就返回一句人话，不崩。
+// 只做一次请求、不跟重定向（跟随交给 lib/http.esc 的循环，那边已经有 3xx 处理）。
+#ifndef ESC_WASM
+
+struct HttpsResp {
+    bool ok = false;
+    int status = 0;
+    std::string headers;        // 原始响应头（CRLF 分隔）
+    std::string body;
+    std::string err;
+};
+
+struct HsUrl {
+    bool https = false;
+    std::string host;
+    int port = 80;
+    std::string target;
+};
+
+static bool hsParseUrl(const std::string &url, HsUrl &o)
+{
+    size_t sp = url.find("://");
+    if (sp == std::string::npos) return false;
+    std::string scheme = url.substr(0, sp);
+    for (size_t i = 0; i < scheme.size(); i++)
+        scheme[i] = (char)tolower((unsigned char)scheme[i]);
+    if (scheme == "https") o.https = true;
+    else if (scheme == "http") o.https = false;
+    else return false;
+    std::string rest = url.substr(sp + 3);
+    size_t hash = rest.find('#');
+    if (hash != std::string::npos) rest = rest.substr(0, hash);
+    size_t slash = rest.find('/');
+    std::string hp = (slash == std::string::npos) ? rest : rest.substr(0, slash);
+    o.target = (slash == std::string::npos) ? "/" : rest.substr(slash);
+    size_t at = hp.rfind('@');
+    if (at != std::string::npos) hp = hp.substr(at + 1);
+    o.port = o.https ? 443 : 80;
+    size_t colon = hp.rfind(':');
+    if (colon != std::string::npos && colon + 1 < hp.size())
+    {
+        bool digits = true;
+        for (size_t i = colon + 1; i < hp.size(); i++)
+            if (!isdigit((unsigned char)hp[i])) { digits = false; break; }
+        if (digits)
+        {
+            o.port = atoi(hp.c_str() + colon + 1);
+            hp = hp.substr(0, colon);
+        }
+    }
+    o.host = hp;
+    return !o.host.empty();
+}
+
+#ifdef _WIN32
+typedef void *HINTERNET_;
+typedef HINTERNET_ (__stdcall *pFnHsOpen)(const wchar_t *, unsigned long, const wchar_t *, const wchar_t *, unsigned long);
+typedef HINTERNET_ (__stdcall *pFnHsConnect)(HINTERNET_, const wchar_t *, unsigned short, unsigned long);
+typedef HINTERNET_ (__stdcall *pFnHsOpenReq)(HINTERNET_, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t **, unsigned long);
+typedef int (__stdcall *pFnHsAddHdr)(HINTERNET_, const wchar_t *, unsigned long, unsigned long);
+typedef int (__stdcall *pFnHsSend)(HINTERNET_, const wchar_t *, unsigned long, void *, unsigned long, unsigned long, size_t);
+typedef int (__stdcall *pFnHsRecv)(HINTERNET_, void *);
+typedef int (__stdcall *pFnHsQueryHdr)(HINTERNET_, unsigned long, const wchar_t *, void *, unsigned long *, unsigned long *);
+typedef int (__stdcall *pFnHsRead)(HINTERNET_, void *, unsigned long, unsigned long *);
+typedef int (__stdcall *pFnHsClose)(HINTERNET_);
+typedef int (__stdcall *pFnHsTimeouts)(HINTERNET_, int, int, int, int);
+
+struct HsWinApi {
+    bool ok = false;
+    pFnHsOpen open = nullptr;
+    pFnHsConnect connect = nullptr;
+    pFnHsOpenReq openReq = nullptr;
+    pFnHsAddHdr addHdr = nullptr;
+    pFnHsSend send = nullptr;
+    pFnHsRecv recv = nullptr;
+    pFnHsQueryHdr queryHdr = nullptr;
+    pFnHsRead read = nullptr;
+    pFnHsClose close = nullptr;
+    pFnHsTimeouts timeouts = nullptr;
+};
+
+static HsWinApi g_hsWin;
+static bool g_hsWinTried = false;
+
+static void hsWinLoad()
+{
+    if (g_hsWinTried) return;
+    g_hsWinTried = true;
+    HMODULE lib = LoadLibraryA("winhttp.dll");
+    if (!lib) return;
+    g_hsWin.open = (pFnHsOpen)GetProcAddress(lib, "WinHttpOpen");
+    g_hsWin.connect = (pFnHsConnect)GetProcAddress(lib, "WinHttpConnect");
+    g_hsWin.openReq = (pFnHsOpenReq)GetProcAddress(lib, "WinHttpOpenRequest");
+    g_hsWin.addHdr = (pFnHsAddHdr)GetProcAddress(lib, "WinHttpAddRequestHeaders");
+    g_hsWin.send = (pFnHsSend)GetProcAddress(lib, "WinHttpSendRequest");
+    g_hsWin.recv = (pFnHsRecv)GetProcAddress(lib, "WinHttpReceiveResponse");
+    g_hsWin.queryHdr = (pFnHsQueryHdr)GetProcAddress(lib, "WinHttpQueryHeaders");
+    g_hsWin.read = (pFnHsRead)GetProcAddress(lib, "WinHttpReadData");
+    g_hsWin.close = (pFnHsClose)GetProcAddress(lib, "WinHttpCloseHandle");
+    g_hsWin.timeouts = (pFnHsTimeouts)GetProcAddress(lib, "WinHttpSetTimeouts");
+    g_hsWin.ok = g_hsWin.open && g_hsWin.connect && g_hsWin.openReq && g_hsWin.send &&
+                 g_hsWin.recv && g_hsWin.queryHdr && g_hsWin.read && g_hsWin.close;
+}
+
+static bool hsWinHttp(const HsUrl &u, const std::string &method,
+                      const std::vector<std::pair<std::string, std::string>> &hdrs,
+                      const std::string &body, int timeoutMs, HttpsResp &out)
+{
+    hsWinLoad();
+    if (!g_hsWin.ok)
+    {
+        out.err = "winhttp.dll 加载失败";
+        return false;
+    }
+    int wn = MultiByteToWideChar(65001, 0, u.host.c_str(), (int)u.host.size(), nullptr, 0);
+    std::wstring hostW((size_t)(wn > 0 ? wn : 0), L'\0');
+    if (wn > 0) MultiByteToWideChar(65001, 0, u.host.c_str(), (int)u.host.size(), &hostW[0], wn);
+
+    int mn = MultiByteToWideChar(65001, 0, method.c_str(), (int)method.size(), nullptr, 0);
+    std::wstring methodW((size_t)(mn > 0 ? mn : 0), L'\0');
+    if (mn > 0) MultiByteToWideChar(65001, 0, method.c_str(), (int)method.size(), &methodW[0], mn);
+
+    int tn = MultiByteToWideChar(65001, 0, u.target.c_str(), (int)u.target.size(), nullptr, 0);
+    std::wstring targetW((size_t)(tn > 0 ? tn : 0), L'\0');
+    if (tn > 0) MultiByteToWideChar(65001, 0, u.target.c_str(), (int)u.target.size(), &targetW[0], tn);
+
+    std::wstring hdrW;
+    for (size_t i = 0; i < hdrs.size(); i++)
+    {
+        std::string line = hdrs[i].first + ": " + hdrs[i].second + "\r\n";
+        int n = MultiByteToWideChar(65001, 0, line.c_str(), (int)line.size(), nullptr, 0);
+        if (n > 0)
+        {
+            std::wstring w((size_t)n, L'\0');
+            MultiByteToWideChar(65001, 0, line.c_str(), (int)line.size(), &w[0], n);
+            hdrW += w;
+        }
+    }
+
+    HINTERNET_ ses = g_hsWin.open(L"EasyScript/1.0", 0 /*DEFAULT_PROXY*/, nullptr, nullptr, 0);
+    if (!ses) { out.err = "WinHttpOpen 失败"; return false; }
+    if (g_hsWin.timeouts) g_hsWin.timeouts(ses, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+
+    HINTERNET_ con = g_hsWin.connect(ses, hostW.c_str(), (unsigned short)u.port, 0);
+    if (!con)
+    {
+        g_hsWin.close(ses);
+        out.err = "连接 " + u.host + ":" + std::to_string(u.port) + " 失败";
+        return false;
+    }
+
+    unsigned long flags = u.https ? 0x00800000UL /*SECURE*/ : 0UL;
+    HINTERNET_ req = g_hsWin.openReq(con, methodW.c_str(), targetW.c_str(), nullptr, nullptr, nullptr, flags);
+    if (!req)
+    {
+        g_hsWin.close(con);
+        g_hsWin.close(ses);
+        out.err = "WinHttpOpenRequest 失败";
+        return false;
+    }
+    if (g_hsWin.addHdr && !hdrW.empty())
+        g_hsWin.addHdr(req, hdrW.c_str(), (unsigned long)-1, 0x20000000UL /*ADD*/);
+
+    void *bodyPtr = body.empty() ? nullptr : (void *)body.data();
+    unsigned long bodyLen = (unsigned long)body.size();
+    if (!g_hsWin.send(req, nullptr, (unsigned long)-1, bodyPtr, bodyLen, bodyLen, 0))
+    {
+        g_hsWin.close(req);
+        g_hsWin.close(con);
+        g_hsWin.close(ses);
+        out.err = "WinHttpSendRequest 失败（域名解析 / TLS 握手 / 连接被拒）";
+        return false;
+    }
+    if (!g_hsWin.recv(req, nullptr))
+    {
+        g_hsWin.close(req);
+        g_hsWin.close(con);
+        g_hsWin.close(ses);
+        out.err = "WinHttpReceiveResponse 失败";
+        return false;
+    }
+
+    unsigned long code = 0;
+    unsigned long len = sizeof(code);
+    // dwInfoLevel 里带 WINHTTP_QUERY_FLAG_NUMBER，第 6 个参数是 lpdwIndex（不用，给 nullptr）
+    g_hsWin.queryHdr(req, 19 /*STATUS_CODE*/ | 0x20000000UL /*NUMBER*/, nullptr, &code, &len, nullptr);
+    out.status = (int)code;
+
+    unsigned long hlen = 0;
+    g_hsWin.queryHdr(req, 22 /*RAW_HEADERS_CRLF*/, nullptr, nullptr, &hlen, nullptr);
+    if (hlen > 4)
+    {
+        std::wstring wh(hlen / sizeof(wchar_t) + 1, L'\0');
+        unsigned long got = hlen;
+        if (g_hsWin.queryHdr(req, 22, nullptr, &wh[0], &got, nullptr) && got > 0)
+        {
+            int n = WideCharToMultiByte(65001, 0, wh.c_str(), (int)(got / sizeof(wchar_t)), nullptr, 0, nullptr, nullptr);
+            if (n > 0)
+            {
+                std::string h8((size_t)n, '\0');
+                WideCharToMultiByte(65001, 0, wh.c_str(), (int)(got / sizeof(wchar_t)), &h8[0], n, nullptr, nullptr);
+                out.headers = h8;
+            }
+        }
+    }
+
+    char buf[8192];
+    while (true)
+    {
+        unsigned long n = 0;
+        if (!g_hsWin.read(req, buf, sizeof(buf), &n)) break;
+        if (n == 0) break;
+        out.body.append(buf, n);
+    }
+
+    g_hsWin.close(req);
+    g_hsWin.close(con);
+    g_hsWin.close(ses);
+    out.ok = true;
+    return true;
+}
+#else
+// Linux / macOS：dlopen libcurl，只用到 easy 接口那几个函数
+#include <dlfcn.h>
+
+typedef void CURL_;
+struct curl_slist;
+typedef int (*pFnCurlInit)(void **);
+typedef int (*pFnCurlSetopt)(CURL_ *, int, ...);
+typedef int (*pFnCurlPerform)(CURL_ *);
+typedef int (*pFnCurlGetinfo)(CURL_ *, int, ...);
+typedef void (*pFnCurlCleanup)(CURL_ *);
+typedef struct curl_slist *(*pFnCurlSlistAppend)(struct curl_slist *, const char *);
+typedef void (*pFnCurlSlistFreeAll)(struct curl_slist *);
+
+struct HsCurlApi {
+    bool ok = false;
+    pFnCurlInit init = nullptr;
+    pFnCurlSetopt setopt = nullptr;
+    pFnCurlPerform perform = nullptr;
+    pFnCurlGetinfo getinfo = nullptr;
+    pFnCurlCleanup cleanup = nullptr;
+    pFnCurlSlistAppend slistAppend = nullptr;
+    pFnCurlSlistFreeAll slistFree = nullptr;
+};
+
+static HsCurlApi g_hsCurl;
+static bool g_hsCurlTried = false;
+
+static void hsCurlLoad()
+{
+    if (g_hsCurlTried) return;
+    g_hsCurlTried = true;
+    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
+    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    if (!lib) lib = dlopen("libcurl.dylib", RTLD_LAZY);
+    if (!lib) return;
+    g_hsCurl.init = (pFnCurlInit)dlsym(lib, "curl_easy_init");
+    g_hsCurl.setopt = (pFnCurlSetopt)dlsym(lib, "curl_easy_setopt");
+    g_hsCurl.perform = (pFnCurlPerform)dlsym(lib, "curl_easy_perform");
+    g_hsCurl.getinfo = (pFnCurlGetinfo)dlsym(lib, "curl_easy_getinfo");
+    g_hsCurl.cleanup = (pFnCurlCleanup)dlsym(lib, "curl_easy_cleanup");
+    g_hsCurl.slistAppend = (pFnCurlSlistAppend)dlsym(lib, "curl_slist_append");
+    g_hsCurl.slistFree = (pFnCurlSlistFreeAll)dlsym(lib, "curl_slist_free_all");
+    g_hsCurl.ok = g_hsCurl.init && g_hsCurl.setopt && g_hsCurl.perform &&
+                  g_hsCurl.getinfo && g_hsCurl.cleanup;
+}
+
+static size_t hsCurlWrite(char *ptr, size_t size, size_t nmemb, void *ud)
+{
+    std::string *s = (std::string *)ud;
+    s->append(ptr, size * nmemb);
+    return size * nmemb;
+}
+
+static bool hsCurl(const HsUrl &u, const std::string &method,
+                   const std::vector<std::pair<std::string, std::string>> &hdrs,
+                   const std::string &body, int timeoutMs, HttpsResp &out)
+{
+    hsCurlLoad();
+    if (!g_hsCurl.ok)
+    {
+        out.err = "找不到 libcurl（装 curl 或改用 download / fetch）";
+        return false;
+    }
+    CURL_ *h = nullptr;
+    if (g_hsCurl.init((void **)&h) != 0 || !h)
+    {
+        out.err = "curl_easy_init 失败";
+        return false;
+    }
+    g_hsCurl.setopt(h, 10002 /*URL*/, u.https ? ("https://" + u.host + (u.port == 443 ? "" : ":" + std::to_string(u.port)) + u.target).c_str()
+                                              : ("http://" + u.host + (u.port == 80 ? "" : ":" + std::to_string(u.port)) + u.target).c_str());
+    g_hsCurl.setopt(h, 20011 /*WRITEFUNCTION*/, hsCurlWrite);
+    g_hsCurl.setopt(h, 10001 /*WRITEDATA*/, &out.body);
+    g_hsCurl.setopt(h, 52 /*FOLLOWLOCATION*/, 0L);
+    g_hsCurl.setopt(h, 155 /*TIMEOUT_MS*/, (long)timeoutMs);
+    if (method != "GET") g_hsCurl.setopt(h, 10036 /*CUSTOMREQUEST*/, method.c_str());
+    if (!body.empty())
+    {
+        g_hsCurl.setopt(h, 10015 /*POSTFIELDS*/, body.c_str());
+        g_hsCurl.setopt(h, 60 /*POSTFIELDSIZE*/, (long)body.size());
+    }
+    struct curl_slist *slist = nullptr;
+    if (g_hsCurl.slistAppend)
+        for (size_t i = 0; i < hdrs.size(); i++)
+            slist = g_hsCurl.slistAppend(slist, (hdrs[i].first + ": " + hdrs[i].second).c_str());
+    if (slist) g_hsCurl.setopt(h, 10023 /*HTTPHEADER*/, slist);
+
+    int rc = g_hsCurl.perform(h);
+    long code = 0;
+    g_hsCurl.getinfo(h, 0x200002 /*RESPONSE_CODE*/, &code);
+    out.status = (int)code;
+    if (slist && g_hsCurl.slistFree) g_hsCurl.slistFree(slist);
+    g_hsCurl.cleanup(h);
+    if (rc != 0)
+    {
+        out.err = "curl 错误码 " + std::to_string(rc);
+        return false;
+    }
+    out.ok = true;
+    return true;
+}
+#endif
+
+static bool hsDo(const std::string &url, const std::string &method,
+                 const std::vector<std::pair<std::string, std::string>> &hdrs,
+                 const std::string &body, int timeoutMs, HttpsResp &out)
+{
+    HsUrl u;
+    if (!hsParseUrl(url, u))
+    {
+        out.err = "not an http(s) url: " + url;
+        return false;
+    }
+    if (!u.https)
+    {
+        out.err = "use tcp* or lib/http.esc for plain http";
+        return false;
+    }
+#ifdef _WIN32
+    return hsWinHttp(u, method, hdrs, body, timeoutMs, out);
+#else
+    return hsCurl(u, method, hdrs, body, timeoutMs, out);
+#endif
+}
+
+#endif   // ESC_WASM
+
 // ---------- sqlite3：动态加载，缺 dll 只是不可用，不占解释器体积 ----------
 #ifndef ESC_WASM
 #ifdef _WIN32
@@ -1882,7 +2233,7 @@ bool isBuiltinName(const std::string &n)
         "split", "join", "find", "trim", "replace",
         "writeFile", "appendFile", "readText", "import", "readBin", "writeBin",
         "tcpConnect", "tcpListen", "tcpAccept", "tcpSend", "tcpRecv", "tcpClose", "tcpTimeout", "lockFile", "unlockFile", "sqliteOpen", "sqliteClose", "sqliteExec", "sqliteQuery", "sqliteErr", "sqliteChanges",
-        "exit", "type", "typeof", "format", "tuple",
+        "exit", "type", "typeof", "format", "tuple", "httpsRequest",
         "getenv", "readDir", "exists", "fileSize",
         "removeFile", "renameFile", "mkdir",
         "now", "nowMs", "timeParts", "sleep",
@@ -4526,6 +4877,50 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         Variant tv(a);
         tv.isTuple = true;
         return tv;
+    }
+    if (fn == "httpsRequest")
+    {
+        // httpsRequest({url, method, headers, body, timeout}) -> {ok, status, headers, bytes, error}
+        // 只发一次请求、不跟重定向（跟随交给 lib/http.esc）
+#ifndef ESC_WASM
+        DictT d;
+        if (!args.empty() && args[0].tag == Variant::TAG_DICT) d = dictOf(args[0]);
+        auto gets = [&](const char *k, const std::string &def) -> std::string {
+            auto it = d.find(k);
+            if (it == d.end() || it->second.tag == Variant::TAG_NULL) return def;
+            return toStr(it->second);
+        };
+        std::string u = gets("url", "");
+        std::string method = gets("method", "GET");
+        std::string body = gets("body", "");
+        int timeoutMs = 30000;
+        {
+            auto it = d.find("timeout");
+            if (it != d.end()) timeoutMs = (int)toInt(it->second);
+        }
+        std::vector<std::pair<std::string, std::string>> hdrs;
+        auto hit = d.find("headers");
+        if (hit != d.end() && hit->second.tag == Variant::TAG_DICT)
+        {
+            const DictT &hd = dictOf(hit->second);
+            for (auto &kv : hd) hdrs.push_back(std::make_pair(kv.first, toStr(kv.second)));
+        }
+        HttpsResp r;
+        bool ok = hsDo(u, method, hdrs, body, timeoutMs, r);
+        DictT out;
+        out["ok"] = Variant::makeBool(ok);
+        out["status"] = Variant((long long)r.status);
+        out["headers"] = Variant(r.headers);
+        ArrayT bytes;
+        for (size_t i = 0; i < r.body.size(); i++)
+            bytes.push_back(Variant((long long)(unsigned char)r.body[i]));
+        out["bytes"] = Variant(bytes);
+        out["error"] = Variant(r.err);
+        return Variant(out);
+#else
+        if (g_exec) perr("httpsRequest is not available in the wasm build\n");
+        return Variant::makeNull();
+#endif
     }
     if (fn == "deepCopy" || fn == "deepcopy")
     {

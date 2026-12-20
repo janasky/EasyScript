@@ -1,0 +1,16 @@
+# httpsRequest 的错误分支（不联网，只验证参数校验和连接失败的返回形状）
+# 真正跑通 HTTPS 需要外网，那条走手测，不进 CI
+
+var r1 = httpsRequest({"url": "ftp://example.com/x"})
+print("ftp -> ok=" + str(r1["ok"]) + " status=" + str(r1["status"]))
+print("      err=" + r1["error"])
+
+var r2 = httpsRequest({"url": "http://example.com/x"})
+print("http -> ok=" + str(r2["ok"]))
+print("      err=" + r2["error"])
+
+var r3 = httpsRequest({"url": "https://127.0.0.1:9/x", "timeout": 1500})
+print("refused -> ok=" + str(r3["ok"]) + " 有错误说明=" + str(r3["error"] != ""))
+
+# 返回的 bytes 一定是数组，哪怕失败也是空数组，避免调用方加判断
+print("bytes 是数组=" + str(type(r1["bytes"]) == "array") + " 长度=" + str(r1["bytes"].len()))

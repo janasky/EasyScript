@@ -463,7 +463,7 @@ static const std::vector<std::string> &builtinList()
         "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot",
         "ln", "log", "log2", "log10", "exp", "cbrt",
         "factorial", "fac", "gcd", "decimal", "dec", "limit", "lcm", "comb", "binom", "perm",
-        "isPrime", "nextPrime", "stackTrace", "str", "substr", "timeParts", "trim", "type", "typeof", "tuple",
+        "isPrime", "nextPrime", "stackTrace", "str", "substr", "timeParts", "trim", "type", "typeof", "tuple", "httpsRequest",
         "upper", "writeFile", "zip", "sum", "clamp", "download", "fetch",
         "spawn", "execOut", "system", "execCode", "interp", "readBin", "writeBin",
         "tcpConnect", "tcpListen", "tcpAccept", "tcpSend", "tcpRecv", "tcpClose", "tcpTimeout", "lockFile", "unlockFile", "sqliteOpen", "sqliteClose", "sqliteExec", "sqliteQuery", "sqliteErr", "sqliteChanges",

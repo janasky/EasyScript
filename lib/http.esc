@@ -14,7 +14,8 @@
 #      - 状态码文案、Cookie（Set-Cookie 解析、Cookie 头拼装）
 #      - toCurl() 把请求翻译成 curl 命令
 #
-# HTTPS 用内置 download / fetch（交给系统 curl）；内置 tcp 只到明文。
+# HTTPS 同样能发：https:// 走内置 httpsRequest（Windows 用 WinHTTP、Linux/macOS 用 libcurl，
+# 都是运行期动态加载，缺库时返回一句人话的 error）。内置 tcp* 只到明文，所以明文才用 tcp*。
 
 import "../lib/str.esc" as str
 import "../lib/codec.esc" as codec
@@ -613,7 +614,52 @@ func _once(str method, str url, dict headers, str body, int timeout) -> dict {
     if port == 0 { port = defaultPort(scheme) }
     if port == 0 { port = 80 }
     if _isHttps(scheme) {
-        res["error"] = "https 要用 https.esc（内置 tcp 只到明文）"
+        # https 交给内置 httpsRequest（Windows WinHTTP / Linux·macOS libcurl，运行期动态加载）
+        if host == "" {
+            res["error"] = "bad url: " + url
+            return res
+        }
+        dict hh = {}
+        array hks = headers.keys()
+        int hi = 0
+        while hi < hks.len() {
+            hh[hks[hi]] = headers[hks[hi]]
+            hi++
+        }
+        if header(hh, "user-agent") == "" { hh["User-Agent"] = "easyscript-http/1.0" }
+        if header(hh, "accept-encoding") == "" { hh["Accept-Encoding"] = "gzip, deflate" }
+        dict hr = httpsRequest({
+            "url": url, "method": method, "headers": hh, "body": body, "timeout": timeout
+        })
+        if !hr["ok"] {
+            res["error"] = format("%s", hr["error"])
+            return res
+        }
+        # 原始响应头按行拆成 dict（名字小写、重复用 ", " 合并），和明文那条链路保持一致
+        array hl = str.splitLines(format("%s", hr["headers"]))
+        dict rhh = {}
+        int li = 1
+        while li < hl.len() {
+            str ln = hl[li]
+            int c = ln.find(":")
+            if c > 0 {
+                str k = str.lower(str.trim(ln[0:c]))
+                str v = str.trim(ln[c + 1:ln.len()])
+                if rhh.has(k) { v = format("%s", rhh[k]) + ", " + v }
+                rhh[k] = v
+            }
+            li++
+        }
+        array bdy = hr["bytes"]
+        str te2 = str.lower(format("%s", header(rhh, "transfer-encoding")))
+        if te2.find("chunked") >= 0 { bdy = _dechunk(bdy) }
+        str ce2 = str.lower(format("%s", header(rhh, "content-encoding")))
+        if ce2.find("gzip") >= 0 { bdy = zlib.gunzipArr(bdy) }
+        elif ce2.find("deflate") >= 0 { bdy = zlib.unzlibArr(bdy) }
+        res["status"] = hr["status"]
+        res["headers"] = rhh
+        res["body"] = bdy
+        res["text"] = codec.fromBytes(bdy)
         return res
     }
     if host == "" {

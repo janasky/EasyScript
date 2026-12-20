@@ -2,6 +2,39 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.61.0 — 2026-12-20
+
+**HTTPS：内置 `httpsRequest`，零依赖动态加载**
+
+在「1-2-3-4-5-6-7-8」里排在第六。内置 `tcp*` 只到明文，以前 `http.get("https://…")` 直接报错让你改用 `download` / `fetch`（走系统 curl）。现在有了自己的 HTTPS 通道。
+
+为了守住单文件、零依赖这个底线，**不静态链接任何 TLS 库**，用到时才动态加载：
+
+| 平台 | 后端 |
+|---|---|
+| Windows | `winhttp.dll`（系统自带，`LoadLibraryA` + `GetProcAddress`） |
+| Linux / macOS | `libcurl.so.4` / `libcurl.dylib`（`dlopen`） |
+
+缺库只返回一句人话的 `error`，不影响解释器启动。
+
+```esc
+dict r = httpsRequest({"url": "https://api.github.com/zen",
+                       "method": "GET",
+                       "headers": {"Accept": "application/json"},
+                       "timeout": 15000})
+print(r["ok"], r["status"])   # true 200
+```
+
+- 返回 `{ok, status, headers, bytes, error}`，`headers` 是原始响应头文本，`bytes` 是字节数组（二进制安全）
+- 不跟随重定向（返回 3xx）；只接受 `https://`，明文走 `tcp*`；wasm 构建里不可用
+- `lib/http.esc` 的 `request()` 遇 `https://` 自动切到它，chunked / gzip / 3xx / `{status, headers, text, url, ok}` 那套返回结构完全不变——调用方不用改代码
+
+实测 `https://api.github.com/zen` → `status=200`、`text=Encourage flow.`、`server=github.com`；`http.postJson("https://httpbin.org/post", …)` 拿到回显；404 与重定向都正常。新增 `test/https_reject.esc` 覆盖不联网的错误分支（非 http(s) 协议、明文 http、连接被拒）。
+
+### 顺带
+
+- `lib/http.esc` 头注释与 README 的网络段、lib 约定条目按实际能力重写，README 新增「HTTPS：`httpsRequest`」小节
+
 ## 0.60.9 — 2026-12-19
 
 **「全做，按 1-2-3-4-5-6-7-8 的顺序」里的 1 / 2 / 3 / 4 / 5**

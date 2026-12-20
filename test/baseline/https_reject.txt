@@ -1,0 +1,6 @@
+ftp -> ok=false status=0
+      err=not an http(s) url: ftp://example.com/x
+http -> ok=false
+      err=use tcp* or lib/http.esc for plain http
+refused -> ok=false 有错误说明=true
+bytes 是数组=true 长度=0
