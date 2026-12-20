@@ -81,25 +81,23 @@ eval_case() {
         ;;
       *)
         case "$text" in *"error:"*) status="FAIL" ;; *) status="PASS" ;; esac
-        if [ "$status" = "PASS" ]; then
-          case "$base" in
-            libmodules|sysbuiltin) ;;                 # 输出不稳定，不比对
-            *)
-              if [ "$WRITE_BASE" = 1 ]; then
-                printf '%s' "$text" > "$BASEDIR/$base.txt"
-              elif [ -f "$BASEDIR/$base.txt" ]; then
-                if [ "$(cat "$BASEDIR/$base.txt")" = "$text" ]; then status="PASS"; else
-                  status="DIFF"
-                  # 平台差异排查用：把期望 / 实际并排打出来（CI 日志里直接能看到）
-                  echo "---- DIFF $base ----"
-                  echo "--- expect ---"; printf '%s\n' "$(cat "$BASEDIR/$base.txt")"
-                  echo "--- actual ---"; printf '%s\n' "$text"
-                  echo "---- DIFF $base end ----"
-                fi
+        case "$base" in
+          libmodules|sysbuiltin) ;;                 # 输出不稳定，不比对
+          *)
+            if [ "$WRITE_BASE" = 1 ] && [ "$status" = "PASS" ]; then
+              printf '%s' "$text" > "$BASEDIR/$base.txt"
+            elif [ -f "$BASEDIR/$base.txt" ]; then
+              if [ "$(cat "$BASEDIR/$base.txt")" = "$text" ]; then status="PASS"; else
+                status="DIFF"
+                # 平台差异排查用：把期望 / 实际并排打出来（CI 日志里直接能看到）
+                echo "---- DIFF $base ----"
+                echo "--- expect ---"; printf '%s\n' "$(cat "$BASEDIR/$base.txt")"
+                echo "--- actual ---"; printf '%s\n' "$text"
+                echo "---- DIFF $base end ----"
               fi
-              ;;
-          esac
-        fi
+            fi
+            ;;
+        esac
         ;;
     esac
   fi
@@ -121,6 +119,7 @@ for f in $(ls "$TESTDIR"/*.esc | sort); do
   # 串行重跑一次（超时给两倍），过了就算过并标 [retry ok]，还不过才是真错
   if [ "$status" != "PASS" ]; then
     eval_case "$f" "$base" "$out" $((limit*2))
+    [ "$CASE_STATUS" != "PASS" ] && echo "[retry fail] $base status=$CASE_STATUS bytes=$(wc -c < "$out" | tr -d ' ')"
     if [ "$CASE_STATUS" = "PASS" ]; then
       echo "[retry ok] $base"
       status="PASS"

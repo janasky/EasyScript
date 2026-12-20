@@ -136,6 +136,9 @@ foreach ($r in @($jobResults | Where-Object { $_.Status -ne 'PASS' })) {
         $r.Status = 'PASS'
         Set-Content -Path (Join-Path $OutDir ($base + '.txt')) -Value $text2 -Encoding utf8 -NoNewline
         Write-Host ('[retry ok] ' + $r.Name)
+    } else {
+        # 首次判定已经失败、重跑还失败：把退出码和输出字节数打出来，CI 日志里能直接看到
+        Write-Host ('[retry fail] ' + $r.Name + ' status=' + $r.Status + ' rc=' + $p.ExitCode + ' bytes=' + $text2.Length)
     }
 }
 
