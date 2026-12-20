@@ -2256,6 +2256,7 @@ bool isBuiltinName(const std::string &n)
         "reMatch", "reFullMatch", "reFind", "reFindAll",
         "reReplace", "reReplaceFirst", "reSplit", "reGroups",
         "gc", "thread", "threadWait", "threadRunning",
+        "worker", "workerReady", "workerWait", "workerResult",
         "download", "fetch"};
     return kSet.find(n) != kSet.end();
 }
@@ -3124,6 +3125,12 @@ static HFONT fontOf(int size)
     return f;
 }
 
+static double nowSec()
+{
+    return (double)std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
+}
+
 static COLORREF col(int rgb)
 {
     int r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
@@ -3182,8 +3189,8 @@ bool open(const std::string &title, int w, int h)
     ReleaseDC(hwnd, wdc);
     SetBkMode(memDC, TRANSPARENT);
     opened = true;
-    t0 = (double)GetTickCount64() / 1000.0;
-    fpsStamp = GetTickCount64();
+    t0 = nowSec();
+    fpsStamp = (long long)(t0 * 1000.0);
     frameCount = 0;
     fpsVal = 0.0;
     return true;
@@ -3291,7 +3298,7 @@ void flip()
     BitBlt(wdc, 0, 0, gw, gh, memDC, 0, 0, SRCCOPY);
     ReleaseDC(hwnd, wdc);
     frameCount++;
-    long long now = GetTickCount64();
+    long long now = (long long)(nowSec() * 1000.0);
     if (now - fpsStamp >= 500)
     {
         fpsVal = (double)frameCount * 1000.0 / (double)(now - fpsStamp);
@@ -3308,7 +3315,7 @@ int key(int vk)
 
 double timeSec()
 {
-    return (double)GetTickCount64() / 1000.0 - t0;
+    return nowSec() - t0;
 }
 
 void setTitle(const std::string &t)
@@ -4088,6 +4095,21 @@ static Variant recPlaceholder(const std::string &fn)
     return Variant::makeBool(false);
 }
 
+// ---------- 真线程（worker）----------
+// 同进程 std::thread。执行栈（frames / frameLevel / g_flow / g_retVal / g_curClass /
+// g_modScope / g_lastErr* 等）全部是 thread_local，新线程自带一套干净上下文；
+// 函数表、类表、字符串池这类只读结构直接共享。
+#ifndef ESC_WASM
+struct WorkerSlot
+{
+    std::shared_ptr<Variant> result = std::make_shared<Variant>(0LL);
+    std::atomic<bool> done{false};
+};
+static std::mutex g_workerMutex;
+static std::map<int, std::shared_ptr<WorkerSlot>> g_workers;
+static int g_workerNext = 1;
+#endif
+
 Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
 {
     // win* 是动作类内置：顶层裸调用时不要把返回值回显出来（否则游戏循环每帧刷 0）
@@ -4262,6 +4284,70 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         std::remove(ioPath(tmp).c_str());
         if (rc != 0) { if (g_exec) perr("fetch failed (%d): %s\n", rc, url.c_str()); return Variant(std::string("")); }
         return Variant(body);
+    }
+    if (fn == "worker")
+    {
+        // worker("函数名" [, 参数...]) → 句柄（>=1），失败 -1
+        // 真线程：同进程内 std::thread，执行栈（frames / g_flow / g_retVal 等）都是
+        // thread_local 的，所以新线程自带一套干净的执行上下文，函数表等只读结构照常共享。
+#ifndef ESC_WASM
+        if (g_trial) return Variant(-1LL);
+        if (args.empty()) return Variant(-1LL);
+        std::string wname = toStr(args[0]);
+        if (!isFuncName(wname))
+        {
+            if (g_exec) perr("worker: no such function: %s\n", wname.c_str());
+            return Variant(-1LL);
+        }
+        std::vector<Variant> wargs;
+        for (size_t i = 1; i < args.size(); i++) wargs.push_back(args[i]);
+        std::shared_ptr<WorkerSlot> slot = std::make_shared<WorkerSlot>();
+        int wid = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_workerMutex);
+            wid = g_workerNext++;
+            g_workers[wid] = slot;
+        }
+        std::thread th([wname, wargs, slot]() {
+            g_exec = true;          // 新线程有自己的副本，本来就默认 true，写一遍更稳
+            bool found = false;
+            std::vector<Variant> a = wargs;
+            Variant r = callFuncByName(wname, a, found);
+            if (found) *slot->result = r;
+            else *slot->result = Variant(std::string(""));
+            slot->done.store(true);
+        });
+        th.detach();
+        return Variant((long long)wid);
+#else
+        return Variant(-1LL);
+#endif
+    }
+    if (fn == "workerReady" || fn == "workerWait" || fn == "workerResult")
+    {
+#ifndef ESC_WASM
+        if (g_trial) return Variant::makeBool(false);
+        std::shared_ptr<WorkerSlot> slot;
+        {
+            std::lock_guard<std::mutex> lk(g_workerMutex);
+            auto it = g_workers.find((int)toInt(args.empty() ? Variant(0LL) : args[0]));
+            if (it != g_workers.end()) slot = it->second;
+        }
+        if (!slot)
+        {
+            if (g_exec) perr("%s: no such worker\n", fn.c_str());
+            return fn == "workerReady" ? Variant::makeBool(false) : Variant(0LL);
+        }
+        if (fn == "workerReady") return Variant::makeBool(slot->done.load());
+        // workerResult：不阻塞，跑完给结果，没跑完给 nil（轮询用这个）
+        if (fn == "workerResult")
+            return slot->done.load() ? *slot->result : Variant();
+        // workerWait：阻塞到结束，返回结果（同一个 worker 反复 wait 都返回同一份）
+        while (!slot->done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return *slot->result;
+#else
+        return Variant::makeBool(false);
+#endif
     }
     if (fn == "thread")
     {
@@ -5682,10 +5768,11 @@ std::string asyncEncResult(const Variant &v);
 bool isFuncName(const std::string &nm);
 
 // 报错位置对应的源码：优先按 Token 记的来源编号，取不到再退到当前 Parser 绑定的 Lexer
+static thread_local std::string t_errSrcBuf;   // 池子在执行期还会增长，拷一份再返回指针
 const std::string *errSrcText()
 {
-    if (g_errSrcId >= 0 && g_errSrcId < (int)g_srcPool.size() && !g_srcPool[g_errSrcId].empty())
-        return &g_srcPool[g_errSrcId];
+    t_errSrcBuf = srcText(g_errSrcId);
+    if (!t_errSrcBuf.empty()) return &t_errSrcBuf;
     if (g_curLex && !g_curLex->src.empty()) return &g_curLex->src;
     return nullptr;
 }

@@ -403,9 +403,12 @@ std::vector<GcPoolEntry> &gcPool();
 void gcCollect();
 void gcMaybeCollect();
 
-extern long long g_gcAllocCount;
-extern long long g_gcThreshold;
-extern long long g_gcLiveCount;      // 上一次 gc 之后判定存活的容器数
+// 每个线程一套池子与计数：worker 线程各自分配、各自回收，互不干扰。
+// 池里只放本线程创建的容器；跨线程传出去的容器引用计数是原子的，
+// use_count 会更大 → 判定更保守，绝不会清掉别的线程还在用的对象。
+extern thread_local long long g_gcAllocCount;
+extern thread_local long long g_gcThreshold;
+extern thread_local long long g_gcLiveCount;      // 上一次 gc 之后判定存活的容器数
 
 template <class T>
 inline void gcReg(const std::shared_ptr<T> &sp, int kind)
@@ -603,12 +606,12 @@ inline void DictT::clear()
 // ---- 引用环回收的实现 -------------------------------------------------
 std::vector<GcPoolEntry> &gcPool()
 {
-    static std::vector<GcPoolEntry> pool;
+    static thread_local std::vector<GcPoolEntry> pool;
     return pool;
 }
-long long g_gcAllocCount = 0;
-long long g_gcThreshold = 1 << 16;
-long long g_gcLiveCount = 0;
+thread_local long long g_gcAllocCount = 0;
+thread_local long long g_gcThreshold = 1 << 16;
+thread_local long long g_gcLiveCount = 0;
 
 // 一个 Variant 里直接握着哪些容器（只取裸指针，绝不拷贝 shared_ptr）
 static void gcChildPtrs(const Variant &v, std::vector<const void *> &out)
@@ -843,41 +846,41 @@ inline Var makeVar(const std::string &name, Variant v, bool isConst = false, boo
 std::vector<Var> scope;
 
 // ---------- defer：函数出口统一执行（后写的先执行）----------
-std::vector<std::vector<std::vector<Token>>> g_deferFrames;
+thread_local std::vector<std::vector<std::vector<Token>>> g_deferFrames;
 std::vector<std::vector<Token>> *g_curDefers = nullptr;   // 正在录制的函数的 defer 列表
 
 // 当前是否处于「真正要执行」的分支：if/elif/else 里没命中的分支只解析不执行
-bool g_exec = true;
+thread_local bool g_exec = true;
 
 // 粘性版：while / repeat 的循环体是「先整段扫一遍只录 token，再回放执行」，
 // 扫的这遍 g_exec 也是 false。但用户函数一旦被调用，callFuncByName 会把 g_exec
 // 置回 true，于是函数里的 tcpConnect / writeFile 之类副作用会真跑一次（结果被丢掉，
 // 表现为「循环里的网络/文件操作执行了两遍」）。g_recOnly 在整个录制期间恒为 true，
 // 用它拦住副作用内置和有副作用的用户函数调用。
-bool g_recOnly = false;
+thread_local bool g_recOnly = false;
 
 // --check：只查语法。这个模式下 import 也要跟着展开，被导入模块的语法错才算查得出来
 bool g_checkMode = false;
 
 // match 臂块体：块内最后一条「表达式语句」的值就是块的值（非空指针时每解析一条就记一次）
 Variant *g_blockValPtr = nullptr;
-bool g_blockHasVal = false;
+thread_local bool g_blockHasVal = false;
 
 // 控制流信号：break / continue / return / goto 一路往上冒，由最近的循环 / switch / 函数 / 标签所在块消费
 enum FlowState { FLOW_NORMAL, FLOW_BREAK, FLOW_CONTINUE, FLOW_RETURN, FLOW_GOTO };
-FlowState g_flow = FLOW_NORMAL;
-int g_loopDepth = 0;     // 判断 break/continue 是不是在循环里
-int g_switchDepth = 0;   // switch 里也允许 break
-int g_funcDepth = 0;     // 判断 return 是不是在函数里
-bool g_curRetVoid = false;   // 当前正在执行的函数声明成 -> void：里面 return 值算错
-Variant g_retVal(0LL);   // return 带回来的值
-bool g_voidCall = false; // 刚执行的是「没有返回值的函数调用」，表达式语句就别打印它的 0 了
-bool g_methodCall = false; // 刚执行的是 a.push(x) 这类方法调用，语句里不打印返回值
+thread_local FlowState g_flow = FLOW_NORMAL;
+thread_local int g_loopDepth = 0;     // 判断 break/continue 是不是在循环里
+thread_local int g_switchDepth = 0;   // switch 里也允许 break
+thread_local int g_funcDepth = 0;     // 判断 return 是不是在函数里
+thread_local bool g_curRetVoid = false;   // 当前正在执行的函数声明成 -> void：里面 return 值算错
+thread_local Variant g_retVal(0LL);   // return 带回来的值
+thread_local bool g_voidCall = false; // 刚执行的是「没有返回值的函数调用」，表达式语句就别打印它的 0 了
+thread_local bool g_methodCall = false; // 刚执行的是 a.push(x) 这类方法调用，语句里不打印返回值
 
 // 标签：name: while ... / break name
-std::string g_pendingLabel;   // 下一个循环要用的标签
-std::string g_breakLabel;     // 带标签的 break/continue 想跳去哪
-bool g_fallThrough = false;   // switch 里刚执行了 fallthrough
+thread_local std::string g_pendingLabel;   // 下一个循环要用的标签
+thread_local std::string g_breakLabel;     // 带标签的 break/continue 想跳去哪
+thread_local bool g_fallThrough = false;   // switch 里刚执行了 fallthrough
 
 // ---------- 函数表 ----------
 // static 局部变量：跨调用保持；键 = 函数名 + "::" + 变量名
@@ -925,7 +928,8 @@ bool g_memoNext = false;
 bool g_asyncNext = false;  // async func：下一个定义是异步函数
 bool g_deprNext = false;   // @deprecated：定义时打一行警告
 // @memo 函数的返回值缓存：函数名 → (实参拼出的 key → 返回值)
-std::map<std::string, std::map<std::string, Variant>> g_memoCache;
+// 每线程一份：worker 并发调 memo 函数时互不踩 map；纯函数缓存，各算各的结果一样。
+thread_local std::map<std::string, std::map<std::string, Variant>> g_memoCache;
 // 单个函数的缓存条目上限：到顶整批清空，内存不会无界增长
 static const size_t kMemoMax = 4096;
 // @deprecated 的函数名集合（定义时登记，调用点静态提醒一次）
@@ -1061,13 +1065,13 @@ std::vector<StructDef> structs;
 
 // ---------- 异常值 ----------
 // throw 的值原样存这里，catch 拿到的就是原值（dict/对象/数字都行），而不是字符串
-bool g_throwHasVal = false;
-Variant g_throwVal(0LL);
+thread_local bool g_throwHasVal = false;
+thread_local Variant g_throwVal(0LL);
 // 最近一次被 catch 住的异常信息（lastError() 用）
-std::string g_lastErrType;
-std::string g_lastErrMsg;
-std::string g_lastErrStack;
-int g_lastErrLine = 0;
+thread_local std::string g_lastErrType;
+thread_local std::string g_lastErrMsg;
+thread_local std::string g_lastErrStack;
+thread_local int g_lastErrLine = 0;
 
 // 值的类型名（异常匹配 / lastError().type 用）
 std::string variantTypeName(const Variant &v)
@@ -1675,14 +1679,14 @@ std::string throwText(const Variant &v)
 std::map<std::string, Variant> g_statics;
 
 // 当前执行的是哪个类的方法（super 和 this 的类型检查用）；空 = 不在方法里
-std::string g_curClass;
+thread_local std::string g_curClass;
 
-extern std::string g_nsPrefix;   // 定义在 namespace 那一节
+extern thread_local std::string g_nsPrefix;   // 定义在 namespace 那一节
 
 // ---------- 模块上下文 ----------
 // 模块里的函数/方法执行时压一个模块 key 进来（主脚本压空串），用来判断
 // "这段代码属于哪个模块" —— 模块没 export 的类/结构体只有它自己人看得见。
-std::vector<std::string> g_modCtx;
+thread_local std::vector<std::string> g_modCtx;
 static std::string curModCtx()
 {
     return g_modCtx.empty() ? g_curModKey : g_modCtx.back();
@@ -2240,8 +2244,8 @@ void registerAlias(const std::string &al, const std::string &tg)
 // ---------- 变量表 ----------
 // 全局变量在 scope；函数调用时压一个栈帧，查找从最内层往外走
 // blockFrames 里 true 表示这是一个「块作用域」（if/while 的 {} 块），false 表示函数帧
-std::vector<std::vector<Var>> frames;
-std::vector<bool> frameLevel;      // true = 块作用域，false = 函数帧
+thread_local std::vector<std::vector<Var>> frames;
+thread_local std::vector<bool> frameLevel;      // true = 块作用域，false = 函数帧
 
 // ---------- 生成器（惰性 yield） ----------
 // 含 yield 的函数调用时不执行，只返回一个生成器；第一次 next 才真正开始跑。
@@ -2387,13 +2391,13 @@ std::map<std::string, Var> g_shared;
 const int MAX_CALL_DEPTH = 12000;      // 递归深度上限（每层是一个栈帧；exe 用 32MB 栈放着）
 
 // 正在执行的函数所属模块的顶层变量表（import 进来的模块函数读模块常量用）
-std::vector<std::shared_ptr<DictT>> g_modScope;
+thread_local std::vector<std::shared_ptr<DictT>> g_modScope;
 
 // ---------- namespace ----------
 // 解析 namespace 块时，导出表放在 g_nsDict 里，函数/变量的登记名加 g_nsPrefix 前缀。
 // `math` 本身是个 dict 变量，共享同一个 DictT，所以 math.PI 与块内 PI 是同一份数据。
 std::shared_ptr<DictT> g_nsDict;
-std::string g_nsPrefix;
+thread_local std::string g_nsPrefix;
 
 void setVar(const std::string &name, Variant v);
 Var *findVarEntry(const std::string &name);

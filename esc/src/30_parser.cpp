@@ -31,10 +31,10 @@ struct GotoBlock
     Lexer *lex = nullptr;           // 顶层块要改它的 pos
     std::map<std::string, size_t> labels;   // 标签名 → 冒号之后第一个位置
 };
-std::vector<GotoBlock> g_gotoBlocks;
-unsigned long long g_gotoSeq = 0;
-unsigned long long g_gotoTargetBlock = 0;
-size_t g_gotoTargetPos = 0;
+thread_local std::vector<GotoBlock> g_gotoBlocks;
+thread_local unsigned long long g_gotoSeq = 0;
+thread_local unsigned long long g_gotoTargetBlock = 0;
+thread_local size_t g_gotoTargetPos = 0;
 
 // 扫一段回放 token，记下 `label 名字 :` 的位置（冒号后面那个 token 的下标）。
 // 只认「语句起始」的 label：前一个 token 必须是换行 / 分号 / '{' / INDENT（或块首）。

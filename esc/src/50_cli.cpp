@@ -467,7 +467,8 @@ static const std::vector<std::string> &builtinList()
         "upper", "writeFile", "zip", "sum", "clamp", "download", "fetch",
         "spawn", "execOut", "system", "execCode", "interp", "readBin", "writeBin",
         "tcpConnect", "tcpListen", "tcpAccept", "tcpSend", "tcpRecv", "tcpClose", "tcpTimeout", "lockFile", "unlockFile", "sqliteOpen", "sqliteClose", "sqliteExec", "sqliteQuery", "sqliteErr", "sqliteChanges",
-        "thread", "threadWait", "threadRunning"};
+        "thread", "threadWait", "threadRunning",
+        "worker", "workerReady", "workerWait", "workerResult"};
     return b;
 }
 

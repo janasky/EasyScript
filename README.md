@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.62.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.63.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -71,7 +71,7 @@ Linux / macOS 不走安装包：Release 里直接给二进制 —— `esc-0.54.0
 
 `input()` 读「输出」上方那个 stdin 框（预填，逐行喂给 `fd_read`），留空就是 EOF。仓库里的 wasm 是 `docs\esc.wasm.gz`（5.0 MB → 1.3 MB，浏览器用 `DecompressionStream` 自己解），这样每版只为仓库增加 1.3 MB 历史。
 
-浏览器里没有子进程和协程：`thread`、`async` 退化成报错，`yield` 生成器需要切栈（wasm 没有 ucontext / Fiber），会明确报「生成器需要协程，wasm 没有；请把值收进数组，或者用原生版跑」。
+浏览器里没有子进程和协程：`thread`、`async`、`worker` 退化成报错，`yield` 生成器需要切栈（wasm 没有 ucontext / Fiber），会明确报「生成器需要协程，wasm 没有；请把值收进数组，或者用原生版跑」。
 
 ## 命令行
 
@@ -1141,16 +1141,53 @@ print(threadWait(t1))                   # 0：阻塞等它结束，给退出码�
 
 `thread()` 返回句柄（`>=1`），失败给 `-1`；`--diagnose --run` 试跑时不会真的起进程。
 
-每个「线程」是一个**独立的 esc 进程**，不是 `std::thread`：解释器的执行状态全是全局变量
-（`frames`、`g_*`、生成器栈），真开线程会互相踩；换成独立进程后状态天然隔离，也不用把几十个全局改
-`thread_local`（那会让热路径每次访问多一层 TLS 查找）。代价是每个线程一份解释器内存（几十 MB 级），
-好处是子进程的输出直接进同一个控制台，跨进程拿结果走文件或 stdout 就行。
+每个「线程」是一个**独立的 esc 进程**：执行状态天然隔离，输出直接进同一个控制台，跨进程拿结果走文件或 stdout 就行。
+代价是每个线程一份解释器内存（几十 MB 级）、启动要重新解析脚本。要在**同一个进程里共享内存、多个核同时算同一份数据**，
+用下面的 `worker`；`thread` 适合跑「另一个人写好的脚本」或需要进程级隔离的东西。
 
 ```esc
 array hs = {}
 for i = 0, i < 4, i++ { hs.push(thread("work.esc", str(i))) }
 for h in hs { print(threadWait(h)) }
 ```
+
+### worker（同进程真线程）
+
+`thread` 是一个脚本一个进程，换进程要花几十毫秒、内存也翻倍。要**多个 CPU 核同时算同一份数据**，用
+`worker`：它在本进程里开 `std::thread` 跑一个已有函数，共享函数表、类表、字符串池，不用重新解析脚本。
+
+```esc
+func sumMod(int n) -> int {
+    int s = 0
+    for i = 0, i < n, i++ { s = s + i % 7 }
+    return s
+}
+
+array hs = {}
+for k = 0, k < 4, k++ { hs.push(worker("sumMod", 250000)) }   # 立刻返回句柄
+int total = 0
+for h in hs { total = total + workerWait(h) }                # 阻塞到该 worker 结束
+print(total)
+```
+
+| 函数 | 作用 |
+| --- | --- |
+| `worker("函数名", 参数…)` | 起一个线程跑它，立刻返回句柄（`>=1`）；函数不存在给 `-1` |
+| `workerReady(h)` | 跑完了吗，`true` / `false`，不阻塞 |
+| `workerWait(h)` | 阻塞到结束，返回函数返回值（重复 wait 拿到同一份） |
+| `workerResult(h)` | 不阻塞取结果，还没跑完给 `nil`（轮询用） |
+
+线程之间**执行状态完全隔离**：栈帧、当前类、模块作用域、异常状态、`goto` 标签栈、GC 池全都是
+`thread_local` 的，新线程自带一套干净的上下文，不会踩主线程的循环和函数调用。
+
+要留意的几条：
+
+- **共享的是只读结构**（函数表、类表、常量），**可变全局变量不设锁**。两个 worker 同时写同一个
+  `global` 变量会互相覆盖，要汇总就各自 `return` 再在主线程里加。
+- `print` 的输出可能交错，一个 worker 的多行输出不保证连在一起。
+- 主线程调 `workerWait` 时是 2ms 一次的睡眠轮询，不烧 CPU，但它自己也算一个占用核。
+- 加速比看核数和功耗墙：这台 4 核 15W 的笔记本上 2 线程约 1.5×，4 线程满载会降频，收益反而不如 2 线程。
+  真正的线性加速要等更多物理核。
 
 ### 函数
 
@@ -3520,10 +3557,11 @@ code --install-extension vscode-esc\esc-0.9.7.vsix
   「引用计数差 + 标记」——只有确定没有任何外部引用的环才会被清空，判活非常保守。
   实测 20 万对互指数组峰值工作集 77 → 22.2 MB。类实例（`ObjT` 按值存储）字段里的环不参与回收，
   这类写在代码里手动断开（`a = null`）最稳。
-- 并行有三档：`thread("脚本.esc")` 起独立进程（0.45.0，进程间共享状态得走文件或 stdout）；
+- 并行分三层：`worker("函数名", 参数…)` 在本进程里开真线程（0.63.0，执行栈全部 `thread_local`，共享函数表和数据）；
+  `thread("脚本.esc")` 起独立进程（0.45.0，进程间共享状态得走文件或 stdout）；
   `async func` 也是独立进程，但由解释器统一调度、能用 `await` 收结果；
-  同一个进程内的互斥用 `lockFile(path)` / `unlockFile(path)`（Windows 独占打开、POSIX flock）。
-  进程内仍没有抢占式线程——解释器状态是全局的，真线程要重写成每线程一份运行时。
+  跨进程互斥用 `lockFile(path)` / `unlockFile(path)`（Windows 独占打开、POSIX flock）。
+  `worker` 之间没有数据锁，可变全局变量各写各的，汇总要在主线程做。
 
 ## 许可
 

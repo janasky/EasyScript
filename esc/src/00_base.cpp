@@ -31,6 +31,8 @@
 #include <functional>
 #include <chrono>
 #include <regex>
+#include <atomic>
+#include <mutex>
 #ifndef ESC_WASM
 #include <thread>   // wasi-sysroot 的 libc++ 编的时候没开线程支持，<thread> 直接 #error
 #endif
@@ -255,9 +257,12 @@ int g_errSrcId = 0;  // 报错位置所在的那份源码
 // 报错要能显示源码行，连回放（函数体/循环体）也要对得上：
 // 每份被词法分析过的源码留一份，Token 记住自己在哪一份里。
 std::vector<std::string> g_srcPool;
+// worker 线程执行回放时也会登记源码 / 读它回溯行号，所以这里必须加锁。
+static std::mutex g_srcPoolMutex;
 int registerSrc(const std::string &s)
 {
     if (s.empty()) return -1;
+    std::lock_guard<std::mutex> lk(g_srcPoolMutex);
     if (s.size() > 4096)      // 整份脚本：内容相同就复用，别每次重存
     {
         for (size_t i = 0; i < g_srcPool.size(); i++)
@@ -265,6 +270,13 @@ int registerSrc(const std::string &s)
     }
     g_srcPool.push_back(s);
     return (int)g_srcPool.size() - 1;
+}
+// 取某份源码（报错回显用）；池子在执行期还会增长，拷贝出来避免引用失效
+std::string srcText(int id)
+{
+    std::lock_guard<std::mutex> lk(g_srcPoolMutex);
+    if (id >= 0 && id < (int)g_srcPool.size()) return g_srcPool[id];
+    return std::string();
 }
 int g_errLine = 1;   // 报错时打印的行号
 int g_errCol = 1;    // 报错时打印的列号
@@ -323,8 +335,8 @@ int g_tryDepth = 0;
 // --stop-on-error 可以恢复「第一条错就停」。
 // 预扫 / 录制阶段（g_exec = false）不触发，免得好几条预扫路径被同一条错误炸掉
 struct EscFatal { int code; };
-extern bool g_exec;           // 定义在下面
-extern bool g_recOnly;        // 录制阶段（只收 token 不执行）的粘性标志
+extern thread_local bool g_exec;   // 定义在下面
+extern thread_local bool g_recOnly;   // 录制阶段（只收 token 不执行）的粘性标志
 bool g_stopOnError = false;   // --stop-on-error 打开：第一处错就退出
 bool g_suppressErr = false;   // try 出错后重扫块尾：静默吃语法，不再报
 bool g_trace = false;         // --trace：每条语句执行前打印位置
@@ -393,7 +405,7 @@ std::string stackText()
 // 出错时把出问题的源码行和插入符一起打出来：由当前 Parser 绑定对应的 Lexer。
 // 回放模式（token 数组）没有 src，自动跳过，只留原来的行号提示。
 class Lexer;
-Lexer *g_curLex = nullptr;
+thread_local Lexer *g_curLex = nullptr;
 std::string errLineCtxText(const char *msg);
 bool fixupErrToIdent(const char *msg);
 

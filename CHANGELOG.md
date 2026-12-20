@@ -2,6 +2,50 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.63.0 — 2026-12-20
+
+**真线程：`worker` 让同一个进程吃满多个核**
+
+「1-2-3-4-5-6-7-8」的最后一项。以前 `thread` 是「一个脚本一个进程」，共享不了内存；现在有真 `std::thread`。
+
+```esc
+func sumMod(int n) -> int {
+    int s = 0
+    for i = 0, i < n, i++ { s = s + i % 7 }
+    return s
+}
+array hs = {}
+for k = 0, k < 4, k++ { hs.push(worker("sumMod", 250000)) }
+int total = 0
+for h in hs { total = total + workerWait(h) }
+```
+
+四个内置：`worker`（起线程，立刻返回句柄）、`workerReady`（非阻塞问跑完没）、`workerWait`（阻塞取结果）、
+`workerResult`（非阻塞取结果，没跑完给 `nil`）。
+
+把**执行栈**整个线程私有化：`frames`、`frameLevel`、`g_flow`（break/continue/return 走向）、`g_loopDepth`、
+`g_switchDepth`、`g_funcDepth`、`g_retVal` / `g_curRetVoid`、`g_curClass`、`g_modCtx` / `g_modScope` / `g_nsPrefix`、
+`g_deferFrames`、`g_pendingLabel` / `g_breakLabel` / `g_fallThrough`、`g_throwVal` 及 `g_lastErr*`、
+`g_recOnly` / `g_blockHasVal` / `g_exec`，共 27 个；`goto` 的块栈（`g_gotoBlocks` / `g_gotoSeq` /
+`g_gotoTargetBlock` / `g_gotoTargetPos`）和 `g_curLex` 也跟着线程私有——它们都是「当前正在执行哪一行」的一部分。
+
+三个真正会让并发崩掉的共享点，这一版全部修掉：
+
+1. **`goto` 块栈是全局 vector**，两个线程同时 push/pop 直接踩坏堆 → `exit=-1073741819`（0xC0000005）。
+   改成 `thread_local` 后两个 worker 各跑 30 万次 `while` 正常返回。
+2. **GC 池 `gcPool()` 是全局 vector**，每次容器分配都往里 `push_back` 且无锁。不只是崩，还会让一个线程的
+   GC 把另一个线程仍在用的数组 `clear()` 掉。现在池子、`g_gcAllocCount`、`g_gcThreshold`、`g_gcLiveCount`
+   全按线程各一份；跨线程传出去的容器引用计数是原子的，`use_count` 只会更大 → 判定更保守，不会误清。
+3. **`g_srcPool`（报错回显用的源码池）无锁 `push_back`**，worker 里解析回放会往里加。现在 `registerSrc`/
+   `srcText` 走一把全局互斥锁 + 拷一份文本返回，不会再出现指向已失效元素的悬空指针。
+
+`@memo` 的返回值缓存也改成每线程一份（纯函数各算各的，结果一样，省掉锁）。
+
+实测（i5-1135G7，4 核 15W，`while` 累加循环）：2 线程跑 2×40 万次要 3.59 s，单线程跑 80 万次 5.25 s，
+**1.46×**；4 线程跑 4×30 万次（合计 120 万）7.65 s，单线程跑 120 万次 7.75 s——基本无收益。
+这台是 4 核 15W 的低压 U，满载降频 + 超线程争用把收益吃光了，真实可用的并行度就是 2～3 线程。
+
+
 ## 0.62.0 — 2026-12-20
 
 **跨平台窗口：Linux 也能 `window.open()` 了**
