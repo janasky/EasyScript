@@ -1,0 +1,91 @@
+# worker 同步原语：atomic / lock / channel / 异常回流 / 超时 / cancel
+var counter = atomic(0)
+func bump() -> int {
+    int i = 0
+    while i < 5000 {
+        atomicAdd(counter, 1)
+        i = i + 1
+    }
+    return 0
+}
+array hs = []
+for k = 0, k < 4, k++ {
+    var h = worker("bump")
+    var dummy = hs.push(h)
+}
+for h in hs { var dummy2 = workerWait(h) }
+print("atomic=" + str(atomicGet(counter)))
+
+# lock：普通全局变量加锁累加（不加锁这里会丢更新）
+global gtotal = 0
+var mu = lock()
+func bumpLocked() -> int {
+    int i = 0
+    while i < 2000 {
+        lockAcquire(mu)
+        gtotal = gtotal + 1
+        lockRelease(mu)
+        i = i + 1
+    }
+    return 0
+}
+array hs2 = []
+for k = 0, k < 4, k++ {
+    var h2 = worker("bumpLocked")
+    var dummy = hs2.push(h2)
+}
+for h in hs2 { var dummy3 = workerWait(h) }
+print("locked=" + str(gtotal))
+
+# channel：一个生产一个消费
+var ch = channel()
+func produce() -> int {
+    int i = 0
+    while i < 10 {
+        chanSend(ch, i * i)
+        i = i + 1
+    }
+    chanClose(ch)
+    return 0
+}
+func consume() -> int {
+    int sum = 0
+    while true {
+        var v = chanRecv(ch)
+        if v == null { break }
+        sum = sum + v
+    }
+    return sum
+}
+var hp = worker("produce")
+var hc = worker("consume")
+print("chan=" + str(workerWait(hc)))
+var dummy4 = workerWait(hp)
+
+# 子线程里的错误回流到主线程的 catch
+func boom() -> int { return 1 / 0 }
+var hb = worker("boom")
+try {
+    var r = workerWait(hb)
+    print("no error " + str(r))
+} catch e {
+    print("caught")
+}
+
+# 超时：1ms 拿不到就给 nil，之后再等还能拿到
+func slow(int n) -> int {
+    int i = 0
+    while i < n { i = i + 1 }
+    return i
+}
+var hs3 = worker("slow", 20000)
+var early = workerWait(hs3, 1)
+print("early null=" + str(early == null))
+print("later=" + str(workerWait(hs3)))
+print("ready=" + str(workerReady(hs3)))
+
+# cancel：放弃等待后 wait 一律给 nil
+var hx = worker("slow", 20000)
+print("cancel=" + str(workerCancel(hx)))
+print("after cancel=" + str(workerWait(hx)))
+

@@ -113,7 +113,12 @@ jobs:
           path: esc/esc.exe
 
   linux:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    name: linux / ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -159,11 +164,16 @@ jobs:
       - name: 上传 Linux 二进制
         uses: actions/upload-artifact@v4
         with:
-          name: esc-linux-x64
+          name: esc-linux-x64-${{ matrix.os }}
           path: esc/esc
 
   macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-13, macos-latest]
+    runs-on: ${{ matrix.os }}
+    name: macos / ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -203,7 +213,7 @@ jobs:
       - name: 上传 macOS 二进制
         uses: actions/upload-artifact@v4
         with:
-          name: esc-macos-arm64
+          name: esc-${{ matrix.os }}
           path: esc/esc
 
   coverage:
