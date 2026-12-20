@@ -858,7 +858,7 @@ static bool argFitsParam(const Variant &a, TokenType t, const std::string &ptd)
         if (ptd == "array") return a.tag == Variant::TAG_ARRAY;
         if (ptd == "dict") return a.tag == Variant::TAG_DICT;
         if (a.tag != Variant::TAG_OBJ) return false;
-        return objRef(a).type == ptd;
+        return std::get<ObjT>(a.data).type == ptd;
     }
     switch (t)
     {
@@ -937,7 +937,7 @@ static bool tryOpOverload(const Variant &a, const Variant &b, const char *op, Va
         Variant self = a;
         std::vector<Variant> args{b};
         bool found = false;
-        Variant r = callMethodOn(objRef(a).type, op, &self, args, found, nullptr);
+        Variant r = callMethodOn(std::get<ObjT>(a.data).type, op, &self, args, found, nullptr);
         if (found) { out = r; return true; }
     }
     if (b.tag == Variant::TAG_OBJ)
@@ -945,7 +945,7 @@ static bool tryOpOverload(const Variant &a, const Variant &b, const char *op, Va
         Variant self = b;
         std::vector<Variant> args{a};
         bool found = false;
-        Variant r = callMethodOn(objRef(b).type, op, &self, args, found, nullptr);
+        Variant r = callMethodOn(std::get<ObjT>(b.data).type, op, &self, args, found, nullptr);
         if (found) { out = r; return true; }
     }
     // 顶层 operator 定义（类方法没接住才走到这儿）
@@ -965,7 +965,7 @@ static bool tryUnaryOp(const Variant &a, const char *op, Variant &out)
         Variant self = a;
         std::vector<Variant> noArgs;
         bool found = false;
-        Variant r = callMethodOn(objRef(a).type, op, &self, noArgs, found, nullptr);
+        Variant r = callMethodOn(std::get<ObjT>(a.data).type, op, &self, noArgs, found, nullptr);
         if (found) { out = r; return true; }
     }
     std::vector<Variant> args{a};
@@ -982,7 +982,7 @@ static bool trySubscriptCall(const std::string &sym, const Variant &base,
     {
         Variant self = base;
         bool found = false;
-        Variant r = callMethodOn(objRef(base).type, sym, &self, args, found, nullptr);
+        Variant r = callMethodOn(std::get<ObjT>(base.data).type, sym, &self, args, found, nullptr);
         if (found) { out = r; return true; }
     }
     std::vector<Variant> oa;
@@ -1297,7 +1297,7 @@ Variant *elemRef(Variant *slot, const Variant &key, bool forWrite)
     }
     if (slot->tag == Variant::TAG_OBJ)
     {
-        const std::string &cls = objRef(slot).type;
+        const std::string &cls = std::get<ObjT>(slot->data).type;
         std::string k = toStr(key);
         if (!fieldAccessible(cls, k))
         {
@@ -1312,7 +1312,7 @@ Variant *elemRef(Variant *slot, const Variant &key, bool forWrite)
                 if (sd->fields[i].first == k && i < sd->fieldStatic.size() && sd->fieldStatic[i])
                     return &g_statics[cls + "." + k];
         }
-        DictT &f = objRef(slot).fields;
+        DictT &f = std::get<ObjT>(slot->data).fields;
         if (forWrite) return &f[k];
         auto it = f.find(k);
         if (it == f.end()) return nullptr;
@@ -1625,7 +1625,7 @@ bool elemWriteKey(Variant *slot, const Variant &key, Variant val)
     }
     if (slot->tag == Variant::TAG_OBJ)
     {
-        objRef(slot).fields[toStr(key)] = std::move(val);
+        std::get<ObjT>(slot->data).fields[toStr(key)] = std::move(val);
         return true;
     }
     if (slot->tag == Variant::TAG_STR)
@@ -2256,9 +2256,7 @@ bool isBuiltinName(const std::string &n)
         "reMatch", "reFullMatch", "reFind", "reFindAll",
         "reReplace", "reReplaceFirst", "reSplit", "reGroups",
         "gc", "thread", "threadWait", "threadRunning",
-        "worker", "workerReady", "workerWait", "workerResult", "workerCancel",
-        "lock", "lockAcquire", "lockRelease", "atomic", "atomicAdd", "atomicGet", "atomicSet",
-        "channel", "chanSend", "chanRecv", "chanTryRecv", "chanClose", "chanLen",
+        "worker", "workerReady", "workerWait", "workerResult",
         "download", "fetch"};
     return kSet.find(n) != kSet.end();
 }
@@ -3786,497 +3784,6 @@ bool supported() { return loadLib() && getenv("DISPLAY") != nullptr; }
 }   // namespace escgui
 #endif
 
-#ifdef __APPLE__
-// ================= 图形窗口（macOS：AppKit + CoreGraphics + CoreText）=================
-// 和 Windows / X11 段接口完全一致，lib/window.esc、lib/game.esc 不用知道底层是谁。
-// 全部 dlopen：编译命令还是「g++ esc/esc.cpp」一条，不用 -framework AppKit。
-// 画法：CGBitmapContext 离屏画（几何走 CoreGraphics，文字走 CoreText，天然 UTF-8），
-// 每帧把位图塞进 NSImageView —— 和 X11 的 pixmap + copyArea 是同一个套路。
-namespace escgui
-{
-#include <dlfcn.h>
-
-typedef void *idT;
-typedef void *SELT;
-struct CGPointX { double x, y; };
-struct CGSizeX { double width, height; };
-struct CGRectX { CGPointX origin; CGSizeX size; };
-struct CGAffineX { double a, b, c, d, tx, ty; };
-
-static void (*p_msgSend)() = nullptr;
-static SELT (*p_sel_registerName)(const char *) = nullptr;
-static idT (*p_objc_getClass)(const char *) = nullptr;
-
-// objc_msgSend 必须按参数形状精确 cast：x86_64 上变参调用不会设 al，浮点/结构体入参会错位
-#define MSGSIG(R, ...) ((R(*)(idT, SELT, ##__VA_ARGS__))p_msgSend)
-static inline SELT S(const char *n) { return p_sel_registerName(n); }
-
-static inline idT m0(idT o, const char *s) { return MSGSIG(idT)(o, S(s)); }
-static inline idT m1(idT o, const char *s, idT a) { return MSGSIG(idT, idT)(o, S(s), a); }
-static inline idT m2(idT o, const char *s, idT a, idT b) { return MSGSIG(idT, idT, idT)(o, S(s), a, b); }
-static inline void v0(idT o, const char *s) { MSGSIG(void)(o, S(s)); }
-static inline void v1(idT o, const char *s, idT a) { MSGSIG(void, idT)(o, S(s), a); }
-static inline void v1i(idT o, const char *s, long long a) { MSGSIG(void, long long)(o, S(s), a); }
-static inline idT m_i(idT o, const char *s, long long a) { return MSGSIG(idT, long long)(o, S(s), a); }
-static inline long long mi0(idT o, const char *s) { return MSGSIG(long long)(o, S(s)); }
-static inline bool mb0(idT o, const char *s) { return MSGSIG(bool)(o, S(s)); }
-
-static inline idT m_frame(idT cls, const char *s, CGRectX r)
-{
-    return MSGSIG(idT, CGRectX)(cls, S(s), r);
-}
-static inline idT m_winInit(idT cls, const char *s, CGRectX r, unsigned long mask, unsigned long backing, bool defer)
-{
-    return MSGSIG(idT, CGRectX, unsigned long, unsigned long, bool)(cls, S(s), r, mask, backing, defer);
-}
-
-// ---- CoreGraphics / CoreText / CoreFoundation ----
-typedef void *CGContextRefX;
-typedef void *CGImageRefX;
-typedef void *CGColorSpaceRefX;
-typedef void *CFStringRefX;
-typedef void *CFDictionaryRefX;
-typedef void *CFAttributedStringRefX;
-typedef void *CTFontRefX;
-typedef void *CTLineRefX;
-
-static CGColorSpaceRefX (*p_CGColorSpaceCreateDeviceRGB)() = nullptr;
-static CGContextRefX (*p_CGBitmapContextCreate)(void *, size_t, size_t, size_t, size_t, CGColorSpaceRefX, unsigned) = nullptr;
-static void (*p_CGContextSetRGBFillColor)(CGContextRefX, double, double, double, double) = nullptr;
-static void (*p_CGContextSetRGBStrokeColor)(CGContextRefX, double, double, double, double) = nullptr;
-static void (*p_CGContextFillRect)(CGContextRefX, CGRectX) = nullptr;
-static void (*p_CGContextSetLineWidth)(CGContextRefX, double) = nullptr;
-static void (*p_CGContextMoveToPoint)(CGContextRefX, double, double) = nullptr;
-static void (*p_CGContextAddLineToPoint)(CGContextRefX, double, double) = nullptr;
-static void (*p_CGContextStrokePath)(CGContextRefX) = nullptr;
-static void (*p_CGContextFillEllipseInRect)(CGContextRefX, CGRectX) = nullptr;
-static void (*p_CGContextSetTextMatrix)(CGContextRefX, CGAffineX) = nullptr;
-static void (*p_CGContextSetTextPosition)(CGContextRefX, double, double) = nullptr;
-static CGImageRefX (*p_CGBitmapContextCreateImage)(CGContextRefX) = nullptr;
-static void *(*p_CGColorCreate)(CGColorSpaceRefX, const double *) = nullptr;
-static void (*p_CGImageRelease)(CGImageRefX) = nullptr;
-static void (*p_CGContextRelease)(CGContextRefX) = nullptr;
-static void (*p_CGColorSpaceRelease)(CGColorSpaceRefX) = nullptr;
-
-static CFStringRefX (*p_CFStringCreateWithCString)(void *, const char *, unsigned) = nullptr;
-static CFDictionaryRefX (*p_CFDictionaryCreate)(void *, const void **, const void **, long, const void *, const void *) = nullptr;
-static CFAttributedStringRefX (*p_CFAttributedStringCreate)(void *, CFStringRefX, CFDictionaryRefX) = nullptr;
-static void (*p_CFRelease)(const void *) = nullptr;
-static CTFontRefX (*p_CTFontCreateWithName)(CFStringRefX, double, void *) = nullptr;
-static CTLineRefX (*p_CTLineCreateWithAttributedString)(CFAttributedStringRefX) = nullptr;
-static void (*p_CTLineDraw)(CTLineRefX, CGContextRefX) = nullptr;
-static double (*p_CTLineGetTypographicBounds)(CTLineRefX, double *, double *, double *) = nullptr;
-
-static CFStringRefX kCTFontAttributeNameX = nullptr;
-static const void *pDictKeyCallbacks = nullptr;
-static const void *pDictValCallbacks = nullptr;
-
-static idT clsNSApp = nullptr, clsNSWindow = nullptr, clsNSImageView = nullptr, clsNSImage = nullptr,
-           clsNSDate = nullptr, clsNSString = nullptr, clsNSFont = nullptr, clsNSColor = nullptr;
-static idT app = nullptr, win = nullptr, view = nullptr;
-static CGContextRefX bmp = nullptr;
-static CGColorSpaceRefX cs = nullptr;
-static const void *kForeColorAttr = nullptr;
-static idT runLoopMode = nullptr;
-static void *hAppKit = nullptr;
-static unsigned char *pixels = nullptr;
-
-int gw = 800, gh = 600;
-bool closedFlag = false, opened = false;
-bool keys[256] = {false};
-int mouseX = 0, mouseY = 0;
-bool mouseDown = false, clickPending = false;
-double t0 = 0.0;
-int frameCount = 0;
-long long fpsStamp = 0;
-double fpsVal = 0.0;
-int textSize = 18;
-bool libOk = false;
-
-// macOS 硬件键码 → Windows 虚拟键码（lib/window.esc 的 key() 传的是后者）
-static int macKeyToVk(int kc)
-{
-    switch (kc)
-    {
-    case 0: return 'A'; case 1: return 'S'; case 2: return 'D'; case 3: return 'F';
-    case 4: return 'H'; case 5: return 'G'; case 6: return 'Z'; case 7: return 'X';
-    case 8: return 'C'; case 9: return 'V'; case 11: return 'B'; case 12: return 'Q';
-    case 13: return 'W'; case 14: return 'E'; case 15: return 'R'; case 16: return 'Y';
-    case 17: return 'T'; case 18: return '1'; case 19: return '2'; case 20: return '3';
-    case 21: return '4'; case 22: return '6'; case 23: return '5'; case 25: return '9';
-    case 26: return '7'; case 28: return '8'; case 29: return '0';
-    case 24: return 187; case 27: return 189; case 30: return 221; case 33: return 219;
-    case 39: return 222; case 41: return 186; case 42: return 220; case 43: return 188;
-    case 44: return 191; case 47: return 190; case 50: return 192;
-    case 31: return 'O'; case 32: return 'U'; case 34: return 'I'; case 35: return 'P';
-    case 37: return 'L'; case 38: return 'J'; case 40: return 'K'; case 45: return 'N'; case 46: return 'M';
-    case 36: return 13;   // Return
-    case 48: return 9;    // Tab
-    case 49: return 32;   // Space
-    case 51: return 8;    // Backspace
-    case 53: return 27;   // Esc
-    case 117: return 46;  // Delete（fn+backspace）
-    case 115: return 36;  // Home
-    case 119: return 35;  // End
-    case 116: return 33;  // PageUp
-    case 121: return 34;  // PageDown
-    case 123: return 37;  // Left
-    case 124: return 39;  // Right
-    case 125: return 40;  // Down
-    case 126: return 38;  // Up
-    case 122: return 112; case 120: return 113; case 99: return 114; case 118: return 115;
-    case 96: return 116; case 97: return 117; case 98: return 118; case 100: return 119;
-    case 101: return 120; case 109: return 121; case 103: return 122; case 111: return 123;
-    }
-    return 0;
-}
-
-static bool loadLib()
-{
-    if (libOk) return true;
-    void *hObjc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY);
-    if (!hObjc) hObjc = dlopen("/usr/lib/libobjc.dylib", RTLD_LAZY);
-    void *hApp = dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY);
-    void *hCG = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
-    void *hCT = dlopen("/System/Library/Frameworks/CoreText.framework/CoreText", RTLD_LAZY);
-    void *hCF = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY);
-    if (!hObjc || !hApp || !hCG || !hCT || !hCF) return false;
-    hAppKit = hApp;
-
-    p_msgSend = (void (*)())dlsym(hObjc, "objc_msgSend");
-    p_sel_registerName = (SELT(*)(const char *))dlsym(hObjc, "sel_registerName");
-    p_objc_getClass = (idT(*)(const char *))dlsym(hObjc, "objc_getClass");
-    if (!p_msgSend || !p_sel_registerName || !p_objc_getClass) return false;
-
-#define CGS(field, name)                                    \
-    field = (decltype(field))dlsym(hCG, name);              \
-    if (!field) return false;
-    CGS(p_CGColorSpaceCreateDeviceRGB, "CGColorSpaceCreateDeviceRGB")
-    CGS(p_CGBitmapContextCreate, "CGBitmapContextCreate")
-    CGS(p_CGContextSetRGBFillColor, "CGContextSetRGBFillColor")
-    CGS(p_CGContextSetRGBStrokeColor, "CGContextSetRGBStrokeColor")
-    CGS(p_CGContextFillRect, "CGContextFillRect")
-    CGS(p_CGContextSetLineWidth, "CGContextSetLineWidth")
-    CGS(p_CGContextMoveToPoint, "CGContextMoveToPoint")
-    CGS(p_CGContextAddLineToPoint, "CGContextAddLineToPoint")
-    CGS(p_CGContextStrokePath, "CGContextStrokePath")
-    CGS(p_CGContextFillEllipseInRect, "CGContextFillEllipseInRect")
-    CGS(p_CGContextSetTextMatrix, "CGContextSetTextMatrix")
-    CGS(p_CGContextSetTextPosition, "CGContextSetTextPosition")
-    CGS(p_CGBitmapContextCreateImage, "CGBitmapContextCreateImage")
-    CGS(p_CGColorCreate, "CGColorCreate")
-    CGS(p_CGImageRelease, "CGImageRelease")
-    CGS(p_CGContextRelease, "CGContextRelease")
-    CGS(p_CGColorSpaceRelease, "CGColorSpaceRelease")
-#undef CGS
-
-#define CTS(field, name)                                    \
-    field = (decltype(field))dlsym(hCT, name);              \
-    if (!field) return false;
-    CTS(p_CTFontCreateWithName, "CTFontCreateWithName")
-    CTS(p_CTLineCreateWithAttributedString, "CTLineCreateWithAttributedString")
-    CTS(p_CTLineDraw, "CTLineDraw")
-    CTS(p_CTLineGetTypographicBounds, "CTLineGetTypographicBounds")
-#undef CTS
-
-#define CFS(field, name)                                    \
-    field = (decltype(field))dlsym(hCF, name);              \
-    if (!field) return false;
-    CFS(p_CFStringCreateWithCString, "CFStringCreateWithCString")
-    CFS(p_CFDictionaryCreate, "CFDictionaryCreate")
-    CFS(p_CFAttributedStringCreate, "CFAttributedStringCreate")
-    CFS(p_CFRelease, "CFRelease")
-#undef CFS
-
-    CFStringRefX *pKey = (CFStringRefX *)dlsym(hCT, "kCTFontAttributeName");
-    if (!pKey) return false;
-    kCTFontAttributeNameX = *pKey;
-    CFStringRefX *pFore = (CFStringRefX *)dlsym(hCT, "kCTForegroundColorAttributeName");
-    if (pFore) kForeColorAttr = *pFore;
-    idT *pMode = (idT *)dlsym(hApp, "NSDefaultRunLoopMode");
-    if (pMode) runLoopMode = *pMode;
-    pDictKeyCallbacks = dlsym(hCF, "kCFTypeDictionaryKeyCallBacks");
-    pDictValCallbacks = dlsym(hCF, "kCFTypeDictionaryValueCallBacks");
-    if (!pDictKeyCallbacks || !pDictValCallbacks) return false;
-
-    clsNSApp = p_objc_getClass("NSApplication");
-    clsNSWindow = p_objc_getClass("NSWindow");
-    clsNSImageView = p_objc_getClass("NSImageView");
-    clsNSImage = p_objc_getClass("NSImage");
-    clsNSDate = p_objc_getClass("NSDate");
-    clsNSString = p_objc_getClass("NSString");
-    if (!clsNSApp || !clsNSWindow || !clsNSImageView || !clsNSImage || !clsNSDate || !clsNSString)
-        return false;
-    libOk = true;
-    return true;
-}
-
-static void setFill(int rgb)
-{
-    if (!bmp) return;
-    p_CGContextSetRGBFillColor(bmp, ((rgb >> 16) & 0xFF) / 255.0,
-                               ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0, 1.0);
-}
-
-static void setStroke(int rgb)
-{
-    if (!bmp) return;
-    p_CGContextSetRGBStrokeColor(bmp, ((rgb >> 16) & 0xFF) / 255.0,
-                                 ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0, 1.0);
-}
-
-bool supported() { return loadLib(); }
-
-bool open(const std::string &title, int w, int h)
-{
-    if (opened) return true;
-    if (!loadLib()) return false;
-    if (w < 64) w = 64;
-    if (h < 64) h = 64;
-    if (w > 4096) w = 4096;
-    if (h > 4096) h = 4096;
-    gw = w;
-    gh = h;
-    closedFlag = false;
-
-    cs = p_CGColorSpaceCreateDeviceRGB();
-    if (!cs) return false;
-    size_t stride = (size_t)gw * 4;
-    pixels = (unsigned char *)calloc((size_t)gh, stride);
-    if (!pixels) { p_CGColorSpaceRelease(cs); cs = nullptr; return false; }
-    bmp = p_CGBitmapContextCreate(pixels, (size_t)gw, (size_t)gh, 8, stride, cs,
-                                  1u /* kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrderDefault */);
-    if (!bmp) { free(pixels); pixels = nullptr; p_CGColorSpaceRelease(cs); cs = nullptr; return false; }
-
-    app = m0(clsNSApp, "sharedApplication");
-    if (!app) { close(); return false; }
-    // Regular 策略：窗口出现在 Dock、能拿键盘焦点（否则 key() 永远为 0）
-    MSGSIG(long long, long long)(app, S("setActivationPolicy:"), 0LL);
-    MSGSIG(void, idT)(app, S("finishLaunching"), nullptr);
-
-    CGRectX rc = {{0.0, 0.0}, {(double)gw, (double)gh}};
-    // Titled(1) | Closable(2) | Miniaturizable(4)
-    win = m_winInit(clsNSWindow, "initWithContentRect:styleMask:backing:defer:", rc, 7UL, 2UL /*Buffered*/, false);
-    if (!win) { close(); return false; }
-    idT tstr = MSGSIG(idT, const char *)(m0(clsNSString, "alloc"), S("initWithUTF8String:"),
-                                         title.empty() ? "EasyScript" : title.c_str());
-    if (tstr) { v1(win, "setTitle:", tstr); v0(tstr, "release"); }
-
-    idT iv = m0(clsNSImageView, "alloc");
-    iv = m_frame(iv, "initWithFrame:", rc);
-    if (!iv) { close(); return false; }
-    view = iv;
-    MSGSIG(void, long long)(view, S("setImageScaling:"), 0LL);   // NSImageScaleNone
-    v1(win, "setContentView:", view);
-    v0(view, "release");   // win 已经 retain 住了（消息发到已释放对象的指针上也只是 retain 过的同一实例）
-
-    v1(win, "makeKeyAndOrderFront:", nullptr);
-    v1(app, "activateIgnoringOtherApps:", (idT)1);
-
-    opened = true;
-    t0 = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
-    fpsStamp = (long long)(t0 * 1000.0);
-    frameCount = 0;
-    fpsVal = 0.0;
-    return true;
-}
-
-void close()
-{
-    if (win) { v0(win, "close"); v0(win, "release"); win = nullptr; }
-    view = nullptr;
-    if (bmp) { p_CGContextRelease(bmp); bmp = nullptr; }
-    if (cs) { p_CGColorSpaceRelease(cs); cs = nullptr; }
-    if (pixels) { free(pixels); pixels = nullptr; }
-    opened = false;
-    closedFlag = true;
-}
-
-bool poll()
-{
-    if (!opened || !app) return false;
-    idT mode = runLoopMode;
-    for (int guard = 0; guard < 256; guard++)
-    {
-        idT ev = MSGSIG(idT, unsigned long, idT, idT, bool)(
-            app, S("nextEventMatchingMask:untilDate:inMode:dequeue:"),
-            (unsigned long)~0UL, m0(clsNSDate, "distantPast"), mode, true);
-        if (!ev) break;
-        long long type = mi0(ev, "type");
-        if (type == 10 || type == 11)   // KeyDown / KeyUp
-        {
-            long long kc = mi0(ev, "keyCode");
-            int vk = macKeyToVk((int)kc);
-            if (vk > 0 && vk < 256) keys[vk] = (type == 10);
-        }
-        else if (type == 1 || type == 3)   // LeftMouseDown / RightMouseDown
-        {
-            CGPointX pt = MSGSIG(CGPointX)(ev, S("locationInWindow"));
-            mouseDown = true;
-            clickPending = true;
-            mouseX = (int)pt.x;
-            mouseY = gh - (int)pt.y;   // AppKit 原点在左下，脚本里是左上
-        }
-        else if (type == 2 || type == 4)   // MouseUp
-        {
-            mouseDown = false;
-        }
-        else if (type == 5 || type == 6 || type == 7)   // Moved / Dragged
-        {
-            CGPointX pt = MSGSIG(CGPointX)(ev, S("locationInWindow"));
-            mouseX = (int)pt.x;
-            mouseY = gh - (int)pt.y;
-        }
-        else if (type == 8)   // FlagsChanged：修饰键
-        {
-            long long flags = mi0(ev, "modifierFlags");
-            keys[16] = (flags & 0x20000) != 0;   // Shift
-            keys[17] = (flags & 0x40000) != 0;   // Control
-            keys[18] = (flags & 0x80000) != 0;   // Option/Alt
-            keys[91] = (flags & 0x100000) != 0;  // Command
-        }
-        v0(ev, "release");
-    }
-    if (win && !mb0(win, "isVisible")) closedFlag = true;
-    return !closedFlag;
-}
-
-void clear(int rgb)
-{
-    if (!bmp) return;
-    setFill(rgb);
-    CGRectX r = {{0.0, 0.0}, {(double)gw, (double)gh}};
-    p_CGContextFillRect(bmp, r);
-}
-
-void rect(int x, int y, int w, int h, int rgb)
-{
-    if (!bmp) return;
-    if (w < 0) { x += w; w = -w; }
-    if (h < 0) { y += h; h = -h; }
-    setFill(rgb);
-    CGRectX r = {{(double)x, (double)(gh - y - h)}, {(double)w, (double)h}};
-    p_CGContextFillRect(bmp, r);
-}
-
-void line(int x1, int y1, int x2, int y2, int rgb, int thick)
-{
-    if (!bmp) return;
-    if (thick < 1) thick = 1;
-    setStroke(rgb);
-    p_CGContextSetLineWidth(bmp, (double)thick);
-    p_CGContextMoveToPoint(bmp, (double)x1, (double)(gh - y1));
-    p_CGContextAddLineToPoint(bmp, (double)x2, (double)(gh - y2));
-    p_CGContextStrokePath(bmp);
-}
-
-void circle(int cx, int cy, int r, int rgb)
-{
-    if (!bmp) return;
-    if (r < 1) r = 1;
-    setFill(rgb);
-    CGRectX box = {{(double)(cx - r), (double)(gh - cy - r)}, {(double)(r * 2), (double)(r * 2)}};
-    p_CGContextFillEllipseInRect(bmp, box);
-}
-
-void text(int x, int y, const std::string &s, int rgb, int size)
-{
-    if (!bmp || s.empty()) return;
-    if (size < 4) size = 4;
-    if (size > 200) size = 200;
-    CFStringRefX fontName = p_CFStringCreateWithCString(nullptr, "PingFang SC", 0x08000100 /*UTF-8*/);
-    if (!fontName) return;
-    CTFontRefX font = p_CTFontCreateWithName(fontName, (double)size, nullptr);
-    p_CFRelease(fontName);
-    if (!font) return;
-    CFStringRefX cfs = p_CFStringCreateWithCString(nullptr, s.c_str(), 0x08000100);
-    if (!cfs) { p_CFRelease(font); return; }
-
-    // 属性：字体 + 前景色（没有前景色时 CoreText 画黑的）
-    const void *akeys[2];
-    const void *avals[2];
-    int nAttr = 1;
-    akeys[0] = kCTFontAttributeNameX;
-    avals[0] = font;
-    double comp[4] = {((rgb >> 16) & 0xFF) / 255.0, ((rgb >> 8) & 0xFF) / 255.0,
-                      (rgb & 0xFF) / 255.0, 1.0};
-    void *cgCol = (kForeColorAttr && p_CGColorCreate && cs) ? p_CGColorCreate(cs, comp) : nullptr;
-    if (cgCol)
-    {
-        akeys[1] = kForeColorAttr;
-        avals[1] = cgCol;
-        nAttr = 2;
-    }
-    CFDictionaryRefX attrs = p_CFDictionaryCreate(nullptr, akeys, avals, nAttr,
-                                                  pDictKeyCallbacks, pDictValCallbacks);
-    if (cgCol) p_CFRelease(cgCol);
-    if (!attrs) { p_CFRelease(cfs); p_CFRelease(font); return; }
-    CFAttributedStringRefX as = p_CFAttributedStringCreate(nullptr, cfs, attrs);
-    p_CFRelease(attrs);
-    p_CFRelease(cfs);
-    if (!as) { p_CFRelease(font); return; }
-    CTLineRefX ln = p_CTLineCreateWithAttributedString(as);
-    p_CFRelease(as);
-    if (!ln) { p_CFRelease(font); return; }
-
-    CGAffineX idm = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
-    p_CGContextSetTextMatrix(bmp, idm);
-    p_CGContextSetTextPosition(bmp, (double)x, (double)(gh - y - (int)(size * 0.82)));
-    p_CTLineDraw(ln, bmp);
-    p_CFRelease(ln);
-    p_CFRelease(font);
-}
-
-void flip()
-{
-    if (!opened || !bmp || !win) return;
-    CGImageRefX img = p_CGBitmapContextCreateImage(bmp);
-    if (!img) return;
-    CGSizeX sz = {(double)gw, (double)gh};
-    idT nsimg = MSGSIG(idT, CGImageRefX, CGSizeX)(m0(clsNSImage, "alloc"),
-                                                 S("initWithCGImage:size:"), img, sz);
-    p_CGImageRelease(img);
-    if (!nsimg) return;
-    v1(view, "setImage:", nsimg);
-    v0(nsimg, "release");   // setImage: 已经 retain
-    v0(view, "display");    // 没有 runloop，手动同步重绘
-
-    frameCount++;
-    long long now = (long long)(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                    std::chrono::steady_clock::now().time_since_epoch()).count());
-    if (now - fpsStamp >= 500)
-    {
-        fpsVal = (double)frameCount * 1000.0 / (double)(now - fpsStamp);
-        fpsStamp = now;
-        frameCount = 0;
-    }
-}
-
-int key(int vk)
-{
-    if (vk < 0 || vk > 255) return 0;
-    return keys[vk] ? 1 : 0;
-}
-
-double timeSec()
-{
-    double now = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
-                     std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
-    return now - t0;
-}
-
-void setTitle(const std::string &t)
-{
-    if (!win) return;
-    idT s = MSGSIG(idT, const char *)(m0(clsNSString, "alloc"), S("initWithUTF8String:"), t.c_str());
-    if (!s) return;
-    v1(win, "setTitle:", s);
-    v0(s, "release");
-}
-}   // namespace escgui
-#endif
-
 // ---------- 数论内建：走 BigInt，结果是精确整数 ----------
 static BigInt biAbs(const BigInt &a)
 {
@@ -4444,7 +3951,7 @@ static Variant deepCopyImpl(const Variant &v)
     }
     if (v.tag == Variant::TAG_OBJ)
     {
-        ObjT o = objRef(v);
+        ObjT o = std::get<ObjT>(v.data);
         DictT out;
         for (auto &k : dictKeysOrdered(o.fields))
         {
@@ -4575,9 +4082,6 @@ static bool isSideFxBuiltin(const std::string &fn)
            fn == "writeFile" || fn == "appendFile" || fn == "removeFile" || fn == "renameFile" ||
            fn == "copyFile" || fn == "mkdir" || fn == "rmdir" || fn == "deleteFile" ||
            fn == "download" || fn == "fetch" || fn == "sleep" ||
-           // 同步原语：录制那遍绝不能真拿锁/真发数据，否则锁会被永久拿走
-           fn == "lockAcquire" || fn == "lockRelease" || fn == "atomicAdd" || fn == "atomicSet" ||
-           fn == "chanSend" || fn == "chanRecv" || fn == "chanTryRecv" || fn == "chanClose" ||
            fn == "input" || fn == "readLine" || fn == "setEnv" || fn == "chdir";
 }
 
@@ -4588,64 +4092,22 @@ static Variant recPlaceholder(const std::string &fn)
         return Variant(ArrayT());
     if (fn == "tcpConnect" || fn == "tcpListen" || fn == "sqliteOpen")
         return Variant(-1LL);
-    // 收不到东西的通道读：给 nil（和「通道已关且空了」的真实语义一致）
-    if (fn == "chanRecv" || fn == "chanTryRecv")
-        return Variant();
     return Variant::makeBool(false);
 }
 
-// ---------- 真线程（worker）与同步原语 ----------
+// ---------- 真线程（worker）----------
 // 同进程 std::thread。执行栈（frames / frameLevel / g_flow / g_retVal / g_curClass /
-// g_modScope / g_lastErr* / g_errorCount 等）全部是 thread_local，新线程自带一套干净上下文；
+// g_modScope / g_lastErr* 等）全部是 thread_local，新线程自带一套干净上下文；
 // 函数表、类表、字符串池这类只读结构直接共享。
-//
-// 数据共享全靠下面三个原语（都是整数句柄，句柄表本身由 g_syncMutex 保护）：
-//   lock()      互斥量：lockAcquire(h) / lockRelease(h)
-//   atomic(n)   原子计数：atomicAdd / atomicGet / atomicSet
-//   channel()   队列：chanSend / chanRecv(阻塞) / chanTryRecv(非阻塞) / chanClose / chanLen
 #ifndef ESC_WASM
 struct WorkerSlot
 {
     std::shared_ptr<Variant> result = std::make_shared<Variant>(0LL);
     std::atomic<bool> done{false};
-    std::atomic<bool> cancelled{false};
-    // 子线程里出错时把错误带走，主线程 workerWait 时按主线程的语义重抛/打印
-    std::atomic<bool> hasErr{false};
-    std::string errType;
-    std::string errMsg;
-    Variant errVal;
 };
 static std::mutex g_workerMutex;
 static std::map<int, std::shared_ptr<WorkerSlot>> g_workers;
 static int g_workerNext = 1;
-
-struct SyncBox
-{
-    std::mutex mtx;                     // lock() 用
-    std::condition_variable cv;         // channel 用
-    std::deque<Variant> q;              // channel 队列
-    bool closed = false;
-    std::atomic<bool> held{false};      // 锁有没有被拿走
-    std::thread::id owner{};            // 谁拿的（release 时校验，防止跨线程瞎解）
-    std::atomic<long long> counter{0};  // atomic() 用
-};
-static std::mutex g_syncMutex;
-static std::map<int, std::shared_ptr<SyncBox>> g_syncBoxes;
-static int g_syncNext = 1;
-
-static std::shared_ptr<SyncBox> syncGet(int id)
-{
-    std::lock_guard<std::mutex> lk(g_syncMutex);
-    auto it = g_syncBoxes.find(id);
-    return it == g_syncBoxes.end() ? nullptr : it->second;
-}
-static int syncNew(const std::shared_ptr<SyncBox> &b)
-{
-    std::lock_guard<std::mutex> lk(g_syncMutex);
-    int id = g_syncNext++;
-    g_syncBoxes[id] = b;
-    return id;
-}
 #endif
 
 Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
@@ -4848,38 +4310,11 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         }
         std::thread th([wname, wargs, slot]() {
             g_exec = true;          // 新线程有自己的副本，本来就默认 true，写一遍更稳
-            g_errorCount = 0;       // 错误计数各线程各算，出没出错靠 slot->hasErr 回流
             bool found = false;
-            try
-            {
-                std::vector<Variant> a = wargs;
-                Variant r = callFuncByName(wname, a, found);
-                if (found) *slot->result = r;
-                else *slot->result = Variant(std::string(""));
-            }
-            catch (const EvalError &e)
-            {
-                // try 块里的错误：带值带走，主线程重抛时还能被 catch 住
-                slot->hasErr.store(true);
-                slot->errMsg = e.msg;
-                slot->errType = g_lastErrType;
-                if (g_throwHasVal) slot->errVal = g_throwVal;
-            }
-            catch (const EscFatal &f)
-            {
-                // 普通运行期错误最后会变成 EscFatal；子线程绝不能让它冒到 std::terminate
-                slot->hasErr.store(true);
-                slot->errMsg = "worker: runtime error";
-                slot->errType = "int";
-                slot->errVal = Variant((long long)f.code);
-                g_errorCount = 0;   // 记账交回主线程，别让它以为「没出错」
-            }
-            catch (...)
-            {
-                slot->hasErr.store(true);
-                slot->errMsg = "worker: unknown error";
-                slot->errType = "str";
-            }
+            std::vector<Variant> a = wargs;
+            Variant r = callFuncByName(wname, a, found);
+            if (found) *slot->result = r;
+            else *slot->result = Variant(std::string(""));
             slot->done.store(true);
         });
         th.detach();
@@ -4888,188 +4323,30 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         return Variant(-1LL);
 #endif
     }
-    if (fn == "workerReady" || fn == "workerWait" || fn == "workerResult" || fn == "workerCancel")
+    if (fn == "workerReady" || fn == "workerWait" || fn == "workerResult")
     {
 #ifndef ESC_WASM
         if (g_trial) return Variant::makeBool(false);
-        int wid = (int)toInt(args.empty() ? Variant(0LL) : args[0]);
         std::shared_ptr<WorkerSlot> slot;
         {
             std::lock_guard<std::mutex> lk(g_workerMutex);
-            auto it = g_workers.find(wid);
+            auto it = g_workers.find((int)toInt(args.empty() ? Variant(0LL) : args[0]));
             if (it != g_workers.end()) slot = it->second;
         }
         if (!slot)
         {
             if (g_exec) perr("%s: no such worker\n", fn.c_str());
-            return (fn == "workerReady" || fn == "workerCancel") ? Variant::makeBool(false) : Variant(0LL);
-        }
-        // workerCancel：只是「不再等它」，线程会自己跑完退出（C++ 没法安全硬杀一个线程）
-        if (fn == "workerCancel")
-        {
-            slot->cancelled.store(true);
-            return Variant::makeBool(true);
+            return fn == "workerReady" ? Variant::makeBool(false) : Variant(0LL);
         }
         if (fn == "workerReady") return Variant::makeBool(slot->done.load());
-        // 已经 cancel 过的：wait / result 一律给 nil，并把槽位清掉
-        if (slot->cancelled.load())
-        {
-            std::lock_guard<std::mutex> lk(g_workerMutex);
-            g_workers.erase(wid);
-            return Variant();
-        }
         // workerResult：不阻塞，跑完给结果，没跑完给 nil（轮询用这个）
         if (fn == "workerResult")
-        {
-            if (!slot->done.load()) return Variant();
-            return *slot->result;
-        }
-        // workerWait(h [, 超时毫秒])：阻塞到结束或超时；超时给 nil，worker 还活着可以再等
-        long long limitMs = (args.size() >= 2) ? toInt(args[1]) : -1;
-        if (limitMs >= 0)
-        {
-            auto t0 = std::chrono::steady_clock::now();
-            while (!slot->done.load())
-            {
-                if (std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - t0).count() >= limitMs)
-                    return Variant();
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            }
-        }
-        else
-        {
-            while (!slot->done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        // 子线程出错：按主线程的语义处理 —— try 里就抛出交给 catch，否则打印并计入退出码
-        if (slot->hasErr.load())
-        {
-            if (g_exec && !g_trial)
-            {
-                if (g_tryDepth > 0 || g_throwErrors)
-                {
-                    g_throwHasVal = true;
-                    g_throwVal = slot->errVal;
-                    g_lastErrType = slot->errType.empty() ? "int" : slot->errType;
-                    EvalError ex;
-                    ex.msg = slot->errMsg.empty() ? "worker failed" : slot->errMsg;
-                    ex.fromThrow = true;
-                    ex.line = g_errLine;
-                    throw ex;
-                }
-                perr("%s\n", (slot->errMsg.empty() ? "worker failed" : slot->errMsg).c_str());
-            }
-            return Variant();
-        }
+            return slot->done.load() ? *slot->result : Variant();
+        // workerWait：阻塞到结束，返回结果（同一个 worker 反复 wait 都返回同一份）
+        while (!slot->done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         return *slot->result;
 #else
         return Variant::makeBool(false);
-#endif
-    }
-    if (fn == "lock" || fn == "atomic" || fn == "channel")
-    {
-#ifndef ESC_WASM
-        if (g_trial) return Variant(-1LL);
-        std::shared_ptr<SyncBox> b = std::make_shared<SyncBox>();
-        if (fn == "atomic" && !args.empty()) b->counter.store(toInt(args[0]));
-        return Variant((long long)syncNew(b));
-#else
-        return Variant(-1LL);
-#endif
-    }
-    if (fn == "lockAcquire" || fn == "lockRelease")
-    {
-#ifndef ESC_WASM
-        if (g_trial) return Variant::makeBool(false);
-        auto b = syncGet((int)toInt(args.empty() ? Variant(0LL) : args[0]));
-        if (!b) { if (g_exec) perr("%s: no such lock\n", fn.c_str()); return Variant::makeBool(false); }
-        if (fn == "lockAcquire")
-        {
-            if (b->held.load() && b->owner == std::this_thread::get_id())
-            {
-                if (g_exec) perr("lockAcquire: this thread already holds the lock (not reentrant)\n");
-                return Variant::makeBool(false);
-            }
-            b->mtx.lock();
-            b->owner = std::this_thread::get_id();
-            b->held.store(true);
-            return Variant::makeBool(true);
-        }
-        if (b->owner != std::this_thread::get_id())
-        {
-            if (g_exec) perr("lockRelease: lock is not held by this thread\n");
-            return Variant::makeBool(false);
-        }
-        b->held.store(false);
-        b->owner = std::thread::id{};
-        b->mtx.unlock();
-        return Variant::makeBool(true);
-#else
-        return Variant::makeBool(false);
-#endif
-    }
-    if (fn == "atomicAdd" || fn == "atomicGet" || fn == "atomicSet")
-    {
-#ifndef ESC_WASM
-        if (g_trial) return Variant(0LL);
-        auto b = syncGet((int)toInt(args.empty() ? Variant(0LL) : args[0]));
-        if (!b) { if (g_exec) perr("%s: no such atomic\n", fn.c_str()); return Variant(0LL); }
-        if (fn == "atomicGet") return Variant((long long)b->counter.load());
-        long long d = (args.size() >= 2) ? toInt(args[1]) : 1;
-        if (fn == "atomicAdd") return Variant((long long)(b->counter.fetch_add(d) + d));
-        b->counter.store(d);
-        return Variant(d);
-#else
-        return Variant(0LL);
-#endif
-    }
-    if (fn == "chanSend" || fn == "chanRecv" || fn == "chanTryRecv" || fn == "chanClose" || fn == "chanLen")
-    {
-#ifndef ESC_WASM
-        if (g_trial) return Variant::makeBool(false);
-        auto b = syncGet((int)toInt(args.empty() ? Variant(0LL) : args[0]));
-        if (!b) { if (g_exec) perr("%s: no such channel\n", fn.c_str()); return Variant(); }
-        if (fn == "chanLen")
-        {
-            std::lock_guard<std::mutex> lk(b->mtx);
-            return Variant((long long)b->q.size());
-        }
-        if (fn == "chanClose")
-        {
-            {
-                std::lock_guard<std::mutex> lk(b->mtx);
-                b->closed = true;
-            }
-            b->cv.notify_all();
-            return Variant::makeBool(true);
-        }
-        if (fn == "chanSend")
-        {
-            {
-                std::lock_guard<std::mutex> lk(b->mtx);
-                if (b->closed) { if (g_exec) perr("chanSend: channel is closed\n"); return Variant::makeBool(false); }
-                b->q.push_back(args.size() >= 2 ? args[1] : Variant());
-            }
-            b->cv.notify_one();
-            return Variant::makeBool(true);
-        }
-        if (fn == "chanTryRecv")
-        {
-            std::lock_guard<std::mutex> lk(b->mtx);
-            if (b->q.empty()) return Variant();     // 空/已关都算 nil
-            Variant v = b->q.front();
-            b->q.pop_front();
-            return v;
-        }
-        // chanRecv：阻塞到有值；通道关闭且空了给 nil
-        std::unique_lock<std::mutex> lk(b->mtx);
-        b->cv.wait(lk, [&] { return !b->q.empty() || b->closed; });
-        if (b->q.empty()) return Variant();
-        Variant v = b->q.front();
-        b->q.pop_front();
-        return v;
-#else
-        return Variant();
 #endif
     }
     if (fn == "thread")
@@ -5620,7 +4897,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             for (auto &x : arrOf(args[0])) acc = opAdd(acc, x);
         return acc;
     }
-#if defined(ESC_WIN_GUI) || defined(ESC_USE_X11) || defined(__APPLE__)
+#if defined(ESC_WIN_GUI) || defined(ESC_USE_X11)
     // ---- 图形窗口（lib/window + lib/game）----
     if (fn == "winSupported") return Variant(escgui::supported() ? 1LL : 0LL);
     if (fn == "winOpen")
@@ -5752,7 +5029,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         case Variant::TAG_SET: return Variant(std::string("set"));
         case Variant::TAG_FUNC: return Variant(std::string("func"));
         case Variant::TAG_PTR: return Variant(std::string("ptr"));
-        case Variant::TAG_OBJ: return Variant(objRef(args[0]).type);   // 返回类名
+        case Variant::TAG_OBJ: return Variant(std::get<ObjT>(args[0].data).type);   // 返回类名
         case Variant::TAG_DEC: return Variant(std::string("decimal"));
         case Variant::TAG_GEN: return Variant(std::string("gen"));
         default: return Variant(std::string("null"));

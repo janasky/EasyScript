@@ -1047,7 +1047,7 @@ void Parser::parseTry()
             }
             for (size_t q = 0; q < eclss.size() && !match; q++)
                 match = (errVal.tag == Variant::TAG_OBJ &&
-                         isA(objRef(errVal).type, eclss[q]));
+                         isA(std::get<ObjT>(errVal.data).type, eclss[q]));
         }
 
         bool take = (!ok && !caught && match && (!hasWhen || isTruthy(whenVal)));
@@ -2757,7 +2757,7 @@ static bool typePatternHit(const Variant &v, const std::string &t)
     if (t == "array" || t == "dict" || t == "int" || t == "float" ||
         t == "str" || t == "chr" || t == "ptr" || t == "func")
         return variantTypeName(v) == t;
-    return v.tag == Variant::TAG_OBJ && isA(objRef(v).type, t);
+    return v.tag == Variant::TAG_OBJ && isA(std::get<ObjT>(v.data).type, t);
 }
 
 Variant Parser::parseSwitchExpr()
@@ -3978,7 +3978,7 @@ bool Parser::tryStructInit(Variant &out)
         Variant self(o);
         bool found = false;
         callMethodOn(sd.name, "init", &self, args, found, nullptr, anyNamed ? &given : nullptr);
-        if (self.tag == Variant::TAG_OBJ) o = objRef(self);
+        if (self.tag == Variant::TAG_OBJ) o = std::get<ObjT>(self.data);
     }
     out = Variant(o);
     return true;
@@ -5735,10 +5735,10 @@ Variant Parser::parsePrimary()
                 return parseMethodCall(target, target);   // parseMethodCall 自己会吃掉名字和 '('
             }
             if (target && target->tag == Variant::TAG_OBJ && g_exec &&
-                objRef(target).fields.find(fname) == objRef(target).fields.end())
+                std::get<ObjT>(target->data).fields.find(fname) == std::get<ObjT>(target->data).fields.end())
             {
                 // func get y()：o.y 就是调用 getter
-                std::string cls0 = objRef(target).type;
+                std::string cls0 = std::get<ObjT>(target->data).type;
                 std::string own0;
                 std::vector<Variant> noArgs0;
                 const MethodDef *pm0 = findMethodOverload(cls0, fname, noArgs0, &own0);
@@ -5752,7 +5752,7 @@ Variant Parser::parsePrimary()
                     return parsePostfix(r);
                 }
                 // o.add（后面没有括号，且不是字段）：把方法绑上 this，当值用
-                std::string cls = objRef(target).type;
+                std::string cls = std::get<ObjT>(target->data).type;
                 std::string owner;
                 if (findMethodByName(cls, fname, &owner))
                 {
@@ -5763,10 +5763,10 @@ Variant Parser::parsePrimary()
             }
             Variant *fv = elemRef(target, Variant(fname), false);
             if (!fv && g_exec && target && target->tag == Variant::TAG_OBJ &&
-                !classHasField(objRef(target).type, fname))
+                !classHasField(std::get<ObjT>(target->data).type, fname))
             {
                 // 类里没声明过、对象上也没有：打错字段名直接报错（不再是静默 null）
-                perr("%s.%s is not a field\n", objRef(target).type.c_str(), fname.c_str());
+                perr("%s.%s is not a field\n", std::get<ObjT>(target->data).type.c_str(), fname.c_str());
             }
             Variant res = fv ? *fv : Variant::makeNull();
             return parsePostfix(res, fv);   // 带上字段槽，a.b.push(x) 才改得到原字段
@@ -5831,7 +5831,7 @@ Variant Parser::parsePrimary()
                 }
                 if (!wrote && slot->tag == Variant::TAG_OBJ)
                 {
-                    std::string ocls = objRef(slot).type;
+                    std::string ocls = std::get<ObjT>(slot->data).type;
                     std::string own0;
                     std::vector<Variant> probeR{path.back()};
                     if (findMethodOverload(ocls, "[]", probeR, &own0))
@@ -5962,7 +5962,7 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
             advance();
             bool isObj = (v.tag == Variant::TAG_OBJ);
             DictT nf;
-            if (isObj) nf = objRef(v).fields;   // 浅拷贝字段表（数组/字典字段仍是共享引用）
+            if (isObj) nf = std::get<ObjT>(v.data).fields;   // 浅拷贝字段表（数组/字典字段仍是共享引用）
             else nf = dictOf(v);
             while (current.type != TOK_RBRACE && current.type != TOK_EOF)
             {
@@ -5986,7 +5986,7 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
                 Variant nv2 = parseExpr();
                 if (isObj && nf.find(key) == nf.end())
                 {
-                    perr("%s.%s is not a field\n", objRef(v).type.c_str(), key.c_str());
+                    perr("%s.%s is not a field\n", std::get<ObjT>(v.data).type.c_str(), key.c_str());
                     break;
                 }
                 nf[key] = nv2;
@@ -5997,7 +5997,7 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
             else advance();
             if (isObj)
             {
-                ObjT o = objRef(v);
+                ObjT o = std::get<ObjT>(v.data);
                 o.fields = std::move(nf);
                 v = Variant(std::move(o));
             }
@@ -6240,10 +6240,10 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
                 continue;
             }
             if (v.tag == Variant::TAG_OBJ && g_exec &&
-                objRef(v).fields.find(fname) == objRef(v).fields.end())
+                std::get<ObjT>(v.data).fields.find(fname) == std::get<ObjT>(v.data).fields.end())
             {
                 // func get y()：值形式也走 getter
-                std::string cls0 = objRef(v).type;
+                std::string cls0 = std::get<ObjT>(v.data).type;
                 std::string own0;
                 std::vector<Variant> noArgs0;
                 const MethodDef *pm0 = findMethodOverload(cls0, fname, noArgs0, &own0);
@@ -6258,7 +6258,7 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
                     continue;
                 }
                 // o.add（后面没有括号，字段里也没有 add）：把方法绑上 this，让它能当值传/存
-                std::string cls = objRef(v).type;
+                std::string cls = std::get<ObjT>(v.data).type;
                 std::string owner;
                 if (findMethodByName(cls, fname, &owner))
                 {
@@ -6271,10 +6271,10 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
             }
             Variant *fv = elemRef(&v, Variant(fname), false);
             if (!fv && g_exec && v.tag == Variant::TAG_OBJ &&
-                !classHasField(objRef(v).type, fname))
+                !classHasField(std::get<ObjT>(v.data).type, fname))
             {
                 // 类里没声明过这个字段、对象上也没有：打错名字直接报错，不再静默给 null
-                perr("%s.%s is not a field\n", objRef(v).type.c_str(), fname.c_str());
+                perr("%s.%s is not a field\n", std::get<ObjT>(v.data).type.c_str(), fname.c_str());
             }
             v = fv ? *fv : Variant::makeNull();
             continue;
@@ -6512,7 +6512,7 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
     else if (slot && slot->tag == Variant::TAG_OBJ)
     {
         // 结构体里字段如果是函数（后面留扩展用），也按调用处理
-        DictT &f = objRef(slot).fields;
+        DictT &f = std::get<ObjT>(slot->data).fields;
         auto it = f.find(m);
         if (it != f.end() && it->second.tag == Variant::TAG_FUNC)
         {
@@ -6522,7 +6522,7 @@ Variant Parser::parseMethodCall(Variant *slot, Variant *root)
             return parsePostfix(res);
         }
         // class 上定义的方法（含父类链）
-        std::string cls = objRef(slot).type;
+        std::string cls = std::get<ObjT>(slot->data).type;
         std::vector<char> given;
         if (anyNamed)
         {
@@ -6735,7 +6735,7 @@ Variant Parser::parseCompare()
         }
         else if (!clsName.empty())
         {
-            if (!(val.tag == Variant::TAG_OBJ && isA(objRef(val).type, clsName)))
+            if (!(val.tag == Variant::TAG_OBJ && isA(std::get<ObjT>(val.data).type, clsName)))
                 perr("cannot cast %s to %s\n", variantTypeName(val).c_str(), clsName.c_str());
         }
     }
@@ -6903,7 +6903,7 @@ Variant Parser::parseCompare()
             }
             if (!target.empty() && current.type == TOK_LT) target += eatTypeArgsSuffix();   // x is Box<int>
             Variant lhs = chained ? prevRhs : val;
-            bool hit = (lhs.tag == Variant::TAG_OBJ) && isA(objRef(lhs).type, target);
+            bool hit = (lhs.tag == Variant::TAG_OBJ) && isA(std::get<ObjT>(lhs.data).type, target);
             if (negIs) hit = !hit;
             allTrue = allTrue && hit;
             prevRhs = lhs;
@@ -7124,7 +7124,7 @@ Variant Parser::parseLogicAnd()
         advance();
         // 左操作数是对象、且它（或顶层）定义了 &&：交给用户函数，两侧都求值、不短路
         bool over = g_exec && val.tag == Variant::TAG_OBJ &&
-                    (findMethod(objRef(val).type, "&&") != nullptr ||
+                    (findMethod(std::get<ObjT>(val.data).type, "&&") != nullptr ||
                      g_userOps.count("&&#2") != 0);
         if (over)
         {
@@ -7151,7 +7151,7 @@ Variant Parser::parseLogicOr()
     {
         advance();
         bool over = g_exec && val.tag == Variant::TAG_OBJ &&
-                    (findMethod(objRef(val).type, "||") != nullptr ||
+                    (findMethod(std::get<ObjT>(val.data).type, "||") != nullptr ||
                      g_userOps.count("||#2") != 0);
         if (over)
         {
@@ -7322,7 +7322,7 @@ Variant Parser::parseExpr(bool allowRange)
             else if (v.tag == Variant::TAG_OBJ)
             {
                 bool ofound = false;
-                mr = callMethodOn(objRef(v).type, pnm, &recv, margs, ofound);
+                mr = callMethodOn(std::get<ObjT>(v.data).type, pnm, &recv, margs, ofound);
                 mok = ofound;
             }
             if (mok) { pr = mr; pfound = true; }
@@ -7717,8 +7717,8 @@ bool Parser::tryAssign()
     if (!path.empty() && slot->tag == Variant::TAG_OBJ)
     {
         if (lvl.back().size() != 1) objNoField = true;
-        else objNoField = (objRef(slot).fields.find(toStr(path.back())) ==
-                           objRef(slot).fields.end());
+        else objNoField = (std::get<ObjT>(slot->data).fields.find(toStr(path.back())) ==
+                           std::get<ObjT>(slot->data).fields.end());
     }
     Variant cur(0LL);
     Variant curPtr;               // operator[] 返回 ptr 时留着，写回直接写指针目标
@@ -7740,7 +7740,7 @@ bool Parser::tryAssign()
     // o.y++ / o.y += 1：字段不存在但有 getter 就先取 getter 的值
     if (objNoField && g_exec)
     {
-        std::string ocls = objRef(slot).type;
+        std::string ocls = std::get<ObjT>(slot->data).type;
         std::string fn = toStr(path.back());
         std::string own;
         std::vector<Variant> noArgs0;
@@ -7806,7 +7806,7 @@ bool Parser::tryAssign()
     // func set y(v)：字段不存在但有 setter → 调到 setter，不建字段
     if (objNoField)
     {
-        std::string ocls = objRef(slot).type;
+        std::string ocls = std::get<ObjT>(slot->data).type;
         std::string fn = toStr(path.back());
         if (!fn.empty() && fn[0] != '@')
         {
@@ -7826,7 +7826,7 @@ bool Parser::tryAssign()
     // 类只有读版本：写回是做不到的，别静默丢掉
     if (g_exec && objNoField && slot->tag == Variant::TAG_OBJ)
     {
-        std::string ocls = objRef(slot).type;
+        std::string ocls = std::get<ObjT>(slot->data).type;
         std::string own0;
         std::vector<Variant> probeR{path.back()};
         if (findMethodOverload(ocls, "[]", probeR, &own0))

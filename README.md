@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.64.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.63.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -35,7 +35,7 @@ Windows 用 `build.ps1` 编译（MinGW g++，发版参数 `-std=c++17 -O2 -s -st
 把 g++ 所在目录加到 PATH 就能直接双击运行。也可以直接跑 `esc\build.bat`（等于 `build.ps1 -Release -Test`）。
 
 **为什么分两档**：同一份 30k 行源码，`-O2` 要 5～6 分钟、`-O1` 只要 30 秒，差 10 倍以上，迭代时全花在等编译器上。
-`-Fast` 产物会把自己标成 `0.64.0 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
+`-Fast` 产物会把自己标成 `0.63.0 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
 
 ```bat
 .\run_all.ps1                   :: 232 个用例，4 路并行，6 秒
@@ -1186,49 +1186,18 @@ print(total)
 | --- | --- |
 | `worker("函数名", 参数…)` | 起一个线程跑它，立刻返回句柄（`>=1`）；函数不存在给 `-1` |
 | `workerReady(h)` | 跑完了吗，`true` / `false`，不阻塞 |
-| `workerWait(h)` / `workerWait(h, 毫秒)` | 阻塞到结束；带超时则超时后给 `nil`（线程还在跑，之后还能再等） |
+| `workerWait(h)` | 阻塞到结束，返回函数返回值（重复 wait 拿到同一份） |
 | `workerResult(h)` | 不阻塞取结果，还没跑完给 `nil`（轮询用） |
-| `workerCancel(h)` | 不再等它。之后的 `workerWait` / `workerResult` 一律给 `nil` |
 
 线程之间**执行状态完全隔离**：栈帧、当前类、模块作用域、异常状态、`goto` 标签栈、GC 池全都是
 `thread_local` 的，新线程自带一套干净的上下文，不会踩主线程的循环和函数调用。
 
-要改共享数据，用这三套句柄（都在主线程造好，句柄是整数，worker 里直接用）：
-
-```esc
-var mu = lock()                  # 互斥锁（非重入）
-lockAcquire(mu)
-gtotal = gtotal + 1
-lockRelease(mu)
-
-var counter = atomic(0)          # 原子整数
-atomicAdd(counter, 1)            # 返回加完的新值
-print(atomicGet(counter))
-
-var ch = channel()               # 阻塞队列
-chanSend(ch, 42)                 # 满不需要管，无界
-chanRecv(ch)                     # 没数据就等，通道关了且空了给 nil
-chanTryRecv(ch)                  # 非阻塞版
-chanClose(ch)
-chanLen(ch)
-```
-
-`lockAcquire` 同一个线程再拿一次会**明确报错**而不是自己锁死；`lockRelease` 校验持有者，跨线程释放也报错。
-
-子线程里的运行时错误不会再把进程带走，会回流到主线程：
-
-```esc
-func boom() -> int { return 1 / 0 }
-var h = worker("boom")
-try { workerWait(h) } catch e { print("caught") }   # 没在 try 里就按普通错误打印 + 计退出码
-```
-
 要留意的几条：
 
-- **共享可变全局变量必须自己加锁**（见上面的 `lock` / `atomic` / `channel`）。只读结构（函数表、类表、常量）不用管。
+- **共享的是只读结构**（函数表、类表、常量），**可变全局变量不设锁**。两个 worker 同时写同一个
+  `global` 变量会互相覆盖，要汇总就各自 `return` 再在主线程里加。
 - `print` 的输出可能交错，一个 worker 的多行输出不保证连在一起。
 - 主线程调 `workerWait` 时是 2ms 一次的睡眠轮询，不烧 CPU，但它自己也算一个占用核。
-- `workerCancel` 只是「不等了」，线程会自己跑完退出——C++ 没有安全的跨线程硬杀。
 - 加速比看核数和功耗墙：这台 4 核 15W 的笔记本上 2 线程约 1.5×，4 线程满载会降频，收益反而不如 2 线程。
   真正的线性加速要等更多物理核。
 
@@ -3596,22 +3565,15 @@ code --install-extension vscode-esc\esc-0.9.7.vsix
 - 多继承只是「字段摊平 + 方法先左后右查找」，没有虚继承：两个父类有同名字段时子类只保留一份。
 - 中文路径全面可用（argv、`readDir`、`exists`、`import`，以及 `--build` 拼给 g++ 的命令行
   都会先转成 ANSI）。
-- 内存用引用计数回收，外加一个「环回收器」：数组/字典/类实例创建时登记，`gc()` 会走一遍
+- 内存用引用计数回收，外加一个「环回收器」：数组/字典创建时登记，`gc()` 会走一遍
   「引用计数差 + 标记」——只有确定没有任何外部引用的环才会被清空，判活非常保守。
-  实测 20 万对互指数组峰值工作集 77 → 22.2 MB；两万个互指的类实例跑完 `gc()` 存活数为 6。
-  类实例对外仍是值语义（`var d2 = d` 拷一份独立字段表），内部挂 `shared_ptr` 是为了能进池回收。
+  实测 20 万对互指数组峰值工作集 77 → 22.2 MB。类实例（`ObjT` 按值存储）字段里的环不参与回收，
+  这类写在代码里手动断开（`a = null`）最稳。
 - 并行分三层：`worker("函数名", 参数…)` 在本进程里开真线程（0.63.0，执行栈全部 `thread_local`，共享函数表和数据）；
   `thread("脚本.esc")` 起独立进程（0.45.0，进程间共享状态得走文件或 stdout）；
   `async func` 也是独立进程，但由解释器统一调度、能用 `await` 收结果；
   跨进程互斥用 `lockFile(path)` / `unlockFile(path)`（Windows 独占打开、POSIX flock）。
-  `worker` 之间共享可变全局变量要自己加锁，三件套在 0.64.0 补上：
-  `lock()` + `lockAcquire` / `lockRelease`（非重入、校验持有者）、`atomic(n)` + `atomicAdd` / `atomicGet` / `atomicSet`、
-  `channel()` + `chanSend` / `chanRecv` / `chanTryRecv` / `chanClose` / `chanLen`（阻塞队列）。
-  子线程里抛的错误会回流到主线程的 `catch`（没在 `try` 里就照常打印并计入退出码）；
-  `workerWait(h, 毫秒)` 超时给 `nil`，`workerCancel(h)` 放弃等待（线程会自己跑完，C++ 不能硬杀）。
-- 图形窗口跨三个平台：Windows 走 GDI、Linux 走 X11（`dlopen`，缺库就安静降级）、
-  macOS 走 AppKit + CoreGraphics + CoreText（同样 `dlopen`，中文原生）。多行画布和 `winText` 的
-  字号参数三边一致。
+  `worker` 之间没有数据锁，可变全局变量各写各的，汇总要在主线程做。
 
 ## 许可
 

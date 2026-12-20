@@ -20,8 +20,6 @@ $doc = "func add(int a, int b) -> int { return a + b }`nint x = 1`nprint(x)`nint
 $arr = "array arr = {}`narr.`n"
 $bad = "int y = = 1`n"
 $fmtSrc = "int  a=1`n"
-# 折叠 / 类型提示专用：多行函数体 + var/:= 两种推断声明
-$foldDoc = "func f() {`n    var a = 1`n    var b = `"hi`"`n    c := true`n    return a`n}`n"
 # 库命名空间补全：文档放在 test/ 下，import "../lib/str.esc" 能找到 $Repo/lib/str.esc
 $libDoc = "import `"../lib/str.esc`" as s`ns.`n"
 $libUri = ([uri]((Join-Path $Repo 'test\_lspmod.esc'))).AbsoluteUri
@@ -45,11 +43,6 @@ $m += '{"jsonrpc":"2.0","id":12,"method":"textDocument/formatting","params":{"te
 $m += '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $libUri + '","languageId":"esc","version":1,"text":"' + (J $libDoc) + '"}}}'
 $m += '{"jsonrpc":"2.0","id":13,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $libUri + '"},"position":{"line":1,"character":2}}}'
 $m += '{"jsonrpc":"2.0","id":14,"method":"textDocument/completion","params":{"textDocument":{"uri":"' + $libUri + '"},"position":{"line":1,"character":0}}}'
-$m += '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///fold.esc","languageId":"esc","version":1,"text":"' + (J $foldDoc) + '"}}}'
-$m += '{"jsonrpc":"2.0","id":15,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":"file:///fold.esc"}}}'
-$m += '{"jsonrpc":"2.0","id":16,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///t.esc"}}}'
-$m += '{"jsonrpc":"2.0","id":17,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"file:///fold.esc"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}}}}'
-$m += '{"jsonrpc":"2.0","id":18,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///t.esc"},"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":5}},"context":{"diagnostics":[]}}}'
 $m += '{"jsonrpc":"2.0","id":9,"method":"shutdown","params":null}'
 $m += '{"jsonrpc":"2.0","method":"exit","params":null}'
 
@@ -95,16 +88,6 @@ Check '库名. 给出库里的 upper' ((ById 13) -match '"label":"upper"')
 Check '库名. 给出库里的 trim' ((ById 13) -match '"label":"trim"')
 Check '库名. 不带容器方法（push 不该出现）' (-not ((ById 13) -match '"label":"push"'))
 Check '补全里有 import 名 s' ((ById 14) -match '"label":"s","kind":9')
-Check 'capabilities 带 foldingRangeProvider' ((ById 1) -match '"foldingRangeProvider":true')
-Check 'capabilities 带 codeActionProvider' ((ById 1) -match '"codeActionProvider":true')
-Check 'capabilities 带 inlayHintProvider' ((ById 1) -match '"inlayHintProvider":true')
-Check 'capabilities 带 semanticTokensProvider' ((ById 1) -match '"semanticTokensProvider"' -and (ById 1) -match '"tokenTypes"')
-Check 'foldingRange 折出函数体' ((ById 15) -match '"startLine":0' -and (ById 15) -match '"kind":"region"')
-Check 'semanticTokens 有数据' ((ById 16) -match '"data":\[0,0,4,0,0')
-Check 'inlayHint 推出 int' ((ById 17) -match '"label":": int"')
-Check 'inlayHint 推出 string' ((ById 17) -match '"label":": string"')
-Check 'inlayHint 认出 := 的 bool' ((ById 17) -match '"label":": bool"')
-Check 'codeAction 给注释和删除两条' ((ById 18) -match '注释掉' -and (ById 18) -match '删除')
 Check 'shutdown 回 null' ((ById 9) -match 'null')
 
 Write-Host "LSP 冒烟：失败 $fail 项"

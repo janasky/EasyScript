@@ -435,7 +435,7 @@ static bool genNext(std::shared_ptr<GenState> gsp)
             return false;
         }
         g->mainFiber = g_curFiberHandle;
-        g->genFiber = escFiberCreate(4 * 1024 * 1024, genFiberProc, g);
+        g->genFiber = escFiberCreate(1024 * 1024, genFiberProc, g);
         if (!g->genFiber)
         {
             perr("cannot create generator fiber\n");
@@ -2827,7 +2827,7 @@ Variant Parser::invokeFuncValue(const Variant &fv, bool &ok)
         BoundMethodRT bm = g_boundMethods[nm];
         Variant *selfPtr = nullptr;
         if (bm.livePtr && bm.livePtr->tag == Variant::TAG_OBJ &&
-            objRef(bm.livePtr).type == bm.cls)
+            std::get<ObjT>(bm.livePtr->data).type == bm.cls)
             selfPtr = bm.livePtr;
         if (!selfPtr && bm.live)
         {
@@ -3452,14 +3452,14 @@ void Parser::parseFor()
             Variant cur = iterSrc;
             for (int guard = 0; guard < 8; ++guard)
             {
-                std::string ccls = objRef(cur).type;
+                std::string ccls = std::get<ObjT>(cur.data).type;
                 hold.push_back(std::make_shared<Variant>(cur));
                 Variant *self = hold.back().get();
                 std::vector<Variant> noArgs;
                 bool found = false;
                 Variant got = callMethodOn(ccls, "iter", self, noArgs, found, nullptr, nullptr);
                 if (!found) break;
-                if (got.tag == Variant::TAG_OBJ && objRef(got).type == ccls) break;   // 自返回：防死循环
+                if (got.tag == Variant::TAG_OBJ && std::get<ObjT>(got.data).type == ccls) break;   // 自返回：防死循环
                 cur = got;
                 if (cur.tag != Variant::TAG_OBJ) break;
             }
@@ -5666,7 +5666,7 @@ void Parser::parseStmt()
                         bool found2 = false;
                         std::vector<Variant> noArgs2;
                         callMethodOn(tn, "init", &self2, noArgs2, found2, nullptr);
-                        if (self2.tag == Variant::TAG_OBJ) o2 = objRef(self2);
+                        if (self2.tag == Variant::TAG_OBJ) o2 = std::get<ObjT>(self2.data);
                     }
                     if (g_exec) declareLocal(nm, Variant(o2));
                     return;
@@ -5697,9 +5697,9 @@ void Parser::parseStmt()
                 if (g_exec) perr("%s expects a %s value\n", nm.c_str(), tn.c_str());
                 return;
             }
-            if (!isA(objRef(v).type, tn))   // 子类可以当父类用
+            if (!isA(std::get<ObjT>(v.data).type, tn))   // 子类可以当父类用
             {
-                if (g_exec) perr("%s is %s, not %s\n", nm.c_str(), objRef(v).type.c_str(), tn.c_str());
+                if (g_exec) perr("%s is %s, not %s\n", nm.c_str(), std::get<ObjT>(v.data).type.c_str(), tn.c_str());
                 return;
             }
             if (g_exec) declareLocal(nm, v);
@@ -9268,7 +9268,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.64.0";
+static const char *ESC_VERSION = "0.63.0";
 
 static void printUsage()
 {

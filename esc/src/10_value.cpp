@@ -437,8 +437,6 @@ struct DictT : std::map<std::string, Variant>
 };
 
 // 结构体实例：类型名 + 一组字段（字段也按 dict 存，.字段 访问和 dict 同一套代码）
-// 和数组/字典一样挂着 shared_ptr：只有这样实例才进得了 GC 池，字段互相指成环
-// （a.b = c; c.a = b）才回收得掉；按值存 inside variant 时环永远断不开。
 struct ObjT {
     std::string type;
     DictT fields;
@@ -465,43 +463,13 @@ struct Variant {
     // 数组/字典挂 shared_ptr：Variant 之间一赋值就是共享同一份（引用语义），
     // 想要独立副本用 arrCopy / clone()。要拿真正的 vector/map 用 arrOf / dictOf。
     std::variant<std::monostate, long long, double, std::string,
-                 std::shared_ptr<ArrayT>, std::shared_ptr<DictT>, PtrT, std::shared_ptr<ObjT>,
+                 std::shared_ptr<ArrayT>, std::shared_ptr<DictT>, PtrT, ObjT,
                  std::shared_ptr<GenState>, std::shared_ptr<BigInt>,
                  std::shared_ptr<SetT>> data;
 
     enum TypeTag { TAG_NULL, TAG_INT, TAG_FLOAT, TAG_CHR, TAG_STR, TAG_ARRAY, TAG_DICT, TAG_FUNC, TAG_PTR, TAG_OBJ, TAG_GEN, TAG_BIG, TAG_DEC, TAG_SET } tag;
 
     Variant() : data(std::monostate{}), tag(TAG_NULL) {}
-
-    // 对象是「值语义」：拷贝一个 Variant 要拷出一份独立字段表，改副本不影响原件。
-    // 底层存的是 shared_ptr（为了能进 GC 池、能回收字段环），所以这里显式再拷一份。
-    // 注意：这条路只在 tag == TAG_OBJ 时走，热路径（for/while 里拷数字、字符串）
-    // 只多一次整数比较，不会掉性能。
-    // 复制对象时深拷一份字段表：make_shared 失败直接 terminate（noexcept 换来的
-    // 是 vector 重分配一律走移动，热路径才不会因为「可能抛异常」退化成拷贝）
-    void dupObj() noexcept
-    {
-        std::shared_ptr<ObjT> sp = std::make_shared<ObjT>(*std::get<std::shared_ptr<ObjT>>(data));
-        data = sp;
-        gcReg(sp, 4);
-    }
-    Variant(const Variant &o) noexcept
-        : data(o.data), tag(o.tag), isBool(o.isBool), isTuple(o.isTuple), decScale(o.decScale)
-    {
-        if (tag == TAG_OBJ) dupObj();
-    }
-    Variant &operator=(const Variant &o) noexcept
-    {
-        data = o.data;
-        tag = o.tag;
-        isBool = o.isBool;
-        isTuple = o.isTuple;
-        decScale = o.decScale;
-        if (tag == TAG_OBJ) dupObj();
-        return *this;
-    }
-    Variant(Variant &&o) noexcept = default;
-    Variant &operator=(Variant &&o) noexcept = default;
     Variant(long long v) : data(v), tag(TAG_INT) {}
     Variant(double v) : data(v), tag(TAG_FLOAT) {}
     Variant(char v) : data(std::string(1, v)), tag(TAG_CHR) {}   // chr 存「一个字符」
@@ -519,12 +487,7 @@ struct Variant {
         gcReg(sp, 2);
     }
     Variant(PtrT v) : data(std::move(v)), tag(TAG_PTR) {}
-    Variant(ObjT v) : data(std::monostate{}), tag(TAG_OBJ)
-    {
-        std::shared_ptr<ObjT> sp = std::make_shared<ObjT>(std::move(v));
-        data = sp;
-        gcReg(sp, 4);
-    }
+    Variant(ObjT v) : data(std::move(v)), tag(TAG_OBJ) {}
     Variant(SetT v) : data(std::monostate{}), tag(TAG_SET)
     {
         std::shared_ptr<SetT> sp = std::make_shared<SetT>(std::move(v));
@@ -640,10 +603,6 @@ inline void DictT::clear()
     std::map<std::string, Variant>::clear();
 }
 
-// 结构体实例在 variant 里挂 shared_ptr<ObjT>，取引用统一走这里
-inline ObjT &objRef(const Variant &v) { return *std::get<std::shared_ptr<ObjT>>(v.data); }
-inline ObjT &objRef(Variant *v) { return objRef(*v); }
-
 // ---- 引用环回收的实现 -------------------------------------------------
 std::vector<GcPoolEntry> &gcPool()
 {
@@ -661,8 +620,6 @@ static void gcChildPtrs(const Variant &v, std::vector<const void *> &out)
         out.push_back(std::get<std::shared_ptr<ArrayT>>(v.data).get());
     else if (v.tag == Variant::TAG_DICT)
         out.push_back(std::get<std::shared_ptr<DictT>>(v.data).get());
-    else if (v.tag == Variant::TAG_OBJ)
-        out.push_back(std::get<std::shared_ptr<ObjT>>(v.data).get());
     else if (v.tag == Variant::TAG_PTR)
     {
         const PtrT &p = std::get<PtrT>(v.data);
@@ -713,11 +670,6 @@ void gcCollect()
             SetT &s = *static_cast<SetT *>(holds[i].get());
             for (auto &kv : s) gcChildPtrs(kv.second, kids);
         }
-        else if (pool[i].kind == 4)
-        {
-            ObjT &o = *static_cast<ObjT *>(holds[i].get());
-            for (auto &kv : o.fields) gcChildPtrs(kv.second, kids);
-        }
         else
         {
             DictT &d = *static_cast<DictT *>(holds[i].get());
@@ -753,11 +705,6 @@ void gcCollect()
             SetT &s = *static_cast<SetT *>(holds[i].get());
             for (auto &kv : s) gcChildPtrs(kv.second, kids);
         }
-        else if (pool[i].kind == 4)
-        {
-            ObjT &o = *static_cast<ObjT *>(holds[i].get());
-            for (auto &kv : o.fields) gcChildPtrs(kv.second, kids);
-        }
         else
         {
             DictT &d = *static_cast<DictT *>(holds[i].get());
@@ -782,7 +729,6 @@ void gcCollect()
             freed++;
             if (pool[i].kind == 1) static_cast<ArrayT *>(holds[i].get())->clear();
             else if (pool[i].kind == 3) static_cast<SetT *>(holds[i].get())->clear();
-            else if (pool[i].kind == 4) static_cast<ObjT *>(holds[i].get())->fields.clear();
             else static_cast<DictT *>(holds[i].get())->clear();
         }
         else alive++;
@@ -863,7 +809,7 @@ Variant deepCopy(const Variant &v)
     }
     if (v.tag == Variant::TAG_OBJ)
     {
-        ObjT o = objRef(v);
+        ObjT o = std::get<ObjT>(v.data);
         for (auto &kv : o.fields) kv.second = deepCopy(kv.second);
         return Variant(std::move(o));
     }
@@ -1143,7 +1089,7 @@ std::string variantTypeName(const Variant &v)
         case Variant::TAG_PTR: return "ptr";
         case Variant::TAG_FUNC: return "func";
         case Variant::TAG_NULL: return "null";
-        case Variant::TAG_OBJ: return objRef(v).type;
+        case Variant::TAG_OBJ: return std::get<ObjT>(v.data).type;
         case Variant::TAG_GEN: return "gen";
         case Variant::TAG_DEC: return "decimal";
     }
@@ -2611,7 +2557,7 @@ static Variant *thisFieldSlot(const std::string &name)
             {
                 Variant *self = varSlot(x);
                 if (!self || self->tag != Variant::TAG_OBJ) return nullptr;
-                DictT &fs = objRef(self).fields;
+                DictT &fs = std::get<ObjT>(self->data).fields;
                 auto it = fs.find(name);
                 if (it == fs.end()) return nullptr;
                 return &it->second;
@@ -3280,7 +3226,7 @@ std::string toStr(const Variant &v)
         }
         case Variant::TAG_OBJ:
         {
-            const ObjT &o = objRef(v);
+            const ObjT &o = std::get<ObjT>(v.data);
             // 类里写了 func toString() -> str 就用它（print / str() / f"" / 拼字符串都吃）
             if (g_exec && !g_inToStr)
             {

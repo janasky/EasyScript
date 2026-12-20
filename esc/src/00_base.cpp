@@ -33,8 +33,6 @@
 #include <regex>
 #include <atomic>
 #include <mutex>
-#include <deque>
-#include <condition_variable>
 #ifndef ESC_WASM
 #include <thread>   // wasi-sysroot 的 libc++ 编的时候没开线程支持，<thread> 直接 #error
 #endif
@@ -346,7 +344,7 @@ bool g_trace = false;         // --trace：每条语句执行前打印位置
 bool g_covOn = false;
 std::map<std::string, std::set<int>> g_covAll;
 std::map<std::string, std::set<int>> g_covHit;
-thread_local int g_errorCount = 0;   // 本次运行累计报错条数，决定进程退出码（worker 各线程各算，错了靠 hasErr 回流）
+int g_errorCount = 0;         // 本次运行累计报错条数，决定进程退出码
 // 同一个位置同一条消息只打一遍：循环体里写错一行，以前会刷几十万条、
 // 控制台直接卡死（实测 30 万次循环喷出 46 MB 文本）。重复的只计数，末尾合并成一行。
 static std::set<std::string> g_errSeenKeys;
