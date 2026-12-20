@@ -3803,6 +3803,10 @@ struct CGSizeX { double width, height; };
 struct CGRectX { CGPointX origin; CGSizeX size; };
 struct CGAffineX { double a, b, c, d, tx, ty; };
 
+// 前置声明：open() 的失败路径要先把已开的资源关掉，而 close() 的定义在后面。
+// 少了这行，`close()` 在命名空间里找不到 → 退回全局 `::close(int)` → 报 no matching function。
+void close();
+
 static void (*p_msgSend)() = nullptr;
 static SELT (*p_sel_registerName)(const char *) = nullptr;
 static idT (*p_objc_getClass)(const char *) = nullptr;
@@ -4615,6 +4619,7 @@ struct WorkerSlot
     std::string errMsg;
     Variant errVal;
 };
+static std::atomic<int> g_liveWorkers{0};   // 还在跑的 worker 数（detach 的线程，退出时要等/躲）
 static std::mutex g_workerMutex;
 static std::map<int, std::shared_ptr<WorkerSlot>> g_workers;
 static int g_workerNext = 1;
@@ -4847,6 +4852,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             g_workers[wid] = slot;
         }
         std::thread th([wname, wargs, slot]() {
+            g_liveWorkers.fetch_add(1);
             g_exec = true;          // 新线程有自己的副本，本来就默认 true，写一遍更稳
             g_errorCount = 0;       // 错误计数各线程各算，出没出错靠 slot->hasErr 回流
             bool found = false;
@@ -4881,6 +4887,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
                 slot->errType = "str";
             }
             slot->done.store(true);
+            g_liveWorkers.fetch_sub(1);
         });
         th.detach();
         return Variant((long long)wid);

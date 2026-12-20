@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.64.0`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.64.1`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -35,7 +35,7 @@ Windows 用 `build.ps1` 编译（MinGW g++，发版参数 `-std=c++17 -O2 -s -st
 把 g++ 所在目录加到 PATH 就能直接双击运行。也可以直接跑 `esc\build.bat`（等于 `build.ps1 -Release -Test`）。
 
 **为什么分两档**：同一份 30k 行源码，`-O2` 要 5～6 分钟、`-O1` 只要 30 秒，差 10 倍以上，迭代时全花在等编译器上。
-`-Fast` 产物会把自己标成 `0.64.0 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
+`-Fast` 产物会把自己标成 `0.64.1 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
 
 ```bat
 .\run_all.ps1                   :: 232 个用例，4 路并行，6 秒
@@ -3604,7 +3604,7 @@ code --install-extension vscode-esc\esc-0.9.7.vsix
   `thread("脚本.esc")` 起独立进程（0.45.0，进程间共享状态得走文件或 stdout）；
   `async func` 也是独立进程，但由解释器统一调度、能用 `await` 收结果；
   跨进程互斥用 `lockFile(path)` / `unlockFile(path)`（Windows 独占打开、POSIX flock）。
-  `worker` 之间共享可变全局变量要自己加锁，三件套在 0.64.0 补上：
+  `worker` 之间共享可变全局变量要自己加锁，三件套在 0.64.1 补上：
   `lock()` + `lockAcquire` / `lockRelease`（非重入、校验持有者）、`atomic(n)` + `atomicAdd` / `atomicGet` / `atomicSet`、
   `channel()` + `chanSend` / `chanRecv` / `chanTryRecv` / `chanClose` / `chanLen`（阻塞队列）。
   子线程里抛的错误会回流到主线程的 `catch`（没在 `try` 里就照常打印并计入退出码）；

@@ -2687,13 +2687,31 @@ static void *escRunThread(void *p)
     return 0;
 }
 
+// 退出前的收尾：worker 是 detach 出去的，主线程先走会把它们脚下的静态对象拆掉
+// （源码池、函数表、GC 池），detach 的 lambda 再摸一下就是 SIGSEGV（Linux 上实测必崩）。
+// 先等它们自己收尾（最多 1 秒），等不完就直接 _Exit —— 不做静态析构，整个进程一起收走。
+static int escExitCode(int rc)
+{
+#ifndef ESC_WASM
+    for (int guard = 0; guard < 200 && g_liveWorkers.load() > 0; guard++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if (g_liveWorkers.load() > 0)
+    {
+        fflush(stdout);
+        fflush(stderr);
+        std::_Exit(rc);
+    }
+#endif
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
 #ifdef ESC_WASM
     // 浏览器里没有线程/大栈那套：直接在当前栈上跑（playground 的脚本都是小脚本）
     int rc0 = escMain(argc, argv);
     dap::finish(rc0);
-    return rc0;
+    return escExitCode(rc0);
 #elif defined(_WIN32)
     EscRunCtx ctx{argc, argv, 0};
     void *h = CreateThread(nullptr, 256ull * 1024ull * 1024ull, escRunThread, &ctx, 0, nullptr);
@@ -2702,7 +2720,7 @@ int main(int argc, char **argv)
         WaitForSingleObject(h, 0xFFFFFFFFu);
         CloseHandle(h);
         dap::finish(ctx.rc);
-        return ctx.rc;
+        return escExitCode(ctx.rc);
     }
 #else
     EscRunCtx ctx{argc, argv, 0};
@@ -2729,12 +2747,12 @@ int main(int argc, char **argv)
     {
         pthread_join(th, nullptr);
         dap::finish(ctx.rc);
-        return ctx.rc;
+        return escExitCode(ctx.rc);
     }
 #endif
     int rc = escMain(argc, argv);
     dap::finish(rc);
-    return rc;
+    return escExitCode(rc);
 }
 
 #ifdef ESC_WASM

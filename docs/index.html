@@ -222,7 +222,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.64.0</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.64.1</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -242,7 +242,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.64.0-win64.zip">下载 esc-0.64.0-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.64.1-win64.zip">下载 esc-0.64.1-win64.zip</a>
       <a class="btn btn-ghost" href="playground.html">在线试玩（不用下载）</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
@@ -327,10 +327,10 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>0.59.0：十项新东西</h4><p><span><code>set({1,2,2})</code> 集合（add/has/remove/union/inter/diff/join/map/filter/sort）；<code>catch e when 条件</code> 条件捕获；<code>f()?</code> 遇 null 直接返回；<code>deepCopy(v)</code> 深拷贝；<code>x := 1</code> 短声明；<code>v!.len()</code> 非空断言；<code>spawn(cmd)</code> / <code>execOut(cmd)</code> 子进程；<code>esc --watch</code> 改文件自动重跑；<code>esc test</code> 内置测试运行器（<code>*_error.esc</code> 当负例）；REPL 多行续行 + <code>~/.esc_history</code> 历史 + <code>:history</code> / <code>:!n</code>。顺手修掉「<code>try</code> 在循环里第二轮起 token 错位」和「行首块注释把整行语句吞掉」两个老 bug。扩展同步 0.9.30。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.58.3：array += 标量</h4><p><span>修掉 <code>array&lt;int&gt; a = [1]</code> 之后 <code>a += 2</code> 把 <code>a</code> 静默变成字符串的老 bug（原来落到「任一操作数是数组就 <code>toStr</code> 拼接」，结果是 <code>str</code>、内容 <code>"[1]2"</code>）。现在左操作数是数组、右边不是数组时按追加一个元素处理：<code>[1] + 2</code> → <code>[1, 2]</code>，<code>array + array</code> 仍是拼接，<code>"a" + [1]</code> 仍是 <code>"a[1]"</code>。扩展同步 0.9.29。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.58.2：六项语法糖</h4><p><span><code>[1, 2, 3]</code> / <code>[]</code> 和花括号等价，字典也能写 <code>["a": 1]</code>，顺带得到 <code>[x * 2 for x in xs]</code> 与 <code>[k: v for k, v in d]</code> 两种推导式；函数体只写一个表达式时省掉花括号（<code>func dbl(int x) -&gt; int x * 2</code>，lambda 也行）；<code>{name, age} = p</code> 按字段解构类实例，<code>{name: nm}</code> 换名字；<code>func (array&lt;int&gt; xs) total()</code> 给已有类型加方法（<code>array</code>/<code>dict</code>/<code>str</code>/类名都行）；<code>switch x {</code> 不用括号。顺手修掉 <code>--fmt</code> 把 <code>["x":1]</code> 留成紧凑写法的问题。扩展 0.9.28。</span></p></div>
-    <div class="card"><span class="tag">并行</span><h4>0.64.0：worker 的三套同步原语</h4><p><span><code>lock()</code> + <code>lockAcquire</code> / <code>lockRelease</code>（非重入，跨线程释放会报错）、<code>atomic(n)</code> + <code>atomicAdd</code> / <code>atomicGet</code> / <code>atomicSet</code>、<code>channel()</code> + <code>chanSend</code> / <code>chanRecv</code> / <code>chanTryRecv</code> / <code>chanClose</code> / <code>chanLen</code>。子线程里的运行时错误不再带走进程，会回流到主线程的 <code>catch</code>；<code>workerWait(h, 毫秒)</code> 超时给 <code>nil</code>，<code>workerCancel(h)</code> 放弃等待（线程自己跑完，C++ 不能硬杀）。四个 worker 各 <code>atomicAdd</code> 一万次，实测恰好 40000，不再丢更新。</span></p></div>
-    <div class="card"><span class="tag">内存</span><h4>0.64.0：类实例的字段环能回收了</h4><p><span><code>ObjT</code> 以前按值塞在 <code>Variant</code> 里，两个对象互指（<code>a.next = b; b.next = a</code>）永远回收不掉。现在内部挂 <code>shared_ptr</code> 并登记进 GC 池参与可达性分析，<strong>对外仍是值语义</strong>（<code>var d2 = d</code> 拷一份独立字段表）。两万个互指对象跑完 <code>gc()</code> 存活数为 6。生成器 fiber 栈同时从 1 MB 提到 4 MB，深递归生成器不再撞栈。</span></p></div>
-    <div class="card"><span class="tag">平台</span><h4>0.64.0：macOS 上有真窗口了</h4><p><span>以前 <code>winOpen</code> / <code>winText</code> 这些在 macOS 上是空壳，现在走 AppKit（<code>NSWindow</code> + <code>NSImageView</code>）画位图，几何用 CoreGraphics、文字用 CoreText，中文原生渲染。三平台一致：Windows 走 GDI、Linux 走 X11、macOS 走 AppKit，全部运行期 <code>dlopen</code>，编译命令还是 <code>g++ esc/esc.cpp</code> 一条，缺库就安静降级。<code>lib/window.esc</code> 和 <code>lib/game.esc</code> 一个字没改。</span></p></div>
-    <div class="card"><span class="tag">编辑器</span><h4>0.64.0：LSP 再补四项</h4><p><span>折叠（<code>{ }</code> 块、连续注释、连续 <code>import</code>）、语义高亮（关键字/注释/字符串/数字/函数/类型/变量七类，字符串里的 <code>#</code> 不当注释）、类型提示（<code>var x = 1</code>、<code>x := true</code> 后面贴 <code>: int</code> / <code>: bool</code>，函数调用按返回类型标）、快速修复（注释掉本行 / 删除本行）。LSP 冒烟从 28 项加到 38 项。</span></p></div>
+    <div class="card"><span class="tag">并行</span><h4>0.64.1：worker 的三套同步原语</h4><p><span><code>lock()</code> + <code>lockAcquire</code> / <code>lockRelease</code>（非重入，跨线程释放会报错）、<code>atomic(n)</code> + <code>atomicAdd</code> / <code>atomicGet</code> / <code>atomicSet</code>、<code>channel()</code> + <code>chanSend</code> / <code>chanRecv</code> / <code>chanTryRecv</code> / <code>chanClose</code> / <code>chanLen</code>。子线程里的运行时错误不再带走进程，会回流到主线程的 <code>catch</code>；<code>workerWait(h, 毫秒)</code> 超时给 <code>nil</code>，<code>workerCancel(h)</code> 放弃等待（线程自己跑完，C++ 不能硬杀）。四个 worker 各 <code>atomicAdd</code> 一万次，实测恰好 40000，不再丢更新。</span></p></div>
+    <div class="card"><span class="tag">内存</span><h4>0.64.1：类实例的字段环能回收了</h4><p><span><code>ObjT</code> 以前按值塞在 <code>Variant</code> 里，两个对象互指（<code>a.next = b; b.next = a</code>）永远回收不掉。现在内部挂 <code>shared_ptr</code> 并登记进 GC 池参与可达性分析，<strong>对外仍是值语义</strong>（<code>var d2 = d</code> 拷一份独立字段表）。两万个互指对象跑完 <code>gc()</code> 存活数为 6。生成器 fiber 栈同时从 1 MB 提到 4 MB，深递归生成器不再撞栈。</span></p></div>
+    <div class="card"><span class="tag">平台</span><h4>0.64.1：macOS 上有真窗口了</h4><p><span>以前 <code>winOpen</code> / <code>winText</code> 这些在 macOS 上是空壳，现在走 AppKit（<code>NSWindow</code> + <code>NSImageView</code>）画位图，几何用 CoreGraphics、文字用 CoreText，中文原生渲染。三平台一致：Windows 走 GDI、Linux 走 X11、macOS 走 AppKit，全部运行期 <code>dlopen</code>，编译命令还是 <code>g++ esc/esc.cpp</code> 一条，缺库就安静降级。<code>lib/window.esc</code> 和 <code>lib/game.esc</code> 一个字没改。</span></p></div>
+    <div class="card"><span class="tag">编辑器</span><h4>0.64.1：LSP 再补四项</h4><p><span>折叠（<code>{ }</code> 块、连续注释、连续 <code>import</code>）、语义高亮（关键字/注释/字符串/数字/函数/类型/变量七类，字符串里的 <code>#</code> 不当注释）、类型提示（<code>var x = 1</code>、<code>x := true</code> 后面贴 <code>: int</code> / <code>: bool</code>，函数调用按返回类型标）、快速修复（注释掉本行 / 删除本行）。LSP 冒烟从 28 项加到 38 项。</span></p></div>
     <div class="card"><span class="tag">并行</span><h4>0.63.0：worker 真线程</h4><p><span><code>worker("函数名", 参数…)</code> 在本进程里开 <code>std::thread</code>，共享函数表和类表但不用重新解析脚本；<code>workerReady</code> / <code>workerWait</code> / <code>workerResult</code> 三个配套。执行栈（帧、<code>g_flow</code>、<code>goto</code> 块栈、GC 池、源码池，共 27 个）全部 <code>thread_local</code>。实测本机 2 线程 1.46×，4 线程受 15W 功耗墙限制收益回落。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.58.1：label / goto 与 defer 块</h4><p><span><code>label 名字:</code> 放落点，<code>goto 名字</code> 跳过去——同一块或外层块都行（在 if / while 体里往外跳可以，跳进内层块、跨函数跳会报错）。顺手修掉 <code>defer { ... }</code> 在函数里被跑两次的老 bug，并把 <code>while</code> 第一轮改成和后面每轮同一条路径，第一轮里的 goto 也落得住。扩展 0.9.27 同步补全与高亮。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.58.0：any 动态类型</h4><p><span><code>any</code> 既能当声明（等价 <code>var</code>，允许换类型），又能写在 <code>var</code> 写不了的地方：参数 <code>func id(any v)</code>、返回 <code>-&gt; any</code>、泛型实参 <code>array&lt;any&gt;</code> / <code>dict&lt;str, any&gt;</code>。配上 <code>type(x)</code>（早就有了，返回 <code>int</code>/<code>str</code>/<code>array</code>/类名…）就是一套完整动态写法：<code>switch (type(v)) { case "int": … }</code>。扩展同步到 0.9.26（<code>any</code> 进补全与高亮）。</span></p></div>
@@ -553,11 +553,11 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>esc-0.64.0-win64.zip</h3>
+      <h3>esc-0.64.1-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.64.0-win64.zip">下载 zip</a>
-        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.64.0" target="_blank" rel="noopener">Release 说明</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.64.1-win64.zip">下载 zip</a>
+        <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.64.1" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>
       <div class="meta">

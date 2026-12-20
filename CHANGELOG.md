@@ -2,6 +2,56 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.64.1 — 2026-12-20
+
+**0.64.0 推上去 CI 全红，三个真 bug**
+
+### 1. Linux 上 `workerCancel` 之后进程 SIGSEGV（必崩）
+
+`test/worker_sync.esc` 在 Ubuntu 22.04 上跑 8 次、8 次 `rc=139`，输出全空。
+
+根因：worker 线程是 `detach` 出去的，主线程先返回就把静态对象（源码池、函数表、GC 池）拆了，detached 线程还在 `slow(20000)` 里循环，摸一下就段错误。Windows 上没暴露是因为进程结束时收得更干脆，线程还没来得及踩。
+
+```esc
+var hx = worker("slow", 20000)
+print("cancel=" + str(workerCancel(hx)))
+print("after cancel=" + str(workerWait(hx)))
+# Linux 0.64.0：这两行打印完就 SIGSEGV
+```
+
+修法：加 `g_liveWorkers` 计数（线程起手 +1、收工 -1，跟槽位生命周期无关，所以 cancel 之后也算得到）。退出前最多等 1 秒；还有线程在跑就 `std::_Exit(rc)` —— 跳过静态析构，整个进程一起收走，先 `fflush` 保住输出。
+
+云主机 Ubuntu 22.04 / g++ 11.4 实测：`worker_sync` 连跑 15 次 `rc=0`、输出逐字节等于基线；`worker_basic` 20 次 0 不一致；`run_all.sh` **233 / 233**。
+
+### 2. macOS 编译不过
+
+```
+20_lexer.cpp:1761: error: use of undeclared identifier 'LOCK_EX'
+20_lexer.cpp:1761: error: use of undeclared identifier 'LOCK_NB'
+20_lexer.cpp:1789: error: use of undeclared identifier 'LOCK_UN'
+20_lexer.cpp:4052: error: no matching function for call to 'close'
+```
+
+- `LOCK_*`：新 SDK 的 `<sys/file.h>` 肯给 `flock` 声明、不肯给这三个宏。三平台值一样，缺就自己补（`0x02 / 0x04 / 0x08`）。
+- `close()`：`escgui` 里的 `close()` 定义写在 `open()` 后面，普通函数不后置可见 → 名字查找落到全局 `::close(int)` → 参数不匹配。补一行前置声明。
+
+本地没有 macOS，这两个错误是照 CI 报错点对点改的；`build.sh` 的编译命令没动，还是 `g++ esc/esc.cpp -std=c++17 -O2 -pthread`。
+
+### 3. CI 挂了的时候把实际输出存下来
+
+`run_all` 的 DIFF 详情写在 `_run/`，但日志里只有一行 `[DIFF] xxx`，翻不到 actual。三个平台的 job 各加一步 `if: failure()` 上传 `_run/` 为 artifact。
+
+### 校验
+
+| 项 | 结果 |
+| --- | --- |
+| Windows 用例 | 233 / 233 |
+| Ubuntu 22.04 用例 | 233 / 233 |
+| `worker_sync` 连跑 | 15 / 15 一致（rc=0） |
+| `worker_basic` 连跑 | 20 / 20 一致 |
+| CLI / IR / DAP / LSP / 补全 | 33 / 8 / 20 / 38 / 127，全 0 失败 |
+| `bench/loop.esc` | 97 ms（护栏 500 ms） |
+
 ## 0.64.0 — 2026-12-20
 
 **上一轮盘出来的八项短板，一次补齐**

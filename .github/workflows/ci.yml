@@ -47,6 +47,15 @@ jobs:
           ./run_all.ps1
           if ($LASTEXITCODE -ne 0) { throw "有用例没过，看上面的输出" }
 
+      # 用例挂了的时候把 _run/ 存下来：那里有每条的 actual 输出，比在日志里翻半天快
+      - name: 失败时存下实际输出
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: esc-run-windows
+          path: _run/
+          if-no-files-found: ignore
+
       - name: 扩展单测
         shell: pwsh
         working-directory: vscode-esc
@@ -130,6 +139,15 @@ jobs:
       - name: 全量用例
         run: bash run_all.sh
 
+      # 用例挂了的时候把 _run/ 存下来：那里有每条的 actual 输出，比在日志里翻半天快
+      - name: 失败时存下实际输出
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: esc-run-${{ matrix.os }}
+          path: _run/
+          if-no-files-found: ignore
+
       - name: IR 往返自检（源码 / 字节码 / 打包 exe）
         run: bash esc/test_ir.sh
 
@@ -184,6 +202,15 @@ jobs:
 
       - name: 全量用例
         run: bash run_all.sh
+
+      # 用例挂了的时候把 _run/ 存下来：那里有每条的 actual 输出，比在日志里翻半天快
+      - name: 失败时存下实际输出
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: esc-run-${{ matrix.os }}
+          path: _run/
+          if-no-files-found: ignore
 
       - name: IR 往返自检（源码 / 字节码 / 打包 exe）
         run: bash esc/test_ir.sh

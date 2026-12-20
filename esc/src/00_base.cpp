@@ -92,6 +92,13 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/file.h>     // flock：不可移植到别的头，Linux 上不 include 就只剩 struct flock
+// LOCK_* 在不同 SDK 里位置会漂（macOS 26 的 sys/file.h 只肯给 flock 声明、不给宏），
+// 值三平台一致，缺就自己补，省得为一个常量再条件编译一层。
+#ifndef LOCK_EX
+#define LOCK_EX 0x02
+#define LOCK_NB 0x04
+#define LOCK_UN 0x08
+#endif
 #include <errno.h>
 #endif
 #ifdef __APPLE__
