@@ -44,8 +44,18 @@ jobs:
       - name: 全量用例
         shell: pwsh
         run: |
-          ./run_all.ps1
-          if ($LASTEXITCODE -ne 0) { throw "有用例没过，看上面的输出" }
+          ./run_all.ps1 2>&1 | Tee-Object -FilePath run_all.log | Out-Host
+          if ($LASTEXITCODE -ne 0) {
+            # 日志只有登录才能看，把失败详情抄进 Summary（公开页面），排查不用 token
+            $log = Get-Content run_all.log
+            $hit = 0..($log.Count - 1) | Where-Object { $log[$_] -match 'DIFF|CRASH|TIMEOUT' } | Select-Object -First 4
+            $snip = foreach ($i in $hit) { $log[$i..([Math]::Min($i + 10, $log.Count - 1))] }
+            Add-Content $env:GITHUB_STEP_SUMMARY "### 用例失败"
+            Add-Content $env:GITHUB_STEP_SUMMARY '```'
+            Add-Content $env:GITHUB_STEP_SUMMARY ($snip -join "`n")
+            Add-Content $env:GITHUB_STEP_SUMMARY '```'
+            throw "有用例没过，看上面的输出"
+          }
 
       # 用例挂了的时候把 _run/ 存下来：那里有每条的 actual 输出，比在日志里翻半天快
       - name: 失败时存下实际输出
@@ -133,11 +143,22 @@ jobs:
 
       - name: 编译 esc
         run: |
-          g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread
+          if ! g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread > build.log 2>&1; then
+            # 编译器报错只有日志里有（要登录才看得到），尾部抄进 Summary —— 公开页面，排查不用 token
+            { echo '### 编译失败'; echo '```'; tail -80 build.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            tail -80 build.log
+            exit 1
+          fi
           ./esc/esc -v
 
       - name: 全量用例
-        run: bash run_all.sh
+        run: |
+          if ! bash run_all.sh > run_all.log 2>&1; then
+            { echo '### 用例失败'; echo '```'; grep -B2 -A10 -E 'DIFF|CRASH|TIMEOUT' run_all.log | head -80; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            tail -40 run_all.log
+            exit 1
+          fi
+          tail -3 run_all.log
 
       # 用例挂了的时候把 _run/ 存下来：那里有每条的 actual 输出，比在日志里翻半天快
       - name: 失败时存下实际输出
@@ -197,11 +218,22 @@ jobs:
 
       - name: 编译 esc
         run: |
-          g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread
+          if ! g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread > build.log 2>&1; then
+            # 编译器报错只有日志里有（要登录才看得到），尾部抄进 Summary —— 公开页面，排查不用 token
+            { echo '### 编译失败'; echo '```'; tail -80 build.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            tail -80 build.log
+            exit 1
+          fi
           ./esc/esc -v
 
       - name: 全量用例
-        run: bash run_all.sh
+        run: |
+          if ! bash run_all.sh > run_all.log 2>&1; then
+            { echo '### 用例失败'; echo '```'; grep -B2 -A10 -E 'DIFF|CRASH|TIMEOUT' run_all.log | head -80; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            tail -40 run_all.log
+            exit 1
+          fi
+          tail -3 run_all.log
 
       # 用例挂了的时候把 _run/ 存下来：那里有每条的 actual 输出，比在日志里翻半天快
       - name: 失败时存下实际输出
