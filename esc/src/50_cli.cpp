@@ -2,6 +2,14 @@
 // 极简 JSON-RPC over stdio：initialize / 文档同步 / completion / hover，
 // 诊断直接起一个自己的 --diagnose 子进程来做，保证和命令行报的错一模一样。
 // 一个进程只服务一个编辑器窗口，吃不掉 UI 线程，也不需要额外依赖。
+
+// -Fast 构建（-O1，只给迭代验证用）在版本号后面带个标记，release.ps1 会拒收这种产物
+#ifdef ESC_FAST_BUILD
+static const std::string ESC_VERSTR_S = std::string(ESC_VERSION) + " (dev-fast)";
+#else
+static const std::string ESC_VERSTR_S = ESC_VERSION;
+#endif
+#define ESC_VERSTR ESC_VERSTR_S.c_str()
 namespace lsp
 {
 struct JVal;
@@ -1670,7 +1678,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
     {
         std::string a = argv[i];
         if (a == "--help" || a == "-h" || a == "/?") { printUsage(); return 0; }
-        if (a == "--version" || a == "-v") { printf("EasyScript %s\n", ESC_VERSION); return 0; }
+        if (a == "--version" || a == "-v") { printf("EasyScript %s\n", ESC_VERSTR); return 0; }
         if (a == "--add")
         {
             if (i + 1 >= argc) { printf("用法： esc --add owner/repo[@tag]\n"); return 2; }
@@ -1800,7 +1808,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
             printf("用法： esc --watch <脚本.esc>  |  esc --doc <脚本.esc>\n");
             return 2;
         }
-        printf("EasyScript %s  ·  交互模式（:help 看命令，exit 退出）\n", ESC_VERSION);
+        printf("EasyScript %s  ·  交互模式（:help 看命令，exit 退出）\n", ESC_VERSTR);
         // 交互模式：作用域和函数表都留着；未闭合的 { ( [ 和行尾 ':' 会自动续行
         std::string pending;
         std::string carry;
@@ -1906,7 +1914,7 @@ bool doLsp = false;     // --lsp：以语言服务器方式跑（stdio JSON-RPC�
                     fflush(stdout);
                     continue;
                 }
-                if (cmd == "version" || cmd == "v") { printf("EasyScript %s\n", ESC_VERSION); continue; }
+                if (cmd == "version" || cmd == "v") { printf("EasyScript %s\n", ESC_VERSTR); continue; }
                 if (cmd == "funcs" || cmd == "f") { replListFuncs(); continue; }
                 if (cmd == "history" || cmd == "hist")
                 {

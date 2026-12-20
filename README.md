@@ -23,17 +23,28 @@ print(f"平均 {avg}, 根号 16 = {m.sqrt(16.0)}")
 ## 快速开始
 
 ```bat
-esc\build.bat                       :: 编译 esc\esc.exe，完了自动跑一遍回归测试
+.\build.ps1                         :: 迭代编译（-O1，约 30 秒）→ esc\esc.exe
+.\build.ps1 -Test                   :: 编完直接跑回归
+.\build.ps1 -Release                :: 发版编译（-O2 -s -static，约 6 分钟）
 esc\esc.exe test\hello.esc      :: 跑一个脚本
 esc\esc.exe --check test\if.esc :: 只查语法
 esc\esc.exe                          :: 不带参数 → 交互模式，一行一条语句，exit 退出
 ```
 
-Windows 用 `esc\build.bat` 编译（MinGW g++，`-std=c++17 -O2 -static -static-libgcc -static-libstdc++`），
-把 g++ 所在目录加到 PATH 就能直接双击运行。
+Windows 用 `build.ps1` 编译（MinGW g++，发版参数 `-std=c++17 -O2 -s -static -static-libgcc -static-libstdc++`），
+把 g++ 所在目录加到 PATH 就能直接双击运行。也可以直接跑 `esc\build.bat`（等于 `build.ps1 -Release -Test`）。
+
+**为什么分两档**：同一份 30k 行源码，`-O2` 要 5～6 分钟、`-O1` 只要 30 秒，差 10 倍以上，迭代时全花在等编译器上。
+`-Fast` 产物会把自己标成 `0.63.0 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
+
+```bat
+.\run_all.ps1                   :: 232 个用例，4 路并行，6 秒
+.\run_all.ps1 -Jobs 1           :: 串行复核（有共享临时文件的用例）
+.\run_all.ps1 -Filter worker    :: 只跑文件名匹配的用例，改一个特性时用
+```
 
 Linux / macOS 用 `esc/build.sh`（或手动 `g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread`），
-回归换成 `./run_all.sh`。两个平台跑同一套 186 个用例，CI 里 Windows 和 Ubuntu 都过。
+回归换成 `./run_all.sh`。两个平台跑同一套用例，CI 里 Windows 和 Ubuntu 都过。
 
 加 `-static` 是必须的：不加的话 esc.exe 会依赖 mingw 的 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，
 在 PATH 里没有 `mingw64\bin` 的终端里运行会以 `0xC0000135`（找不到 DLL）**静默退出**，一个字都不打印，很容易误判成"终端坏了"。
@@ -163,6 +174,7 @@ line 1:41: error: package not installed: mylib (install it with: esc --add owner
 ```
 EasyScript/
 ├─ esc/            解释器：esc.cpp（unity build 入口）+ src/ 下 6 个分片、build.bat、生成的 esc.exe、assoc.bat（关联 .esc）
+├─ build.ps1       构建脚本：默认 -Fast（-O1，30 秒）；-Release 走 -O2（6 分钟，发版用）
 │  └─ src/         00_base（头文件/诊断/Token）、10_value（Variant/BigInt/GC/帧/类类型）、20_lexer、30_parser、40_runtime（执行/内置/包）、50_cli（LSP/命令行）
 ├─ tools/          merge-esc.ps1（把 6 个分片合并回单文件，zip 里带的就是合并版）
 ├─ lib/            38 个纯 .esc 标准库模块 + README（模块清单和写库注意事项）

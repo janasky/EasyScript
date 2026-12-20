@@ -2,7 +2,14 @@
 #   - 文件名以 _error.esc 结尾 = 负例：必须报错（输出含 error:），不建基线
 #   - 其余 = 正常用例：必须零 error:，有 baseline 则逐字比对
 #   - -WriteBaseline：把正常用例的当前输出写入 test\baseline\
-param([int]$TimeoutSec = 5, [switch]$WriteBaseline)
+#   - -Filter <正则>：只跑文件名匹配的用例，改一个特性时不用等全量
+#   - -Jobs N：并行跑 N 个用例（默认 min(4, 核数)；有共享临时文件的用例请用 -Jobs 1 复核）
+param(
+    [int]$TimeoutSec = 5,
+    [switch]$WriteBaseline,
+    [string]$Filter = '',
+    [int]$Jobs = [Math]::Min(4, [Environment]::ProcessorCount)
+)
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Esc  = Join-Path $Root 'esc\esc.exe'
@@ -10,7 +17,7 @@ $TestDir = Join-Path $Root 'test'
 $OutDir  = Join-Path $Root '_run'
 $BaseDir = Join-Path $TestDir 'baseline'
 
-if (-not (Test-Path $Esc)) { Write-Host "[x] esc.exe not found, run esc\build.bat first"; exit 1 }
+if (-not (Test-Path $Esc)) { Write-Host "[x] esc.exe not found, run .\build.ps1 first"; exit 1 }
 if ($WriteBaseline -and -not (Test-Path $BaseDir)) { New-Item -ItemType Directory -Path $BaseDir | Out-Null }
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Path $OutDir | Out-Null
@@ -21,19 +28,18 @@ $NoBaseline = @('libmodules', 'sysbuiltin')
 # 性能类用例本来就跑得久，给它单独放宽超时（普通用例仍按 $TimeoutSec，卡死能快速发现）
 $SlowSec = @{ 'perf' = 30 }
 
-$total = 0
-$pass = 0
-$negs = 0
-$failed = @()
+$files = @(Get-ChildItem (Join-Path $TestDir '*.esc') | Sort-Object Name)
+if ($Filter) { $files = @($files | Where-Object { $_.Name -match $Filter }) }
+if ($files.Count -eq 0) { Write-Host "[x] 没有匹配 -Filter '$Filter' 的用例"; exit 1 }
 
-foreach ($f in Get-ChildItem (Join-Path $TestDir '*.esc') | Sort-Object Name) {
-    $total++
+# 一个用例的判定：起进程 → 收 stdout+stderr → 按负例/基线判 PASS
+$jobResults = $files | ForEach-Object -Parallel {
+    $f = $_
     $isNeg = $f.BaseName -match '_error$'
-    if ($isNeg) { $negs++ }
-    $out = Join-Path $OutDir ($f.BaseName + '.txt')
+    $out = Join-Path $using:OutDir ($f.BaseName + '.txt')
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Esc
+    $psi.FileName = $using:Esc
     $psi.Arguments = '"' + $f.FullName + '"'
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
@@ -42,12 +48,13 @@ foreach ($f in Get-ChildItem (Join-Path $TestDir '*.esc') | Sort-Object Name) {
     $psi.CreateNoWindow = $true
     $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
     $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-    $psi.WorkingDirectory = $TestDir
+    $psi.WorkingDirectory = $using:TestDir
 
     $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.StandardInput.Close()          # 需要输入的程序直接读到 EOF
-    $limit = $TimeoutSec
-    if ($SlowSec.ContainsKey($f.BaseName)) { $limit = $SlowSec[$f.BaseName] }
+    $slow = $using:SlowSec
+    $limit = $using:TimeoutSec
+    if ($slow.ContainsKey($f.BaseName)) { $limit = $slow[$f.BaseName] }
     $ok = $proc.WaitForExit($limit * 1000)
     if (-not $ok) {
         try { $proc.Kill() } catch { }
@@ -59,14 +66,14 @@ foreach ($f in Get-ChildItem (Join-Path $TestDir '*.esc') | Sort-Object Name) {
         $text = $o + $e
         $hasErr = $text -match 'error:'
         if ($isNeg) {
-            # 负例：必须真的报错
             if ($hasErr) { $status = 'PASS' } else { $status = 'FAIL' }
         } else {
             if ($hasErr) { $status = 'FAIL' } else { $status = 'PASS' }
-            $baseFile = Join-Path $BaseDir ($f.BaseName + '.txt')
-            if ($NoBaseline -contains $f.BaseName) {
+            $baseFile = Join-Path $using:BaseDir ($f.BaseName + '.txt')
+            $noBase = $using:NoBaseline
+            if ($noBase -contains $f.BaseName) {
                 # 不稳定输出，跳过基线
-            } elseif ($WriteBaseline) {
+            } elseif ($using:WriteBaseline) {
                 Set-Content -Path $baseFile -Value $text -Encoding utf8 -NoNewline
             } elseif (Test-Path $baseFile) {
                 $baseText = Get-Content $baseFile -Raw -Encoding utf8
@@ -77,13 +84,16 @@ foreach ($f in Get-ChildItem (Join-Path $TestDir '*.esc') | Sort-Object Name) {
     }
     Set-Content -Path $out -Value $text -Encoding utf8 -NoNewline
 
-    if ($status -eq 'PASS') {
-        $pass++
-    } else {
-        $failed += ($f.Name + '(' + $status + ')')
-        Write-Host ('[' + $status + '] ' + $f.Name)
-    }
-}
+    [pscustomobject]@{ Name = $f.Name; Status = $status }
+} -ThrottleLimit $Jobs
+
+$jobResults = @($jobResults | Sort-Object Name)
+$total = $jobResults.Count
+$negs = @($files | Where-Object { $_.BaseName -match '_error$' }).Count
+$pass = @($jobResults | Where-Object { $_.Status -eq 'PASS' }).Count
+$failed = @($jobResults | Where-Object { $_.Status -ne 'PASS' } | ForEach-Object { $_.Name + '(' + $_.Status + ')' })
+
+foreach ($x in $jobResults) { if ($x.Status -ne 'PASS') { Write-Host ('[' + $x.Status + '] ' + $x.Name) } }
 
 Write-Host ''
 Write-Host ('total ' + $total + ' (negative ' + $negs + ') / pass ' + $pass + ' / fail ' + ($total - $pass))

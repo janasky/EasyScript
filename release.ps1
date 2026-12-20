@@ -60,6 +60,15 @@ $zipPath = Join-Path $root "dist\$zipName"
 
 Step "版本 $ver（tag $tag）"
 
+# 便宜构建（-O1）的 esc.exe 会把自己标成 "(dev-fast)"，绝不能发给用户
+$escExeChk = Join-Path $root 'esc\esc.exe'
+if (Test-Path $escExeChk) {
+    $verOut = (& $escExeChk -v 2>&1) -join ''
+    if ($verOut -match 'dev-fast') {
+        throw "esc\esc.exe 是 -Fast 构建（$verOut），发版前请先跑 .\build.ps1 -Release"
+    }
+}
+
 # ---------------- 2. 仓库信息 ----------------
 $remote = ''
 try { $remote = (git remote get-url origin 2>$null).Trim() } catch { }
