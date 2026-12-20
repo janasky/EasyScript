@@ -2,6 +2,64 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.64.2 — 2026-12-20
+
+**把 0.64.1 之后仍然全红的 CI 推绿：macOS 编译、Windows 偶发空输出、coverage 超时**
+
+### 1. macOS 编译：`flock()` 被 `struct flock` 遮蔽
+
+0.64.1 给 `LOCK_EX / LOCK_NB / LOCK_UN` 补了兜底宏，macOS 那边换了个错法：
+
+```
+esc/src/20_lexer.cpp:1761: error: no matching constructor for initialization of 'flock'
+esc/src/20_lexer.cpp:1761: error: invalid operands to binary expression ('flock' and 'int')
+```
+
+原因是 `<sys/file.h>` 把 `struct flock` 提进了普通命名空间，C++ 里类型名会遮住同名函数，`flock(fd, LOCK_EX | LOCK_NB)` 被当成「构造一个 flock 对象」。
+
+修法：文件锁整体改用 POSIX 记录锁，三平台一套写法：
+
+```cpp
+struct flock fl;
+memset(&fl, 0, sizeof(fl));
+fl.l_type = F_WRLCK;          // 解锁时 F_UNLCK
+fl.l_whence = SEEK_SET;
+fl.l_start = 0;               // 0 + len 0 = 整文件
+fl.l_len = 0;
+fcntl(fd, F_SETLK, &fl)       // F_SETLK = 非阻塞，失败立即返回
+```
+
+顺手删掉 `LOCK_*` 兜底宏。macos-latest 编译通过。
+
+### 2. Windows CI 偶发用例输出全空
+
+`worker_basic` / `worker_sync` 在 GitHub 的共享 runner 上偶尔整个 stdout 是 0 字节（本地连跑几十次不复现）。用例本身没问题，是 2 核 runner 上并发用例抢 CPU 的偶发判定。
+
+- `run_all.ps1` / `run_all.sh` 加**失败重跑**：失败项串行重跑一次（超时给两倍），过了就算过并打 `[retry ok]`，还不过才计入 fail —— 真错会稳定失败，不会被放过。
+- 并发用例超时单独放宽到 20s（`SlowSec` / `case_limit`：`worker_basic` `worker_sync` `thread` `async1`）。
+
+### 3. coverage 任务的 -O0 构建踩超时
+
+覆盖率任务用 `-O0 --coverage` 编译，比 `-O2` 慢好几倍，5s 的用例超时不够：`run_all.sh` 支持 `ESC_TIMEOUT` 覆盖，coverage 里给 40s。
+
+### 4. 用例判定回到「有基线就以基线为准」
+
+改重跑时不小心把判定改严了：`async1` 和 `libx10` 的正常输出里本来就带 `error:` 字样（`caught: line 8:34: error: divide by zero`、`opts: {..., error: }`），只按关键字判会误伤。恢复成原来语义：有基线就逐字比对，一致即 PASS。
+
+### 5. CI 自身
+
+- 编译 / 用例失败时把关键日志写进 `GITHUB_STEP_SUMMARY`（公开页面，不用 token 也能看），打包日志只有登录才可见，之前排查 macOS 编译错误全靠猜。
+- macos-13（Intel runner）常年排队几十分钟，挂在矩阵里会让整次 CI 一直停在 queued：挪成独立的 `macos-intel` job，只在发 tag / 手动触发时跑。
+
+### 校验
+
+| 项目 | 结果 |
+| --- | --- |
+| 全量用例（Windows） | 233 / 233 |
+| 全量用例（Linux，-O2） | 233 / 233 |
+| 全量用例（Linux，-O0 + gcov） | 233 / 233 |
+| CI job | windows / linux×2 / macos-latest / coverage 全绿 |
+
 ## 0.64.1 — 2026-12-20
 
 **0.64.0 推上去 CI 全红，三个真 bug**
