@@ -2,6 +2,31 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.64.3 — 2026-12-20
+
+**Windows 上 worker 用例偶发整进程崩溃：0xC0000374 堆损坏**
+
+CI 里 `worker_sync` 偶尔整个进程崩掉、输出 0 字节，退出码 `-1073740940`，也就是 `0xC0000374`（STATUS_HEAP_CORRUPTION）。本地串行几十次不复现，只在共享的 2 核 runner 上偶发。
+
+根因是退出阶段的竞争，不是用例本身：
+
+1. worker 线程是 `std::thread` + `detach`，主线程不等它就 `return`；
+2. `g_liveWorkers` 计数在 `fetch_sub` 之后就归零了，但线程还有收尾动作 —— lambda 捕获的 `slot`（`shared_ptr`）、`wargs`（`vector<Variant>`）、`wname`（string）都要析构；
+3. 主线程这时已经进 `exit()` 清堆，两边同时 free 就是堆损坏。Linux 上同一个 bug 表现成 SIGSEGV（0.64.1 修过，但只覆盖了「计数没归零」那一种情况）。
+
+修法：只要起过 worker（`g_workerUsed`），进程退出就一律不做静态析构 —— `fflush(stdout/stderr)` + `std::cout.flush()` / `std::cerr.flush()` 之后直接 `std::_Exit(rc)`。detach 出去的线程跟进程一起被系统收走，没有清理顺序可言。
+
+实测：Windows 串行 60 次、并发 4×12 次零异常；Linux 全量 233/233。
+
+### 校验
+
+| 项目 | 结果 |
+| --- | --- |
+| 全量用例（Windows / Linux） | 233 / 233 |
+| worker_sync 压测（Windows） | 串行 60 + 并发 48，0 异常 |
+| CLI / IR / LSP / DAP / 补全 | 33 / 8 / 38 / 20 / 127 全过 |
+| 性能护栏 bench/loop | 25 ms（阈值 700 ms） |
+
 ## 0.64.2 — 2026-12-20
 
 **把 0.64.1 之后仍然全红的 CI 推绿：macOS 编译、Windows 偶发空输出、coverage 超时**

@@ -2695,10 +2695,14 @@ static int escExitCode(int rc)
 #ifndef ESC_WASM
     for (int guard = 0; guard < 200 && g_liveWorkers.load() > 0; guard++)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    if (g_liveWorkers.load() > 0)
+    // 起过 worker 就一律 _Exit：计数归零也不代表线程收完尾（lambda 捕获的 slot / wargs 还在析构），
+    // 主线程这时进静态析构就是两边同时 free —— Windows 上是 0xC0000374 堆损坏、输出 0 字节。
+    if (g_workerUsed.load() || g_liveWorkers.load() > 0)
     {
         fflush(stdout);
         fflush(stderr);
+        std::cout.flush();      // LSP / REPL 那几处走的是 cout，_Exit 不会帮它刷
+        std::cerr.flush();
         std::_Exit(rc);
     }
 #endif

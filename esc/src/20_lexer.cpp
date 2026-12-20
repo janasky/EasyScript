@@ -4634,6 +4634,9 @@ struct WorkerSlot
     Variant errVal;
 };
 static std::atomic<int> g_liveWorkers{0};   // 还在跑的 worker 数（detach 的线程，退出时要等/躲）
+// 只要起过 worker，退出时就不能做静态析构：detach 的线程还在收尾，两边同时 free 就是堆损坏
+// （Windows 上实测 0xC0000374，输出 0 字节；Linux 上表现是 SIGSEGV）
+static std::atomic<bool> g_workerUsed{false};
 static std::mutex g_workerMutex;
 static std::map<int, std::shared_ptr<WorkerSlot>> g_workers;
 static int g_workerNext = 1;
@@ -4867,6 +4870,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         }
         std::thread th([wname, wargs, slot]() {
             g_liveWorkers.fetch_add(1);
+            g_workerUsed.store(true);
             g_exec = true;          // 新线程有自己的副本，本来就默认 true，写一遍更稳
             g_errorCount = 0;       // 错误计数各线程各算，出没出错靠 slot->hasErr 回流
             bool found = false;
