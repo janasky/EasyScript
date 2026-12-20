@@ -287,7 +287,8 @@ jobs:
 
       - name: 跑全量用例 + 一批 fuzz（喂覆盖率样本）
         run: |
-          bash run_all.sh
+          # -O0 + gcov 插桩比 -O2 慢好几倍，超时要放宽，不然并发用例会假 TIMEOUT
+          ESC_TIMEOUT=40 bash run_all.sh || { grep -B2 -A10 -E 'DIFF|TIMEOUT' _run/*.txt 2>/dev/null | head -40; exit 1; }
           ESC="$PWD/esc/esc" COUNT=30 TMO=3 bash fuzz/run.sh || true
           # LSP / DAP 的代码量大，普通用例碰不到；跑一遍协议测试给覆盖率补样本
           pwsh -NoProfile -File lsp/test-lsp.ps1 -Esc "$PWD/esc/esc" || echo "LSP 协议测试未通过（不计入覆盖率门槛）"

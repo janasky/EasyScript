@@ -10,7 +10,7 @@ ESC="$ROOT/esc/esc"
 TESTDIR="$ROOT/test"
 OUTDIR="$ROOT/_run"
 BASEDIR="$TESTDIR/baseline"
-TIMEOUT_SEC=5
+TIMEOUT_SEC=${ESC_TIMEOUT:-5}   # -O0 --coverage 构建慢很多，覆盖率任务用 ESC_TIMEOUT=30 放宽
 WRITE_BASE=0
 
 for a in "$@"; do
@@ -58,6 +58,10 @@ for f in $(ls "$TESTDIR"/*.esc | sort); do
   out="$OUTDIR/$base.txt"
   limit=$TIMEOUT_SEC
   [ "$base" = "perf" ] && limit=60
+  # 并发用例起线程，-O0/共享 runner 上会擦着 5s 线，和 run_all.ps1 的 SlowSec 对齐
+  case "$base" in
+    worker_basic|worker_sync|thread|async1) limit=20 ;;
+  esac
 
   # stdout / stderr 分开捕获后再拼接（和 run_all.ps1 的 $o + $e 保持一致）：
   # 直接 2>&1 合并时顺序取决于缓冲，stderr 无缓冲会插到 stdout 前面，基线会假 DIFF
