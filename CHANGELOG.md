@@ -2,6 +2,40 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.64.6 — 2026-12-21
+
+**新增内置 `write()`；`term.clearLine()` 不再多吐一个换行**
+
+`print` 是语句关键字，永远在末尾加 `\n`。`term.clearLine()` 原来写的是 `print(ESC[2K ESC[G)`，于是「清当前行」之后立刻换行 —— 清完马上跑到下一行，配上进度条的 `print` 就成了每帧两行，屏幕上只剩一串空行在滚，看着像「进度条没输出」。
+
+- 新增内置 `write(...)`：参数规则跟 `print` 一致（空格拼接、可多个、末尾不换行），写完 `fflush(stdout)` 立刻可见。顶层裸调用不会回显返回值。
+- `term` 的 `clear` / `clearLine` / `moveTo` / `home` / `hideCursor` / `showCursor` 全部改走 `write`，控制序列不再带换行。
+- 原地进度条的正确写法：`term.clearLine()` + `write(term.barCustom(...))`，循环里不要 `print`，收尾再 `print("")` 换行。
+
+```esc
+import term
+
+float p = 0
+while p <= 1 {
+    term.clearLine()
+    write(term.barCustom(p, "barFit", 20, 20, "#", ".", "{percent}% {fulls}/{width}"))
+    p += 0.1
+    sleep(0.05)          # 秒
+}
+print("")
+```
+
+顺带明确两件容易踩的事：`pct%` **不是**合法语法（没有百分号字面量，只有取模 `a % b`），百分比是 `bar` 内部用 `int(pct * 100)` 算的；`barCustom` 的 `label` 里可用占位符是 `{pct}` `{percent}` `{fulls}` `{halfs}` `{len}` `{width}` `{total}`，要写别的表达式也行，但作用域在库函数里。
+
+### 校验
+
+| 项目 | 结果 |
+| --- | --- |
+| 全量用例 | 233 / 233（负例 54） |
+| LSP / 补全 | 38 / 127，全 0 失败 |
+| `term.clearLine` 字节 | `<ESC>[2K<ESC>[G`，不带 LF |
+| 原地进度条实测 | 100 帧全在同一行重画（3 秒跑完） |
+
 ## 0.64.5 — 2026-12-21
 
 **被 cancel 的 worker 没人 join：退出时还在解释器里读已释放对象**

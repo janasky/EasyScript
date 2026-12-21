@@ -2273,7 +2273,7 @@ bool isBuiltinName(const std::string &n)
         "worker", "workerReady", "workerWait", "workerResult", "workerCancel",
         "lock", "lockAcquire", "lockRelease", "atomic", "atomicAdd", "atomicGet", "atomicSet",
         "channel", "chanSend", "chanRecv", "chanTryRecv", "chanClose", "chanLen",
-        "download", "fetch"};
+        "download", "fetch", "write"};
     return kSet.find(n) != kSet.end();
 }
 
@@ -4727,6 +4727,21 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
     // 会连两次、tcpRecv 第一次把数据读空。这里统一短路掉。
     if ((g_recOnly || !g_exec) && isSideFxBuiltin(fn)) return recPlaceholder(fn);
     if (fn == "format") return fmtArgs(args);
+
+    // write(...)：跟 print 一样按空格拼参数，但不加换行、写完立刻 flush。
+    // 进度条要「覆盖同一行重画」就靠它——print 永远带 \n，一句就把行顶下去了。
+    if (fn == "write")
+    {
+        g_voidCall = true;                       // 裸调用别把返回值 0 回显出来
+        if (!g_exec || g_trial) return Variant(0LL);
+        for (size_t i = 0; i < args.size(); i++)
+        {
+            if (i) outEmit(" ");
+            outEmit(toStr(args[i]));
+        }
+        fflush(stdout);
+        return Variant(0LL);
+    }
 
     // 类型转换也能被别名调到（str/int/float/chr 在语法里是关键字，这里补一份同名实现）
     if (fn == "str" || fn == "int" || fn == "float" || fn == "chr")

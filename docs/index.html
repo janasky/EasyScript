@@ -222,7 +222,7 @@
 
 <header class="nav">
   <div class="nav-inner">
-    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.64.5</span></a>
+    <a class="brand" href="#top"><i class="dot"></i><span>EasyScript</span><span class="ver">0.64.6</span></a>
     <nav class="nav-links">
       <a href="#quickstart">快速开始</a>
       <a href="#features">特性</a>
@@ -242,7 +242,7 @@
     <h1>把脚本语言<br><span class="grad">做成一门正经的语言</span></h1>
     <p>EasyScript（<code>esc</code>）是一个约 1.4 万行的单文件 C++ 解释器：没有 AST、边解析边执行，但类与继承、运算符重载、泛型、惰性生成器、模块系统一样不少。</p>
     <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.64.5-win64.zip">下载 esc-0.64.5-win64.zip</a>
+      <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.64.6-win64.zip">下载 esc-0.64.6-win64.zip</a>
       <a class="btn btn-ghost" href="playground.html">在线试玩（不用下载）</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript" target="_blank" rel="noopener">源码</a>
       <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases" target="_blank" rel="noopener">全部版本</a>
@@ -327,6 +327,7 @@ fib(20) = 6765</code></pre>
     <div class="card"><span class="tag">语法</span><h4>0.59.0：十项新东西</h4><p><span><code>set({1,2,2})</code> 集合（add/has/remove/union/inter/diff/join/map/filter/sort）；<code>catch e when 条件</code> 条件捕获；<code>f()?</code> 遇 null 直接返回；<code>deepCopy(v)</code> 深拷贝；<code>x := 1</code> 短声明；<code>v!.len()</code> 非空断言；<code>spawn(cmd)</code> / <code>execOut(cmd)</code> 子进程；<code>esc --watch</code> 改文件自动重跑；<code>esc test</code> 内置测试运行器（<code>*_error.esc</code> 当负例）；REPL 多行续行 + <code>~/.esc_history</code> 历史 + <code>:history</code> / <code>:!n</code>。顺手修掉「<code>try</code> 在循环里第二轮起 token 错位」和「行首块注释把整行语句吞掉」两个老 bug。扩展同步 0.9.30。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.58.3：array += 标量</h4><p><span>修掉 <code>array&lt;int&gt; a = [1]</code> 之后 <code>a += 2</code> 把 <code>a</code> 静默变成字符串的老 bug（原来落到「任一操作数是数组就 <code>toStr</code> 拼接」，结果是 <code>str</code>、内容 <code>"[1]2"</code>）。现在左操作数是数组、右边不是数组时按追加一个元素处理：<code>[1] + 2</code> → <code>[1, 2]</code>，<code>array + array</code> 仍是拼接，<code>"a" + [1]</code> 仍是 <code>"a[1]"</code>。扩展同步 0.9.29。</span></p></div>
     <div class="card"><span class="tag">语法</span><h4>0.58.2：六项语法糖</h4><p><span><code>[1, 2, 3]</code> / <code>[]</code> 和花括号等价，字典也能写 <code>["a": 1]</code>，顺带得到 <code>[x * 2 for x in xs]</code> 与 <code>[k: v for k, v in d]</code> 两种推导式；函数体只写一个表达式时省掉花括号（<code>func dbl(int x) -&gt; int x * 2</code>，lambda 也行）；<code>{name, age} = p</code> 按字段解构类实例，<code>{name: nm}</code> 换名字；<code>func (array&lt;int&gt; xs) total()</code> 给已有类型加方法（<code>array</code>/<code>dict</code>/<code>str</code>/类名都行）；<code>switch x {</code> 不用括号。顺手修掉 <code>--fmt</code> 把 <code>["x":1]</code> 留成紧凑写法的问题。扩展 0.9.28。</span></p></div>
+    <div class="card"><span class="tag">标准库</span><h4>0.64.6：write() 与真正的原地进度条</h4><p><span><code>print</code> 永远带换行，所以 <code>term.clearLine()</code> 这类「清当前行」的控制序列后面会多出一个换行 —— 清完立刻又跳到下一行，进度条被一行行空行顶掉，看起来就是「什么都没输出」。新增内置 <code>write(...)</code>：参数规则跟 <code>print</code> 一样（空格拼接、可多个），但不换行、写完立刻 flush。<code>term</code> 的 <code>clear</code> / <code>clearLine</code> / <code>moveTo</code> / <code>home</code> / <code>hideCursor</code> / <code>showCursor</code> 全部改走它。画原地进度条就是 <code>term.clearLine()</code> + <code>write(term.barCustom(...))</code>。</span></p></div>
     <div class="card"><span class="tag">并行</span><h4>0.64.5：被 cancel 的 worker 没人 join</h4><p><span>0.64.4 发出去后 Linux CI 上 <code>worker_sync</code> 稳定 <code>SIGSEGV</code>（Windows 反而通过）。用 ASAN 在 Ubuntu 上抓到 <code>heap-use-after-free</code>：<code>workerCancel</code> 之后 <code>workerWait</code> 会把槽位从 <code>g_workers</code> 删掉，可那个线程还在解释器里跑 <code>slow(4000)</code>，退出时遍历 <code>g_workers</code> 的 join 根本看不到它 —— 主线程已经开始拆静态对象，它还在读。修法：起过的槽位另存一份全量列表 <code>g_allWorkers</code>，退出时按它 join；超时口径从「每个线程各等 3 秒」改成「总共等 3 秒」；清空列表前必须 join 完，否则 <code>std::thread</code> 在 joinable 状态被析构就直接 <code>std::terminate</code>。Linux 40 次零崩（修前 3/3 全崩），Windows 串行 40 + 并发 8×20 + <code>--cov</code> 60 全过。</span></p></div>
     <div class="card"><span class="tag">并行</span><h4>0.64.4：worker 并发写坏堆的真因</h4><p><span>0.64.3 只挡住了「退出时静态析构与 detach 线程抢堆」，CI 里 <code>worker_sync</code> 还是会偶发 <code>0xC0000374</code>。真因有两个：一是 <code>g_callStack</code> 是全局 <code>vector</code>，多个 worker 并发 <code>push_back</code> / <code>pop_back</code> 直接把堆写坏，改成 <code>thread_local</code>；二是线程 <code>detach</code> 出去后进程退出会强杀正在 malloc/free 的线程，改成保留句柄、退出前逐个 <code>join</code>。顺带 <code>--cov</code> 的命中表和 <code>--diagnose</code> 的诊断表也各加一把锁。</span></p></div>
     <div class="card"><span class="tag">并行</span><h4>0.64.3：worker 退出时的堆损坏</h4><p><span>CI 上 <code>worker_sync</code> 偶发整个进程崩掉、输出 0 字节，退出码 <code>0xC0000374</code>（STATUS_HEAP_CORRUPTION）。原因是 worker 线程 <code>detach</code> 出去之后主线程直接 <code>return</code> 走静态析构，而那个线程还在析构自己捕获的 <code>slot</code> / 参数数组 —— 两边同时 free 同一片堆。Linux 上表现是 SIGSEGV，Windows 上就是堆损坏。修法：只要起过 worker，进程退出就不做静态析构，<code>fflush</code>（含 <code>std::cout</code>）后直接 <code>_Exit</code>。Windows 上串行 60 次 + 并发 4×12 次零异常。</span></p></div>
@@ -557,10 +558,10 @@ import "pkg:EasyScript-lib/sub/x.esc"   # 包里的子文件</code></pre>
       </div>
     </div>
     <div class="dl">
-      <h3>esc-0.64.5-win64.zip</h3>
+      <h3>esc-0.64.6-win64.zip</h3>
       <p>包含 <code>esc.exe</code>、<code>lib/</code> 全部标准库、<code>examples/</code> 示例、README 与 CHANGELOG。解压到任意目录即可，建议把目录加进 PATH。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.64.5-win64.zip">下载 zip</a>
+        <a class="btn btn-primary" href="https://github.com/janasky/EasyScript/releases/latest/download/esc-0.64.6-win64.zip">下载 zip</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/releases/tag/v0.64.2" target="_blank" rel="noopener">Release 说明</a>
         <a class="btn btn-ghost" href="https://github.com/janasky/EasyScript/blob/master/README.md" target="_blank" rel="noopener">完整手册（README）</a>
       </div>

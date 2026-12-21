@@ -478,7 +478,8 @@ static const std::vector<std::string> &builtinList()
         "thread", "threadWait", "threadRunning",
         "worker", "workerReady", "workerWait", "workerResult", "workerCancel",
         "lock", "lockAcquire", "lockRelease", "atomic", "atomicAdd", "atomicGet", "atomicSet",
-        "channel", "chanSend", "chanRecv", "chanTryRecv", "chanClose", "chanLen"};
+        "channel", "chanSend", "chanRecv", "chanTryRecv", "chanClose", "chanLen",
+        "write"};
     return b;
 }
 

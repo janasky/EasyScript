@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.64.5`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.64.6`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -35,7 +35,7 @@ Windows 用 `build.ps1` 编译（MinGW g++，发版参数 `-std=c++17 -O2 -s -st
 把 g++ 所在目录加到 PATH 就能直接双击运行。也可以直接跑 `esc\build.bat`（等于 `build.ps1 -Release -Test`）。
 
 **为什么分两档**：同一份 30k 行源码，`-O2` 要 5～6 分钟、`-O1` 只要 30 秒，差 10 倍以上，迭代时全花在等编译器上。
-`-Fast` 产物会把自己标成 `0.64.5 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
+`-Fast` 产物会把自己标成 `0.64.6 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
 
 ```bat
 .\run_all.ps1                   :: 232 个用例，4 路并行，6 秒
@@ -3319,6 +3319,27 @@ print(http.toCurl("GET", "https://api.x.com/v1/y", {"Accept": "application/json"
 - `hash` 的 32 位算法靠 `& 4294967295` 模拟无符号截断，`fnv1a64` 用 `& 18446744073709551615`；没有 `auto` 关键字。
 - `ini` 的顶层键放在 `""` 这个 section 里（`ini.get(cfg, "", "key", d)`），`sections()` 不返回它；值里含 `;` `#` `=`、首尾空格或换行时 `encode` 会加双引号，`parse` 认 `"..."` 里的 `\n` `\t` `\\` 转义。
 - `http` 有两个用法：`http.get("http://example.com/a")` 走内置 `tcp*` 真发请求、`http.get("https://…")` 走内置 `httpsRequest`（WinHTTP / libcurl 动态加载），两者都自动处理 chunked / gzip / 3xx 并返回 `{status, headers, text, body, url, ok}`；`toCurl()` / `parseResponse()` 仍是纯协议侧工具，方便把抓回来的原始报文塞进去解析。同名头出现多次时合成 `a, b`，取头大小写不敏感。
+## 输出
+
+`print(...)` 把参数用空格拼起来、末尾加换行；`write(...)` 参数规则一样，但**不换行、写完立刻 flush**。
+进度条「覆盖同一行重画」靠的就是这一对：
+
+```esc
+import term
+
+float p = 0
+while p <= 1 {
+    term.clearLine()                                   # ESC[2K + ESC[G，清当前行并回到行首
+    write(term.barCustom(p, "barFit", 20, 20, "#", ".", "{percent}% {fulls}/{width}"))
+    p += 0.1
+    sleep(0.05)                                        # 单位是秒
+}
+print("")
+```
+
+`term.clearLine` / `clear` / `moveTo` / `home` / `hideCursor` / `showCursor` 这些控制序列全走 `write`，
+所以它们只发转义码、不会额外吐出换行把进度行顶掉。
+
 ## 二进制 / 网络 / 数据库 / 文件锁（内置，不是 lib）
 
 ### 二进制读写

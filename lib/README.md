@@ -49,7 +49,7 @@ import "xxx.esc" as 别名            # 只给文件名：会自动搜 脚本目
 | window.esc | 原生窗口 + 2D 绘图（**只有 Windows 有真窗口**） | rgb/hex/open/close/closed/poll/clear/rect/line/thickLine/circle/text/flip/key/keyCode/mouseX/mouseY/mouseDown/click/width/height/time/fps，键码常量 K_ESC、K_A……；底层是内置 winXxx |
 | game.esc | 游戏服务：精灵、碰撞、网格、计分、帧循环（依赖 window） | Sprite/Grid/Score/Timer（class 版）+ run(update,fps)/overlap/hitPoint/distance2/keyDir/dirDx/dirDy/oppositeDir/randomInt，方向常量 DIR_UP/DIR_RIGHT/DIR_DOWN/DIR_LEFT |
 | cli.esc | 命令行参数解析 | parse(argv,spec)/scan/get/flag/has/posAt/ok/usage；spec 写 "port:i"（i/f/s/b/a 五种类型），支持 --k=v、--k v、-abc、-p8080、-- |
-| term.esc | ANSI 终端样式 | red/green/yellow/blue/cyan/gray/bold/dim/underline/fg/bg/rgb/paint/wrap、bar/barColored/spinner、hr/center/left/right/kv/heading/row/badge、okTag/warnTag/errTag/infoTag、clear/clearLine/moveTo/hideCursor/showCursor、enable |
+| term.esc | ANSI 终端样式 | red/green/yellow/blue/cyan/gray/bold/dim/underline/fg/bg/rgb/paint/wrap、bar/barFit/barColored/barCustom/spinner、hr/center/left/right/kv/heading/row/badge、okTag/warnTag/errTag/infoTag、clear/clearLine/moveTo/hideCursor/showCursor（控制序列走 `write`，不换行）、enable |
 | graph.esc | 图算法（邻接表） | newGraph/fromEdges/addEdge/addEdgeW/vertexCount/edgeCount/degreeOf/neighborsOf、bfs/bfsPath/dfs/hasPath/dijkstra、topoSort/hasCycle、componentIds/components/componentCount、transpose/toString；图是 dict{"n","directed","adj","w"} |
 | trie.esc | 前缀树 | newTrie/trieOf/insert/has/startsWith/completions/countPrefix/longestPrefix/remove/words/count/clear/toString（内部是「前缀表 + 词表」，语义同字典树） |
 | lru.esc | LRU 缓存（class） | LRU(cap) → get/put/peek/has/remove/keys/oldest/newest/len/isEmpty/isFull/hitRate/stats/clear/toString |

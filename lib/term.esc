@@ -86,27 +86,27 @@ func rgb(int r, int g, int b, str s) -> str {
 
 # ---------- 光标与屏幕 ----------
 func clear() -> void {
-    print(_c("2J") + _c("H"))
+    write(_c("2J") + _c("H"))
 }
 
 func clearLine() -> void {
-    print(_c("2K") + _c("G"))
+    write(_c("2K") + _c("G"))
 }
 
 func moveTo(int x, int y) -> void {
-    print(_c(str(y) + ";" + str(x) + "H"))
+    write(_c(str(y) + ";" + str(x) + "H"))
 }
 
 func hideCursor() -> void {
-    print(_c("?25l"))
+    write(_c("?25l"))
 }
 
 func showCursor() -> void {
-    print(_c("?25h"))
+    write(_c("?25h"))
 }
 
 func home() -> void {
-    print(_c("H"))
+    write(_c("H"))
 }
 
 # ---------- 文本装饰 ----------
