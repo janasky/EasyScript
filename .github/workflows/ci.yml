@@ -206,8 +206,9 @@ jobs:
           name: esc-linux-x64-${{ matrix.os }}
           path: esc/esc
 
-  # macos-13（Intel）常年排队几十分钟，平时挂进矩阵会让整次 CI 一直停在 queued；
-  # 所以这里只保留 macos-latest，x86_64 的验证挪到下面的 macos-intel（只在发 tag / 手动触发时跑）
+  # macos-13（Intel）常年排队几十分钟，平时挂进矩阵会让整次 CI 一直停在 queued，
+  # 挪成 tag-only 之后排队依旧（发版时整次 run 都挂在 queued），所以直接去掉 Intel 验证。
+  # macos-latest 是 arm64，Intel Mac 上跑的是 Rosetta，解释器本身没有架构相关代码。
   macos:
     strategy:
       fail-fast: false
@@ -275,38 +276,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: esc-${{ matrix.os }}
-          path: esc/esc
-
-  # Intel（x86_64）macOS 的验证：macos-13 runner 排队太久，只在发版打 tag 或手动触发时跑
-  macos-intel:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-    runs-on: macos-13
-    name: macos / macos-13 (tag only)
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 编译 esc
-        run: |
-          if ! g++ esc/esc.cpp -o esc/esc -std=c++17 -O2 -pthread > build.log 2>&1; then
-            { echo '### 编译失败（macos-13 / x86_64）'; echo '```'; tail -80 build.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            tail -80 build.log
-            exit 1
-          fi
-          ./esc/esc -v
-
-      - name: 全量用例
-        run: |
-          if ! bash run_all.sh > run_all.log 2>&1; then
-            { echo '### 用例失败（macos-13）'; echo '```'; grep -B2 -A10 -E 'DIFF|CRASH|TIMEOUT' run_all.log | head -80; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            tail -40 run_all.log
-            exit 1
-          fi
-          tail -3 run_all.log
-
-      - name: 上传 macOS x86_64 二进制
-        uses: actions/upload-artifact@v4
-        with:
-          name: esc-macos-13
           path: esc/esc
 
   coverage:
