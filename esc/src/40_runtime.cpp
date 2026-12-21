@@ -4406,6 +4406,7 @@ void Parser::parseStmt()
     {
         std::string f = (!g_modCtx.empty() && !g_modCtx.back().empty()) ? g_modCtx.back() : g_scriptFile;
         if (f.empty()) f = "<script>";
+        std::lock_guard<std::mutex> covLk(g_covMutex);   // worker 线程会并发进来
         g_covAll[f].insert(current.line);
         if (g_exec) g_covHit[f].insert(current.line);
     }
@@ -9268,7 +9269,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.64.3";
+static const char *ESC_VERSION = "0.64.4";
 
 static void printUsage()
 {

@@ -295,6 +295,7 @@ struct DiagItem
 };
 std::vector<DiagItem> g_diags;
 std::set<std::string> g_diagKeys;              // 「行:列:消息」去重键，循环里同一个错不刷屏
+std::mutex g_diagMutex;                        // worker 线程报错时也会写 g_diags / g_diagKeys
 const size_t kDiagMax = 80;                    // 一份诊断最多 80 条（编辑器侧渲染也不至于卡）
 std::string g_diagFile;                        // 主脚本路径（诊断里的 file 字段）
 
@@ -345,6 +346,9 @@ bool g_trace = false;         // --trace：每条语句执行前打印位置
 bool g_covOn = false;
 std::map<std::string, std::set<int>> g_covAll;
 std::map<std::string, std::set<int>> g_covHit;
+// --cov 时每条语句都往上面两张表里插行号；worker 是真线程，不锁就是并发改 map/set → 堆损坏。
+// 只在 g_covOn 时加锁，正常执行零开销。
+std::mutex g_covMutex;
 thread_local int g_errorCount = 0;   // 本次运行累计报错条数，决定进程退出码（worker 各线程各算，错了靠 hasErr 回流）
 // 同一个位置同一条消息只打一遍：循环体里写错一行，以前会刷几十万条、
 // 控制台直接卡死（实测 30 万次循环喷出 46 MB 文本）。重复的只计数，末尾合并成一行。
@@ -374,7 +378,11 @@ struct CallFrameInfo {
     std::string func;
     int line;
 };
-std::vector<CallFrameInfo> g_callStack;
+// worker 是同一个进程里的真线程，每个线程各跑各的函数调用；调用栈必须是 thread_local，
+// 否则多个 worker 并发 push_back / pop_back 同一个 vector，直接把堆写坏
+// （Windows 上 0xC0000374，Linux 上是 SIGSEGV）。语义不变：报错时打印当前线程的调用栈。
+thread_local std::vector<CallFrameInfo> g_callStack;
+
 
 // 调用栈的文本形式：从内往外，一行一层（catch 里 / 未捕获时打印用）
 // 太深时掐头去尾，中间只写「... 省略 N 层 ...」，否则递归报错会刷几千行
@@ -771,6 +779,8 @@ struct ProfTimer
 static void printCoverage()
 {
     if (g_covAll.empty()) return;
+    // 汇总期间可能还有 worker 线程在记命中（超时没 join 掉的那种），这里也拿同一把锁
+    std::lock_guard<std::mutex> covLk(g_covMutex);
     printf("[cov] %-38s %8s %8s %8s\n", trMsg("file", "文件"), trMsg("hit", "命中"), trMsg("all", "语句"), trMsg("cover", "覆盖率"));
     int tAll = 0, tHit = 0;
     for (std::map<std::string, std::set<int>>::iterator it = g_covAll.begin(); it != g_covAll.end(); ++it)
@@ -870,8 +880,11 @@ void perr(const char *fmt, ...)
         d.msg = m;
         // 去重 + 限条：循环里的同一个错误只留一条，免得 Problems 被刷爆、JSON 涨到几 MB
         std::string key = std::to_string(d.line) + ":" + std::to_string(d.col) + ":" + d.msg;
-        if (g_diags.size() < kDiagMax && g_diagKeys.insert(key).second)
-            g_diags.push_back(d);
+        {
+            std::lock_guard<std::mutex> dgLk(g_diagMutex);   // worker 线程也会走到这里
+            if (g_diags.size() < kDiagMax && g_diagKeys.insert(key).second)
+                g_diags.push_back(d);
+        }
         g_errorCount++;
         if (g_stopOnError && g_exec) throw EscFatal{2};
         return;

@@ -4627,6 +4627,9 @@ struct WorkerSlot
     std::shared_ptr<Variant> result = std::make_shared<Variant>(0LL);
     std::atomic<bool> done{false};
     std::atomic<bool> cancelled{false};
+    // 线程句柄：不 detach。退出时要 join 它——detach 的线程如果还在 malloc/free 中途，
+    // exit / _Exit 会强杀它，强杀在堆操作上就是 0xC0000374 / SIGSEGV。
+    std::thread th;
     // 子线程里出错时把错误带走，主线程 workerWait 时按主线程的语义重抛/打印
     std::atomic<bool> hasErr{false};
     std::string errType;
@@ -4640,6 +4643,41 @@ static std::atomic<bool> g_workerUsed{false};
 static std::mutex g_workerMutex;
 static std::map<int, std::shared_ptr<WorkerSlot>> g_workers;
 static int g_workerNext = 1;
+
+// 退出前把 worker 线程 join 干净，返回「超时没能收掉」的线程数。
+// 为什么不直接 _Exit：TerminateThread 一个正在 malloc/free 的线程，堆就坏了
+// （Windows 0xC0000374、Linux SIGSEGV）。join 返回时线程连 thread_local 析构都做完了，
+// 之后进程再走静态析构才安全。只有卡在 chanRecv 这种等不到的线程才会超时收不掉。
+int escJoinWorkers(int timeoutMs)
+{
+    std::vector<std::shared_ptr<WorkerSlot>> all;
+    {
+        std::lock_guard<std::mutex> lk(g_workerMutex);
+        for (std::map<int, std::shared_ptr<WorkerSlot>>::iterator it = g_workers.begin();
+             it != g_workers.end(); ++it)
+            all.push_back(it->second);
+    }
+    int left = 0;
+    for (size_t i = 0; i < all.size(); i++)
+    {
+        std::shared_ptr<WorkerSlot> &s = all[i];
+        if (!s->th.joinable()) continue;
+        int waited = 0;
+        while (!s->done.load() && waited < timeoutMs)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            waited += 2;
+        }
+        if (s->done.load())
+            s->th.join();      // 连 thread_local 析构一起等完
+        else
+        {
+            s->th.detach();    // 收不掉，只能交给进程，希望它此刻不在堆里
+            left++;
+        }
+    }
+    return left;
+}
 
 struct SyncBox
 {
@@ -4868,8 +4906,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             wid = g_workerNext++;
             g_workers[wid] = slot;
         }
-        std::thread th([wname, wargs, slot]() {
-            g_liveWorkers.fetch_add(1);
+        std::thread th([wname, wargs, slot]() {            g_liveWorkers.fetch_add(1);
             g_workerUsed.store(true);
             g_exec = true;          // 新线程有自己的副本，本来就默认 true，写一遍更稳
             g_errorCount = 0;       // 错误计数各线程各算，出没出错靠 slot->hasErr 回流
@@ -4907,7 +4944,9 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             slot->done.store(true);
             g_liveWorkers.fetch_sub(1);
         });
-        th.detach();
+        // 不 detach：句柄留在 slot 里，退出时 escJoinWorkers 会 join 它。
+        // detach 出去的话，进程退出会强杀还在跑 malloc/free 的线程 → 堆损坏。
+        slot->th = std::move(th);
         return Variant((long long)wid);
 #else
         return Variant(-1LL);

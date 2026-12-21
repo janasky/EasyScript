@@ -2687,23 +2687,21 @@ static void *escRunThread(void *p)
     return 0;
 }
 
-// 退出前的收尾：worker 是 detach 出去的，主线程先走会把它们脚下的静态对象拆掉
-// （源码池、函数表、GC 池），detach 的 lambda 再摸一下就是 SIGSEGV（Linux 上实测必崩）。
-// 先等它们自己收尾（最多 1 秒），等不完就直接 _Exit —— 不做静态析构，整个进程一起收走。
+// 退出前的收尾：worker 是同一进程里的真线程。以前是 detach，主线程直接 return 会让
+// exit() / _Exit 强杀还在 malloc/free 中的线程 —— Windows 上就是 0xC0000374 堆损坏、输出 0 字节。
+// 现在线程句柄留在 slot 里，这里统一 join：join 返回时连 thread_local 析构都做完了，
+// 之后再走静态析构才是安全的。只有卡在 chanRecv 这种永远等不到的线程才会超时收不掉。
 static int escExitCode(int rc)
 {
 #ifndef ESC_WASM
-    for (int guard = 0; guard < 200 && g_liveWorkers.load() > 0; guard++)
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    // 起过 worker 就一律 _Exit：计数归零也不代表线程收完尾（lambda 捕获的 slot / wargs 还在析构），
-    // 主线程这时进静态析构就是两边同时 free —— Windows 上是 0xC0000374 堆损坏、输出 0 字节。
-    if (g_workerUsed.load() || g_liveWorkers.load() > 0)
+    if (g_workerUsed.load())
     {
+        int left = escJoinWorkers(3000);
         fflush(stdout);
         fflush(stderr);
-        std::cout.flush();      // LSP / REPL 那几处走的是 cout，_Exit 不会帮它刷
+        std::cout.flush();      // LSP / REPL 那几处走的是 cout
         std::cerr.flush();
-        std::_Exit(rc);
+        if (left > 0) std::_Exit(rc);   // 还有线程卡住：只能强杀，别碰静态析构
     }
 #endif
     return rc;
