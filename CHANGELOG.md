@@ -2,6 +2,37 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.64.5 — 2026-12-21
+
+**被 cancel 的 worker 没人 join：退出时还在解释器里读已释放对象**
+
+0.64.4 发出去后，Linux CI（`ubuntu-22.04` / `ubuntu-24.04` / coverage）上 `worker_sync` 变成**稳定**段错误（`bytes=109`，retry 同样崩），Windows 反而通过 —— 不是偶发，是我那套 join 漏了一种线程。
+
+在 Ubuntu 上 ASAN 复现，抓到 `heap-use-after-free`（`READ of size 8`，worker 线程）：
+
+1. `workerCancel(hx)` 只是「不再等它」，线程照样把 `slow(4000)` 跑完；
+2. 可 `workerWait(hx)` 拿到 `nil` 时会把槽位从 `g_workers` **erase** 掉；
+3. `escJoinWorkers` 遍历的是 `g_workers` → 看不到被 cancel 的那个 → `left=0`，直接放行；
+4. 主线程接着走静态析构，那个线程还在解释器里读对象 → UAF。
+
+Windows 上不崩纯粹是它跑得够快（赶在静态析构前结束），不是没这个 bug。
+
+修法：起过的槽位另存一份全量列表 `g_allWorkers`，退出时按它 join（`g_workers` 只负责按 `wid` 查）；超时口径从「每个线程各等 3 秒」改成**总共**等 3 秒，卡住几个不会累加成 3N 秒；列表在 join 完成后才清空 —— 提前清空会让 `WorkerSlot` 在 lambda 里被释放，而 `std::thread` 处于 joinable 状态时析构会直接 `std::terminate`。
+
+### 校验
+
+| 项目 | 结果 |
+| --- | --- |
+| Linux worker_sync | 修前 3/3 SIGSEGV → 修后 40 次 0 崩 |
+| Linux ASAN worker_sync | 3 次 0 报错 |
+| Linux `-O0 --coverage` | 5 次 0 崩 |
+| Windows worker_sync 串行 | 40 次，0 异常 |
+| Windows 8 进程并发 | 160 次，0 非零退出 |
+| Windows `--cov` | 60 次，0 异常 |
+| 全量用例 | 233 / 233（负例 54） |
+| CLI / IR / LSP / DAP / 补全 | 33 / 8 / 38 / 20 / 127，全 0 失败 |
+| merge 分片检查 | 6 片，31,535 行，1084 KB |
+
 ## 0.64.4 — 2026-12-21
 
 **worker 并发写坏堆的真因：全局调用栈 + 强杀线程**

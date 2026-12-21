@@ -4642,6 +4642,10 @@ static std::atomic<int> g_liveWorkers{0};   // 还在跑的 worker 数（detach 
 static std::atomic<bool> g_workerUsed{false};
 static std::mutex g_workerMutex;
 static std::map<int, std::shared_ptr<WorkerSlot>> g_workers;
+// 起过的 worker 都在这里留一份：cancel 之后 g_workers 里会删掉，但线程还活着。
+// 退出时只 join g_workers 的话，被 cancel 的那个继续在解释器里跑，主线程已经开始
+// 拆静态对象 → heap-use-after-free（Linux 上 100% SIGSEGV，Windows 只是赶巧跑得快）。
+static std::vector<std::shared_ptr<WorkerSlot>> g_allWorkers;
 static int g_workerNext = 1;
 
 // 退出前把 worker 线程 join 干净，返回「超时没能收掉」的线程数。
@@ -4653,28 +4657,31 @@ int escJoinWorkers(int timeoutMs)
     std::vector<std::shared_ptr<WorkerSlot>> all;
     {
         std::lock_guard<std::mutex> lk(g_workerMutex);
-        for (std::map<int, std::shared_ptr<WorkerSlot>>::iterator it = g_workers.begin();
-             it != g_workers.end(); ++it)
-            all.push_back(it->second);
+        all = g_allWorkers;   // 含被 cancel 后从 g_workers 删掉的那些
     }
+    // 超时按「总共等这么久」算，不是每个线程各等一份，否则卡住几个就是好几倍
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     int left = 0;
     for (size_t i = 0; i < all.size(); i++)
     {
         std::shared_ptr<WorkerSlot> &s = all[i];
         if (!s->th.joinable()) continue;
-        int waited = 0;
-        while (!s->done.load() && waited < timeoutMs)
-        {
+        while (!s->done.load() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            waited += 2;
-        }
         if (s->done.load())
             s->th.join();      // 连 thread_local 析构一起等完
         else
         {
-            s->th.detach();    // 收不掉，只能交给进程，希望它此刻不在堆里
+            s->th.detach();    // 收不掉（多半卡在 chanRecv），只能交给进程
             left++;
         }
+    }
+    // join 完线程句柄都不可 join 了，列表可以清空：不清的话 slot 在 lambda 里释放时
+    // 会对 joinable 的 std::thread 调析构 → std::terminate
+    {
+        std::lock_guard<std::mutex> lk(g_workerMutex);
+        g_allWorkers.clear();
     }
     return left;
 }
@@ -4905,6 +4912,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             std::lock_guard<std::mutex> lk(g_workerMutex);
             wid = g_workerNext++;
             g_workers[wid] = slot;
+            g_allWorkers.push_back(slot);   // 退出时按这份全量列表 join
         }
         std::thread th([wname, wargs, slot]() {            g_liveWorkers.fetch_add(1);
             g_workerUsed.store(true);
