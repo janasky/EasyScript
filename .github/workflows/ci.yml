@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: '只补发 Linux/macOS 二进制到某个已存在的 Release（填版本号如 0.64.7，留空则只跑普通校验）'
+        required: false
+        default: ''
 
 jobs:
   windows:
@@ -334,42 +339,92 @@ jobs:
   # tag 推上来时（v0.x.y）把 Linux / macOS 二进制直接挂到 Release 上：
   # 本机没有 Linux/macOS 工具链，这里借 CI 的 runner 出包。
   # Linux 走静态链接（老发行版也能跑）；macOS 不支持 -static，动态链接系统库即可。
-  release-binaries:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, macos]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            suffix: linux-x64
-            flags: '-static -static-libgcc -static-libstdc++'
-          - os: macos-latest
-            suffix: macos-arm64
-            flags: ''
-    runs-on: ${{ matrix.os }}
+  #
+  # 两个平台**必须拆成独立 job**：原来合成一个 `needs: [linux, macos]` 的矩阵，
+  # 只要 macOS runner 排不到（GitHub 侧容量紧张时能排几个小时），Linux 二进制也一起发不出去。
+  # 现在谁先好谁先发。手动补发就 dispatch 一次，填 release_version。
+  release-binaries-linux:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_version != '')
+    needs: [linux]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
 
-      - name: 编译 ${{ matrix.suffix }} 二进制
+      - name: 定版本号
+        id: ver
         run: |
-          g++ esc/esc.cpp -o esc-bin -std=c++17 -O2 -pthread ${{ matrix.flags }}
+          if [ -n "${{ inputs.release_version }}" ]; then
+            ver="${{ inputs.release_version }}"; ver="${ver#v}"
+          else
+            ver="${GITHUB_REF_NAME#v}"
+          fi
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+          echo "目标：$ver"
+
+      - name: 编译 linux-x64 二进制
+        run: |
+          g++ esc/esc.cpp -o esc-bin -std=c++17 -O2 -pthread -static -static-libgcc -static-libstdc++
           ./esc-bin -v
 
       - name: strip + 命名
         run: |
-          ver="${GITHUB_REF_NAME#v}"
+          ver="${{ steps.ver.outputs.ver }}"
           strip esc-bin || true
-          cp esc-bin "esc-$ver-${{ matrix.suffix }}"
-          ls -l "esc-$ver-${{ matrix.suffix }}"
-          file "esc-$ver-${{ matrix.suffix }}" || true
+          cp esc-bin "esc-$ver-linux-x64"
+          ls -l "esc-$ver-linux-x64"
+          file "esc-$ver-linux-x64" || true
 
       - name: 挂到 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ver="${GITHUB_REF_NAME#v}"
-          gh release upload "$GITHUB_REF_NAME" "esc-$ver-${{ matrix.suffix }}" --clobber
-          gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name'
+          ver="${{ steps.ver.outputs.ver }}"
+          tag="${{ steps.ver.outputs.tag }}"
+          gh release upload "$tag" "esc-$ver-linux-x64" --clobber
+          gh release view "$tag" --json assets -q '.assets[].name'
+
+  release-binaries-macos:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_version != '')
+    needs: [macos]
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 定版本号
+        id: ver
+        run: |
+          if [ -n "${{ inputs.release_version }}" ]; then
+            ver="${{ inputs.release_version }}"; ver="${ver#v}"
+          else
+            ver="${GITHUB_REF_NAME#v}"
+          fi
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+          echo "目标：$ver"
+
+      - name: 编译 macos-arm64 二进制
+        run: |
+          g++ esc/esc.cpp -o esc-bin -std=c++17 -O2 -pthread
+          ./esc-bin -v
+
+      - name: strip + 命名
+        run: |
+          ver="${{ steps.ver.outputs.ver }}"
+          strip esc-bin || true
+          cp esc-bin "esc-$ver-macos-arm64"
+          ls -l "esc-$ver-macos-arm64"
+          file "esc-$ver-macos-arm64" || true
+
+      - name: 挂到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ver="${{ steps.ver.outputs.ver }}"
+          tag="${{ steps.ver.outputs.tag }}"
+          gh release upload "$tag" "esc-$ver-macos-arm64" --clobber
+          gh release view "$tag" --json assets -q '.assets[].name'
