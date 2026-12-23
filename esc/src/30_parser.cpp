@@ -6610,6 +6610,22 @@ Variant Parser::parsePower()
     return base;
 }
 
+// % 后面这个 token 还能不能起一个操作数？能就是二元取模（a % b），不能就是后缀百分比（p%）。
+// 数字 / 字符串 / 标识符 / 括号 / 字面容器 / 自定义运算符算「操作数起点」；
+// 逗号、右括号、换行、+ - * / 这些一律算「接不上」，于是 a% 解释成 a / 100.0。
+static bool pctModFollow(TokenType t)
+{
+    switch (t)
+    {
+        case TOK_NUMBER: case TOK_STRING: case TOK_FSTRING: case TOK_RSTRING: case TOK_CHAR:
+        case TOK_IDENT: case TOK_LPAREN: case TOK_LBRACK: case TOK_LBRACE:
+        case TOK_NULL: case TOK_FUNC: case TOK_USEROP:
+            return true;
+        default:
+            return false;
+    }
+}
+
 Variant Parser::parseMul()
 {
     Variant val = parsePower();
@@ -6617,10 +6633,18 @@ Variant Parser::parseMul()
     {
         TokenType op = current.type;
         advance();
+        // 后缀百分比：p% 里的 % 后面接不上操作数，就当 p / 100.0。
+        // 37% 这种纯数字字面量在词法阶段已经折成 0.37，走不到这里；
+        // 这里管的是变量、成员、函数调用、括号表达式。
+        if (op == TOK_PERCENT && !pctModFollow(current.type))
+        {
+            val = opDiv(val, Variant(100.0));
+            continue;
+        }
         Variant rhs = parsePower();
 
         if (op == TOK_STAR)         val = opMul(val, rhs);
-        else if (op == TOK_PERCENT)  val = opMod(val, rhs);
+        else if (op == TOK_PERCENT) val = opMod(val, rhs);
         else                        val = opDiv(val, rhs);
     }
     return val;
