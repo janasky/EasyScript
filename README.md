@@ -5,7 +5,7 @@
 不生成中间代码、边解析边执行；
 括号写法和缩进写法可以混用，字符串原生按 UTF-8 算长度和下标，自带 36 个纯 `.esc` 标准库模块。
 
-当前版本 `0.64.7`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
+当前版本 `0.64.8`（`esc -v` 可查），更新记录见 [CHANGELOG.md](CHANGELOG.md)。Windows 安装包（`EasyScript-setup.exe` / `install-EasyScript.msi`）和解压即用的 zip 都在 [GitHub Releases](https://github.com/janasky/EasyScript/releases/latest) 下载。
 
 ```esc
 # 先来一段最短的
@@ -35,7 +35,7 @@ Windows 用 `build.ps1` 编译（MinGW g++，发版参数 `-std=c++17 -O2 -s -st
 把 g++ 所在目录加到 PATH 就能直接双击运行。也可以直接跑 `esc\build.bat`（等于 `build.ps1 -Release -Test`）。
 
 **为什么分两档**：同一份 30k 行源码，`-O2` 要 5～6 分钟、`-O1` 只要 30 秒，差 10 倍以上，迭代时全花在等编译器上。
-`-Fast` 产物会把自己标成 `0.64.7 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
+`-Fast` 产物会把自己标成 `0.64.8 (dev-fast)`，`release.ps1` 见到这个标记直接拒绝发版，不会误发调试包。
 
 ```bat
 .\run_all.ps1                   :: 232 个用例，4 路并行，6 秒
@@ -442,7 +442,7 @@ print(0 - a < a)      # true
 | 赋值 | `= += -= *= /= %= ??= <<= >>= &= \|= ^=` |
 | 自增 | 后缀 `i++` `i--`（先用再加）和前缀 `++i` `--i`（先加再用）都支持 |
 | 取址/解引用 | `&x` `*p` |
-| 下标/切片 | `a[i]` · `a[st:en]`（end 不含，负数从尾部算） |
+| 下标/切片 | `a[i]` · `a[st:en]` · `a[st..en]`（end 不含，负数从尾部算，`a[..]` 取全） |
 
 除法按 C++：两边都是整数就是整除，任一边是 float 结果才是浮点。
 
@@ -596,6 +596,13 @@ array a = {1, 2, 3, 4, 5, 6}
 print(a[0:6:2])          # [1, 3, 5]
 print(a[::-1])           # [6, 5, 4, 3, 2, 1]
 print("abcdef"[::2])     # ace
+
+# 2b 切片也能用 .. 分隔（和 : 完全等价，省略起点/终点都一样）
+print(a[..])             # [1, 2, 3, 4, 5, 6]  全切片
+print(a[..2])            # [1, 2]
+print(a[2..])            # [3, 4, 5, 6]
+print(a[1..3])           # [2, 3]
+print("abcdef"[1..4])    # bcd
 
 # 3 调用展开 f(...xs)：数组按元素铺开成实参
 func add3(int x, int y, int z) -> int { return x + y + z }
@@ -850,7 +857,7 @@ else if score >= 80 { print("B") }
 else { print("C") }
 ```
 
-### while / do-while
+### while / do-while / until
 
 ```esc
 while i < 10 {
@@ -860,6 +867,10 @@ while i < 10 {
 do {
     i--
 } while i > 0          # 至少执行一次
+
+until i >= 10 {         # 条件为假就一直转，等价 while !(i >= 10)
+    i++
+}
 ```
 
 ### for / foreach
@@ -881,6 +892,11 @@ foreach k in dict {               # 遍历字典的键
 foreach i, v in arr {             # 下标 + 值
     print(i, v)
 }
+for (i, v) in arr {               # 括号版写法，完全等价（0.64.8）
+    print(i, v)
+}
+for (v) in arr { print(v) }        # 只要值也行；括号可选，不写也一样
+for (int i, int v) in arr { }      # 括号里可以带类型
 
 for i in 0..5 {                    # 区间：0,1,2,3,4（右开）
     print(i)

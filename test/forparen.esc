@@ -1,0 +1,32 @@
+# for (v) in a / for (i, v) in a：括号是可选糖，和 for v in a 完全等价
+array a = {10, 20, 30}
+
+for (v) in a {
+    print(f"v={v}")
+}
+for (i, v) in a {
+    print(f"{i}:{v}")
+}
+for (i, v) in a if v > 15 {
+    print(f"filter {i}:{v}")
+}
+# 括号里也能写类型
+for (int i, int v) in a {
+    print(f"typed {i}:{v}")
+}
+# 老的无括号写法照旧
+for i, v in a {
+    print(f"plain {i}:{v}")
+}
+# 字符串 / 区间
+for (i, ch) in "abc" {
+    print(f"{i}->{ch}")
+}
+for (x) in 0..3 {
+    print(f"range {x}")
+}
+# 循环标签照旧
+outer: for (i, v) in a {
+    if v > 10 { break outer }
+    print(f"labeled {i}:{v}")
+}

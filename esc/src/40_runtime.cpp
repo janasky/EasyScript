@@ -683,10 +683,12 @@ bool flowPassesOut(const std::string &myLabel)
 
 void Parser::parseWhile()
 {
+    // until cond { } 就是 while !cond：只在两处求值点取反，其余逻辑完全复用
+    const bool negate = (current.type == TOK_UNTIL);
     bool outer = g_exec;
     std::string myLabel = g_pendingLabel;
     g_pendingLabel.clear();
-    advance();   // 吃掉 while
+    advance();   // 吃掉 while / until
 
     // ---------- 条件：解析一次，同时把 token 录下来，之后每轮重放重算 ----------
     std::vector<Token> condToks;
@@ -703,11 +705,11 @@ void Parser::parseWhile()
     else if (current.type == TOK_LBRACE) brace = true;
     else
     {
-        perr("need ':' or '{' after while condition\n");
+        perr("need ':' or '{' after %s condition\n", negate ? "until" : "while");
         return;
     }
 
-    bool runFirst = outer && isTruthy(cond);
+    bool runFirst = outer && (negate ? !isTruthy(cond) : isTruthy(cond));
 
     // ':' / '{' 不属于循环体，先换掉再开始录
     advance();
@@ -766,7 +768,10 @@ void Parser::parseWhile()
         clex.replayMode = true;
         clex.replayTokens = condToks;
         Parser cp(clex);
-        if (!isTruthy(cp.parseExpr())) break;
+        {
+            bool cv = isTruthy(cp.parseExpr());
+            if (negate ? cv : !cv) break;
+        }
 
         execTokenBlock(bodyToks);
 
@@ -3276,6 +3281,45 @@ void Parser::parseFor()
     bool forceForeach = (current.type == TOK_FOREACH);
     advance();   // 吃掉 for / foreach
 
+    // for (i, v) in a / for (v) in a：括号是可选糖。
+    // 先溜一眼括号里是不是「名字」或「名字, 名字」再接 in，是才吃掉 '('，
+    // 这样 C 风格的 for (init; cond; step) 不会被误当成带括号的 foreach。
+    bool forParen = false;
+    if (current.type == TOK_LPAREN)
+    {
+        Lexer::Snap ps = lex.snapshot();
+        Token pTok = current;
+        auto isNameTok = [](TokenType t) {
+            return t == TOK_IDENT || t == TOK_INT || t == TOK_FLOAT || t == TOK_STR ||
+                   t == TOK_CHR || t == TOK_ARRAY || t == TOK_DICT || t == TOK_PTR ||
+                   t == TOK_LET || t == TOK_VAR;
+        };
+        advance();   // 假装吃掉 '('
+        bool shape = false;
+        if (isNameTok(current.type))
+        {
+            advance();
+            if (current.type == TOK_IDENT) advance();          // 带类型：for (int i) in
+            if (current.type == TOK_COMMA)
+            {
+                advance();
+                if (isNameTok(current.type))
+                {
+                    advance();
+                    if (current.type == TOK_IDENT) advance();
+                }
+            }
+            if (current.type == TOK_RPAREN)
+            {
+                advance();
+                shape = (current.type == TOK_IN);
+            }
+        }
+        lex.restore(ps);
+        current = pTok;
+        if (shape) { advance(); forParen = true; }   // 真的是带括号的 foreach，吃掉 '('
+    }
+
     // init 段可以为空：for ; ; / for , , 都等价于死循环 while 1
     bool hasInit = !(current.type == TOK_COMMA || current.type == TOK_SEMI);
     TokenType declType = TOK_IDENT;   // 没写类型就当 IDENT（typedByDecl 原样返回）
@@ -3362,6 +3406,9 @@ void Parser::parseFor()
         name = current.strVal;
         advance();
     }
+
+    // 带括号的形式：循环变量都读完了，把 ')' 收掉，下面照常等 'in'
+    if (forParen && current.type == TOK_RPAREN) advance();
 
     // ================= foreach var in 容器 =================
     if (hasInit && !exprInit && (forceForeach || current.type == TOK_IN))
@@ -4869,8 +4916,8 @@ void Parser::parseStmt()
         else if (canDefer) g_deferFrames.back().push_back(copy);
         return;
     }
-    // while
-    if (current.type == TOK_WHILE)
+    // while / until
+    if (current.type == TOK_WHILE || current.type == TOK_UNTIL)
     {
         parseWhile();
         return;
@@ -5036,7 +5083,7 @@ void Parser::parseStmt()
         g_pendingLabel = current.strVal;
         advance();   // 标签名
         advance();   // ':'
-        if (current.type == TOK_WHILE) parseWhile();
+        if (current.type == TOK_WHILE || current.type == TOK_UNTIL) parseWhile();
         else if (current.type == TOK_DO) parseDo();
         else parseFor();
         return;
@@ -8215,7 +8262,8 @@ static bool bcCompile(const std::string &scriptPath, std::string &blob)
     int hit = 0, total = 0;
     // token 缓存的格式版本：TokenType 枚举一变，旧缓存里存的编号就和新二进制对不上，
     // 必须换 key（改枚举时把这个数字加一），否则会出现「直接跑正常、读缓存报错」
-    static const char *BC_FMT_VER = "escbc-5";
+    // escbc-6：0.64.8 加了 TOK_UNTIL，枚举号整体后移
+    static const char *BC_FMT_VER = "escbc-6";
 
     g_bcUnits.clear();
 
@@ -9062,7 +9110,7 @@ static bool fmtIsBlockHeadLine(const std::string &code)
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') w += c;
         else break;
     }
-    static const char *KW[] = {"if", "elif", "else", "while", "for", "foreach", "do",
+    static const char *KW[] = {"if", "elif", "else", "while", "until", "for", "foreach", "do",
                                "try", "catch", "finally", "func", "class", "struct", "enum",
                                "switch", "case", "default", "match", nullptr};
     bool isKw = false;
@@ -9163,7 +9211,7 @@ static bool lintBlockHead(const std::string &code)
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') w += c;
         else break;
     }
-    static const char *KW[] = {"if", "elif", "else", "while", "for", "foreach", "do",
+    static const char *KW[] = {"if", "elif", "else", "while", "until", "for", "foreach", "do",
                                "try", "catch", "finally", "func", "class", "struct", "enum", nullptr};
     for (int k = 0; KW[k]; k++)
         if (w == KW[k]) return true;
@@ -9269,7 +9317,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.64.7";
+static const char *ESC_VERSION = "0.64.8";
 
 static void printUsage()
 {
@@ -9380,7 +9428,7 @@ static void replExec(const std::string &code)
     bool stmtHead = false;
     switch (t0.type)
     {
-        case TOK_PRINT: case TOK_IF: case TOK_ELIF: case TOK_ELSE: case TOK_WHILE:
+        case TOK_PRINT: case TOK_IF: case TOK_ELIF: case TOK_ELSE: case TOK_WHILE: case TOK_UNTIL:
         case TOK_DO: case TOK_FOR: case TOK_FOREACH: case TOK_SWITCH: case TOK_CASE:
         case TOK_DEFAULT: case TOK_FUNC: case TOK_RETURN: case TOK_BREAK: case TOK_CONTINUE:
         case TOK_PASS: case TOK_IMPORT: case TOK_TRY: case TOK_CATCH: case TOK_STRUCT:

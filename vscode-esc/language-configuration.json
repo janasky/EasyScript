@@ -28,7 +28,7 @@
     }
   },
   "indentationRules": {
-    "increaseIndentPattern": "\\{\\s*$|^\\s*(if|elif|else|while|for|foreach|func|struct)\\b.*[^}\\s]\\s*$",
+    "increaseIndentPattern": "\\{\\s*$|^\\s*(if|elif|else|while|until|for|foreach|func|struct)\\b.*[^}\\s]\\s*$",
     "decreaseIndentPattern": "^\\s*\\}"
   }
 }

@@ -598,7 +598,7 @@ bool Parser::isLoopLabelAhead()
     if (current.type == TOK_COLON)
     {
         advance();
-        ok = (current.type == TOK_WHILE || current.type == TOK_FOR ||
+        ok = (current.type == TOK_WHILE || current.type == TOK_UNTIL || current.type == TOK_FOR ||
               current.type == TOK_FOREACH || current.type == TOK_DO);
     }
     lex.restore(snap);
@@ -2926,6 +2926,7 @@ Variant Parser::parseIfExprBody(bool take)
         bool stmtish = (tt == TOK_LET || tt == TOK_VAR || tt == TOK_INT || tt == TOK_FLOAT ||
                         tt == TOK_STR || tt == TOK_CHR || tt == TOK_ARRAY || tt == TOK_DICT ||
                         tt == TOK_PTR || tt == TOK_VOID || tt == TOK_IF || tt == TOK_WHILE ||
+                        tt == TOK_UNTIL ||
                         tt == TOK_FOR || tt == TOK_RETURN || tt == TOK_BREAK || tt == TOK_CONTINUE ||
                         tt == TOK_PRINT || tt == TOK_TRY || tt == TOK_SWITCH);
         if (stmtish) parseStmt();
@@ -5358,11 +5359,11 @@ Variant Parser::parsePrimary()
                 current.type = TOK_LBRACK;
             }
             advance();
-            // 切片：a[1:3] / a[:3] / a[1:] / a[:]
+            // 切片：a[1:3] / a[:3] / a[1:] / a[:] / a[..]（.. 和 : 一样是全切片写法）
             bool hasSt = true;
             Variant stV(0LL);
-            if (current.type == TOK_COLON) hasSt = false;
-            else stV = parseExpr();
+            if (current.type == TOK_COLON || current.type == TOK_DOTDOT) hasSt = false;
+            else stV = parseExpr(false);   // 关掉区间层：a[1..3] 里的 .. 是切片分隔符，不是 a..b 区间
 
             if (hasSt && current.type == TOK_COMMA)
             {
@@ -5402,7 +5403,7 @@ Variant Parser::parsePrimary()
                 return Variant(0LL);
             }
 
-            if (current.type == TOK_COLON)
+            if (current.type == TOK_COLON || current.type == TOK_DOTDOT)
             {
                 advance();
                 bool hasEn = false;
@@ -6062,15 +6063,15 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
             bool hasSt = true;
             std::vector<Variant> multi;   // v[a, b]：多参下标，只有 operator[] 接得住
             Variant idxV(0LL);
-            if (current.type == TOK_COLON) hasSt = false;
+            if (current.type == TOK_COLON || current.type == TOK_DOTDOT) hasSt = false;
             else
             {
-                idxV = parseExpr();
+                idxV = parseExpr(false);   // 同理：v[1..3] 的 .. 是切片分隔符
                 while (current.type == TOK_COMMA)
                 {
                     advance();
                     multi.push_back(idxV);
-                    idxV = parseExpr();
+                    idxV = parseExpr(false);
                 }
             }
             if (!multi.empty())
@@ -6089,8 +6090,8 @@ Variant Parser::parsePostfix(Variant v, Variant *root, bool safeInit)
                 return Variant(0LL);
             }
 
-            // 切片（值形式）：f()[1:3] / "abc"[1:]
-            if (current.type == TOK_COLON)
+            // 切片：a[:] / a[1:3] / a[..]（.. 是全切片，和 a[:] 等价）
+            if (current.type == TOK_COLON || current.type == TOK_DOTDOT)
             {
                 advance();
                 bool hasEn = false;

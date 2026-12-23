@@ -448,7 +448,7 @@ static std::string linePrefix(const std::string &text, int line, int ch)
 static const std::vector<std::string> &keywordList()
 {
     static const std::vector<std::string> k = {
-        "func", "return", "if", "elif", "else", "while", "do", "for", "foreach", "in", "step",
+        "func", "return", "if", "elif", "else", "while", "until", "do", "for", "foreach", "in", "step",
         "break", "continue", "switch", "case", "default", "fallthrough", "match", "when", "yield", "pass",
         "try", "catch", "finally", "throw", "defer", "label", "goto",
         "let", "var", "any", "int", "float", "bool", "str", "string", "chr", "array", "dict", "ptr", "void",

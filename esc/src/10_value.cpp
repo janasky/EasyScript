@@ -3350,6 +3350,7 @@ TokenType checkKeyword(const std::string &s)
     if (s == "else")   return TOK_ELSE;
     if (s == "pass")   return TOK_PASS;
     if (s == "while")  return TOK_WHILE;
+    if (s == "until")  return TOK_UNTIL;   // until cond { }：条件为假就一直转，等价 while !cond
     if (s == "repeat") return TOK_IDENT;   // 不是保留字：还能当函数名、方法名（"ab".repeat(3)）
     if (s == "loop")   return TOK_IDENT;
     if (s == "do")     return TOK_DO;
@@ -3493,7 +3494,7 @@ static bool isBlockHeadTok(TokenType t)
     switch (t)
     {
     case TOK_IF: case TOK_ELIF: case TOK_ELSE:
-    case TOK_WHILE: case TOK_FOR: case TOK_FOREACH: case TOK_DO:
+    case TOK_WHILE: case TOK_UNTIL: case TOK_FOR: case TOK_FOREACH: case TOK_DO:
     case TOK_REPEAT: case TOK_LOOP:
     case TOK_TRY: case TOK_CATCH: case TOK_FINALLY:
     case TOK_FUNC:

@@ -1,0 +1,21 @@
+v=10
+v=20
+v=30
+0:10
+1:20
+2:30
+filter 0:20
+filter 1:30
+typed 0:10
+typed 1:20
+typed 2:30
+plain 0:10
+plain 1:20
+plain 2:30
+0->a
+1->b
+2->c
+range 0
+range 1
+range 2
+labeled 0:10

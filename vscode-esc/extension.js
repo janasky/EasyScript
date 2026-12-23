@@ -15,7 +15,7 @@ const fs = require('fs');
 const os = require('os');
 
 const KEYWORDS = [
-  'func', 'return', 'if', 'elif', 'else', 'while', 'do', 'for', 'foreach', 'in', 'step',
+  'func', 'return', 'if', 'elif', 'else', 'while', 'until', 'do', 'for', 'foreach', 'in', 'step',
   'break', 'continue', 'switch', 'case', 'default', 'fallthrough', 'match', 'when', 'yield', 'pass',
   'try', 'catch', 'finally', 'throw', 'defer', 'label', 'goto',
   'let', 'var', 'any', 'int', 'float', 'bool', 'str', 'string', 'chr', 'array', 'dict', 'ptr', 'void', 'const', 'funcref',
@@ -37,6 +37,7 @@ const KEYWORD_DOCS = {
   'elif': 'else if 的写法：elif 条件:',
   'else': 'else 分支，跟在 if / while / for 后面',
   'while': '当型循环：while 条件:',
+  'until': '反向循环：until 条件: （条件为假就一直转，等价 while !条件）',
   'do': '直到型循环：do { ... } while 条件',
   'for': '计数循环：for i = 0 .. 10 或 for i = 0 .. 10:2',
   'foreach': '遍历：foreach x in 集合: （集合里的每个元素依次给 x）',

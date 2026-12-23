@@ -1,0 +1,45 @@
+# until：条件为假就一直转，等价 while !cond
+int i = 0
+until i >= 3 {
+    print(f"i={i}")
+    i += 1
+}
+
+# 条件一开始就成立：一次都不跑
+int n = 10
+until n > 5 {
+    print("不该出现")
+    n += 1
+}
+print(f"n={n}")
+
+# continue / break 和 while 一样
+int k = 0
+int sum = 0
+until k >= 6 {
+    k += 1
+    if k % 2 == 0 { continue }
+    if k > 5 { break }
+    sum += k
+}
+print(f"k={k} sum={sum}")
+
+# 冒号缩进块
+int m = 0
+until m >= 2:
+    print(f"m={m}")
+    m += 1
+
+# while 老写法不受影响
+int w = 0
+while w < 2 {
+    w += 1
+}
+print(f"w={w}")
+
+# 空条件体 + 循环 else：break 才跳过 else
+int c = 0
+until c > 2 {
+    c += 1
+}
+print(f"c={c}")
