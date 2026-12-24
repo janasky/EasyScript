@@ -20,6 +20,8 @@ CI 的 windows job 里 `test/worker_sync.esc` 偶发 `0xC0000374`（堆损坏）
 
 **补一刀**：上面这套改完，CI 上又暴露出第二个问题——`thread_local` 的容器在 MinGW + 静态链接下，线程退出时走 `__cxa_thread_atexit` 析构会二次释放，`worker_basic` / `worker_sync` 直接 `0xC0000374`，stdout 一个字节都没 flush（本地 gcc 16 不复现）。所以新增 `TlsVec<T>`：析构平凡，真正的容器放在堆上、永不回收（每线程一份，量很小），`scope` / `g_deferFrames` / `g_modScope` / `g_profStack` / `g_errSeenKeys` 全部换成它。改完 CI 五个 job 全绿。
 
+**再补一刀（根因收口）**：只包住那 5 个容器还不够——`frames`、`g_callStack`、`frameLevel`、`g_retVal`、`g_lastErrType/Msg/Stack`、`g_memoCache`、`g_modCtx`、`g_gotoBlocks`、`t_errSrcBuf` 等等仍是带析构的 `thread_local`，worker 一碰就注册析构，于是「必崩」降级成「偶发崩」（同一 commit 连跑两次，一次全绿一次红）。与其一个个 pod 化，不如从出口收口：`escExitCode` 现在只做 `fflush` + `std::_Exit(rc)`，**不 join、不跑静态析构、不跑 worker 的 thread_local 析构**——进程结束时由系统回收线程和内存。worker 卡在 `chanRecv` 上也无所谓，不会再有二次释放，输出也已经刷干净了。
+
 ## 0.64.8 — 2026-12-23
 
 **三项顺手语法：`until`、`for (i, v) in a`、`a[..]` 切片**
