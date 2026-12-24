@@ -1385,7 +1385,7 @@ static std::string diagnostics(const std::string &exe, const std::string &text)
     (void)exe;
     bool se = g_exec, sc = g_checkMode, ss = g_stopOnError, sj = g_diagJson;
     auto sd = g_diags;
-    auto sk = g_errSeenKeys;
+    auto sk = g_errSeenKeys.get();
     int sErr = g_errorCount, sDup = g_errDupHidden, sOvf = g_errOverflow;
 
     g_diags.clear();
