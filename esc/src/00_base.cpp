@@ -250,10 +250,12 @@ inline bool userOpHasPrefix(const std::string &acc)
     return false;
 }
 
-int g_tokLine = 1;   // 最近一次取字符时的行号，Token 构造时取它
-int g_tokCol = 1;    // 最近一次取字符时的列号（从 1 开始）
-int g_tokSrcId = 0;  // 最近一次取字符时用的是哪份源码，Token 构造时取它
-int g_errSrcId = 0;  // 报错位置所在的那份源码
+// 下面这几个都是「当前线程正在解析/执行到哪」的游标，worker 是真线程，
+// 共享一份就会互相串行号，所以一律 thread_local。
+thread_local int g_tokLine = 1;   // 最近一次取字符时的行号，Token 构造时取它
+thread_local int g_tokCol = 1;    // 最近一次取字符时的列号（从 1 开始）
+thread_local int g_tokSrcId = 0;  // 最近一次取字符时用的是哪份源码，Token 构造时取它
+thread_local int g_errSrcId = 0;  // 报错位置所在的那份源码
 
 // 报错要能显示源码行，连回放（函数体/循环体）也要对得上：
 // 每份被词法分析过的源码留一份，Token 记住自己在哪一份里。
@@ -279,10 +281,10 @@ std::string srcText(int id)
     if (id >= 0 && id < (int)g_srcPool.size()) return g_srcPool[id];
     return std::string();
 }
-int g_errLine = 1;   // 报错时打印的行号
-int g_errCol = 1;    // 报错时打印的列号
-int g_lastIdentLine = 0;   // 最近吃掉的那个标识符的位置：报「未定义变量」时插入符指它
-int g_lastIdentCol = 0;
+thread_local int g_errLine = 1;   // 报错时打印的行号
+thread_local int g_errCol = 1;    // 报错时打印的列号
+thread_local int g_lastIdentLine = 0;   // 最近吃掉的那个标识符的位置：报「未定义变量」时插入符指它
+thread_local int g_lastIdentCol = 0;
 
 // --diagnose：错误不打印成人读的文本，收集成 JSON 交给 VS Code 扩展做 Problems 诊断
 bool g_diagJson = false;
@@ -330,8 +332,8 @@ struct ExitSignal {
     int code;
 };
 
-bool g_throwErrors = false;   // 在 try 块里：报错改成抛异常，交给 catch
-int g_tryDepth = 0;
+thread_local bool g_throwErrors = false;   // 在 try 块里：报错改成抛异常，交给 catch
+thread_local int g_tryDepth = 0;
 
 // 运行期报错默认「收集起来继续跑」，最后统一汇总报错条数；
 // --stop-on-error 可以恢复「第一条错就停」。
@@ -352,9 +354,9 @@ std::mutex g_covMutex;
 thread_local int g_errorCount = 0;   // 本次运行累计报错条数，决定进程退出码（worker 各线程各算，错了靠 hasErr 回流）
 // 同一个位置同一条消息只打一遍：循环体里写错一行，以前会刷几十万条、
 // 控制台直接卡死（实测 30 万次循环喷出 46 MB 文本）。重复的只计数，末尾合并成一行。
-static std::set<std::string> g_errSeenKeys;
-int g_errDupHidden = 0;       // 被合并掉的重复错误次数
-int g_errOverflow = 0;        // 超过打印上限、没显示出来的错误处数
+static thread_local std::set<std::string> g_errSeenKeys;
+thread_local int g_errDupHidden = 0;       // 被合并掉的重复错误次数
+thread_local int g_errOverflow = 0;        // 超过打印上限、没显示出来的错误处数
 static const int kErrPrintMax = 200;
 
 // --diagnose --run：真跑一遍脚本，好把运行期错误也收进 Problems（编辑器里不用先手跑一遍）
@@ -736,9 +738,13 @@ static bool lexErrOnce(const char *tag, int sid, int ln, int cl)
 struct ProfEntry { long long calls = 0; double ns = 0.0; double selfNs = 0.0; };
 static bool g_profMode = false;
 static std::map<std::string, ProfEntry> g_prof;
+// g_prof 是各线程汇总到一处的（--profile 要打整体报告），写入必须加锁；
+// 只有 g_profMode 打开时才会走这条路，平时零开销。
+static std::mutex g_profMutex;
 
 struct ProfFrame { std::string key; long long t0; double childNs; };
-static std::vector<ProfFrame> g_profStack;
+// 调用栈是「当前线程正在调谁」，必须每线程一份，不然 worker 会往主线程的栈里塞帧
+static thread_local std::vector<ProfFrame> g_profStack;
 
 static inline long long profNowNs()
 {
@@ -767,10 +773,13 @@ struct ProfTimer
         std::string k = g_profStack[idx].key;
         double child = g_profStack[idx].childNs;
         g_profStack.pop_back();
-        ProfEntry &e = g_prof[k];
-        e.calls++;
-        e.ns += total;
-        e.selfNs += (child < total) ? (total - child) : 0.0;
+        {
+            std::lock_guard<std::mutex> plk(g_profMutex);   // worker 线程也会记
+            ProfEntry &e = g_prof[k];
+            e.calls++;
+            e.ns += total;
+            e.selfNs += (child < total) ? (total - child) : 0.0;
+        }
         if (!g_profStack.empty()) g_profStack.back().childNs += total;
     }
 };
@@ -808,7 +817,11 @@ static void printCoverage()
 static void printProfile(double totalMs)
 {
     if (!g_profMode || g_prof.empty()) return;
-    std::vector<std::pair<std::string, ProfEntry>> v(g_prof.begin(), g_prof.end());
+    std::vector<std::pair<std::string, ProfEntry>> v;
+    {
+        std::lock_guard<std::mutex> plk(g_profMutex);
+        v.assign(g_prof.begin(), g_prof.end());
+    }
     std::sort(v.begin(), v.end(),
               [](const std::pair<std::string, ProfEntry> &a, const std::pair<std::string, ProfEntry> &b) {
                   return a.second.selfNs > b.second.selfNs;
