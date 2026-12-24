@@ -18,6 +18,8 @@ CI 的 windows job 里 `test/worker_sync.esc` 偶发 `0xC0000374`（堆损坏）
 
 回归：`worker_sync.esc` 连跑 20 次 0 失败；8 worker 容器扩容 + global 抢锁混合压测 15 轮结果恒定；`run_all` 236/236；`fmt_check` 连跑 5 次全绿。
 
+**补一刀**：上面这套改完，CI 上又暴露出第二个问题——`thread_local` 的容器在 MinGW + 静态链接下，线程退出时走 `__cxa_thread_atexit` 析构会二次释放，`worker_basic` / `worker_sync` 直接 `0xC0000374`，stdout 一个字节都没 flush（本地 gcc 16 不复现）。所以新增 `TlsVec<T>`：析构平凡，真正的容器放在堆上、永不回收（每线程一份，量很小），`scope` / `g_deferFrames` / `g_modScope` / `g_profStack` / `g_errSeenKeys` 全部换成它。改完 CI 五个 job 全绿。
+
 ## 0.64.8 — 2026-12-23
 
 **三项顺手语法：`until`、`for (i, v) in a`、`a[..]` 切片**
