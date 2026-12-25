@@ -6849,7 +6849,7 @@ Variant Parser::parsePower()
 }
 
 // % 后面这个 token 还能不能起一个操作数？能就是二元取模（a % b），不能就是后缀百分比（p%）。
-// 数字 / 字符串 / 标识符 / 括号 / 字面容器 / 自定义运算符算「操作数起点」；
+// 数字 / 字符串 / 标识符 / 括号 / 字面容器 / 类型转换 / 自定义运算符算「操作数起点」；
 // 逗号、右括号、换行、+ - * / 这些一律算「接不上」，于是 a% 解释成 a / 100.0。
 static bool pctModFollow(TokenType t)
 {
@@ -6858,6 +6858,9 @@ static bool pctModFollow(TokenType t)
         case TOK_NUMBER: case TOK_STRING: case TOK_FSTRING: case TOK_RSTRING: case TOK_CHAR:
         case TOK_IDENT: case TOK_LPAREN: case TOK_LBRACK: case TOK_LBRACE:
         case TOK_NULL: case TOK_FUNC: case TOK_USEROP:
+        // 类型转换也是操作数起点：float(v) % float(d) / n % int(d)
+        case TOK_INT: case TOK_FLOAT: case TOK_CHR: case TOK_STR:
+        case TOK_ARRAY: case TOK_DICT: case TOK_PTR:
             return true;
         default:
             return false;

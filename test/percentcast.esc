@@ -1,0 +1,12 @@
+# % 是取模还是后缀百分比：看 % 后面接不接得上一个操作数
+# 类型转换 float(v) / int(n) 也算操作数起点，所以 a % float(b) 是取模
+let p = 37
+print(p%)
+let q = 50
+print(q% + 1)
+print(7.5 % 2)
+print(float(7.5) % float(2))
+let n = 10
+print(n % int(3))
+print(n % 3)
+print("%d" % 5)
