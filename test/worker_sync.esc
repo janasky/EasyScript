@@ -74,6 +74,7 @@ try {
 
 # 超时：1ms 拿不到就给 nil，之后再等还能拿到
 func slow(int n) -> int {
+    sleep(0.15)   // 让 worker 一定还没跑完：workerWait(h, 1) 的 early 断言不靠机器快慢
     int i = 0
     while i < n { i = i + 1 }
     return i
