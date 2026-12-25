@@ -4628,9 +4628,8 @@ struct WorkerSlot
     std::shared_ptr<Variant> result = std::make_shared<Variant>(0LL);
     std::atomic<bool> done{false};
     std::atomic<bool> cancelled{false};
-    // 线程句柄：不 detach。退出时要 join 它——detach 的线程如果还在 malloc/free 中途，
-    // exit / _Exit 会强杀它，强杀在堆操作上就是 0xC0000374 / SIGSEGV。
-    std::thread th;
+    // 注意：这里刻意不持有 std::thread。worker 线程跑完不返回（见下面的永久阻塞循环），
+    // 所以句柄一旦留下就永远 join 不完，槽位析构时还会 std::terminate。统一 detach。
     // 子线程里出错时把错误带走，主线程 workerWait 时按主线程的语义重抛/打印
     std::atomic<bool> hasErr{false};
     std::string errType;
@@ -4650,41 +4649,12 @@ static std::vector<std::shared_ptr<WorkerSlot>> g_allWorkers;
 static int g_workerNext = 1;
 
 // 退出前把 worker 线程 join 干净，返回「超时没能收掉」的线程数。
-// 为什么不直接 _Exit：TerminateThread 一个正在 malloc/free 的线程，堆就坏了
-// （Windows 0xC0000374、Linux SIGSEGV）。join 返回时线程连 thread_local 析构都做完了，
-// 之后进程再走静态析构才安全。只有卡在 chanRecv 这种等不到的线程才会超时收不掉。
+// 注意：现在 worker 线程跑完不会返回（结尾永久阻塞，见 worker() 里的说明），
+// 所以这里 join 不到任何东西，函数只是留个空壳给可能的调用方，直接返回 0。
 int escJoinWorkers(int timeoutMs)
 {
-    std::vector<std::shared_ptr<WorkerSlot>> all;
-    {
-        std::lock_guard<std::mutex> lk(g_workerMutex);
-        all = g_allWorkers;   // 含被 cancel 后从 g_workers 删掉的那些
-    }
-    // 超时按「总共等这么久」算，不是每个线程各等一份，否则卡住几个就是好几倍
-    const std::chrono::steady_clock::time_point deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    int left = 0;
-    for (size_t i = 0; i < all.size(); i++)
-    {
-        std::shared_ptr<WorkerSlot> &s = all[i];
-        if (!s->th.joinable()) continue;
-        while (!s->done.load() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        if (s->done.load())
-            s->th.join();      // 连 thread_local 析构一起等完
-        else
-        {
-            s->th.detach();    // 收不掉（多半卡在 chanRecv），只能交给进程
-            left++;
-        }
-    }
-    // join 完线程句柄都不可 join 了，列表可以清空：不清的话 slot 在 lambda 里释放时
-    // 会对 joinable 的 std::thread 调析构 → std::terminate
-    {
-        std::lock_guard<std::mutex> lk(g_workerMutex);
-        g_allWorkers.clear();
-    }
-    return left;
+    (void)timeoutMs;
+    return 0;
 }
 
 struct SyncBox
@@ -4996,10 +4966,16 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             }
             slot->done.store(true);
             g_liveWorkers.fetch_sub(1);
+            // 关键：线程绝不能从这里 return。
+            // MinGW + 静态链接下，线程正常退出会走 thread_local 的 __cxa_thread_atexit 析构链，
+            // 那套东西在这个组合里会二次释放，把堆写坏 —— 表现就是脚本明明跑完了，
+            // 后面某次 malloc/free 才炸 0xC0000374（CI 上稳定复现、本地 gcc 16 不复现），
+            // 而且 stdout 一个字节都没 flush。永远阻塞住，线程资源由进程退出时统一回收
+            // （escExitCode 那边走 std::_Exit，不跑任何析构）。
+            for (;;) std::this_thread::sleep_for(std::chrono::hours(24));
         });
-        // 不 detach：句柄留在 slot 里，退出时 escJoinWorkers 会 join 它。
-        // detach 出去的话，进程退出会强杀还在跑 malloc/free 的线程 → 堆损坏。
-        slot->th = std::move(th);
+        // detach：见 WorkerSlot 的注释，句柄留着也 join 不回来
+        th.detach();
         return Variant((long long)wid);
 #else
         return Variant(-1LL);

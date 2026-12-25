@@ -20,6 +20,10 @@ CI 的 windows job 里 `test/worker_sync.esc` 偶发 `0xC0000374`（堆损坏）
 
 **补一刀**：上面这套改完，CI 上又暴露出第二个问题——`thread_local` 的容器在 MinGW + 静态链接下，线程退出时走 `__cxa_thread_atexit` 析构会二次释放，`worker_basic` / `worker_sync` 直接 `0xC0000374`，stdout 一个字节都没 flush（本地 gcc 16 不复现）。所以新增 `TlsVec<T>`：析构平凡，真正的容器放在堆上、永不回收（每线程一份，量很小），`scope` / `g_deferFrames` / `g_modScope` / `g_profStack` / `g_errSeenKeys` 全部换成它。改完 CI 五个 job 全绿。
 
+**再补一刀（这次是根因）**：只包住那 5 个容器还不够——`frames`、`g_callStack`、`frameLevel`、`g_retVal`、`g_lastErrType/Msg/Stack`、`g_memoCache`、`g_modCtx`、`g_gotoBlocks`、`t_errSrcBuf` 等等仍是带析构的 `thread_local`，worker 一碰就注册析构。真正炸的地方不是退出、而是 **worker 线程自己 return 的那一刻**：线程结束会走 `__cxa_thread_atexit` 析构链，MinGW + 静态链接下这条链会二次释放，堆被写坏，之后主线程随便一次 malloc/free 就 `0xC0000374`——所以现象是「脚本明明跑完了却 0 字节输出」，而且崩在第一次 `print` 之前（前面的 `workerWait` 已经让 4 个 worker 返回过）。
+
+与其把十几个对象一个个 pod 化，不如从线程本身收口：**worker 线程跑完不返回**，在末尾永久阻塞；线程 detach，进程退出时由 `std::_Exit` 统一回收，不跑任何析构。这样不管还剩多少个带析构的 `thread_local`，都永远走不到析构那一步。改完 CI windows job 全绿（同一 commit 之前是稳定红）。
+
 ## 0.64.8 — 2026-12-23
 
 **三项顺手语法：`until`、`for (i, v) in a`、`a[..]` 切片**
