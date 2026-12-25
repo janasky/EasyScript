@@ -1,0 +1,27 @@
+# 并发压测：8 个 worker 同时大量分配/扩容容器 + 抢同一把锁写 global
+global gsum = 0
+var mu = lock()
+var counter = atomic(0)
+func work() -> int {
+    array a = []
+    dict d = {}
+    string s = ""
+    int i = 0
+    while i < 4000 {
+        var x = a.push(i)
+        d["k" + str(i % 200)] = i
+        s = s + "x"
+        if len(s) > 64 { s = "" }
+        atomicAdd(counter, 1)
+        lockAcquire(mu)
+        gsum = gsum + i
+        lockRelease(mu)
+        i = i + 1
+    }
+    return 0
+}
+array hs = []
+for k = 0, k < 8, k++ { var h = worker("work"); var d0 = hs.push(h) }
+for h in hs { var d1 = workerWait(h) }
+print("sum=" + str(gsum))
+print("cnt=" + str(atomicGet(counter)))

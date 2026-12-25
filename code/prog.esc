@@ -1,0 +1,24 @@
+import term
+
+func main() -> void {
+    float times = int(input("请输入时间（秒）："))
+    float fps = times / 100.0
+    float proc = 0
+    int width = clamp(int(12 + 6 * log10(times + 1)), 12, 40)
+    while proc <= 100 {
+        term.clearLine()
+        write(term.barCustom(proc%, "barFit", width, width, "#", ".", "{percent}% {fulls}/{width}"))
+        proc += 1
+        sleep(fps)
+    }
+    print("")
+}
+
+func timer(func fun) -> float {
+    float before = nowMs()
+    fun()
+    float later = nowMs()
+    return (later - before) / 1000.0
+}
+
+timer(main)

@@ -1,0 +1,22 @@
+// 1) for 括号形式
+array a = [10, 20, 30]
+for (v) in a {
+    print("单变量: " + str(v))
+}
+for (i, v) in a {
+    print(f"双变量: {i} -> {v}")
+}
+for (i, v) in a if v > 15 {
+    print(f"带过滤: {i} -> {v}")
+}
+// 老写法必须继续能用
+for i, v in a {
+    print(f"无括号: {i} -> {v}")
+}
+for x in 0..3 {
+    print("区间: " + str(x))
+}
+// 括号 + 步长
+for (i, v) in a step 2 {
+    print(f"步长: {i} {v}")
+}
