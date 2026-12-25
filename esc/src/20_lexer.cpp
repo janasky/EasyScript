@@ -4694,12 +4694,23 @@ struct SyncBox
     std::deque<Variant> q;              // channel 队列
     bool closed = false;
     std::atomic<bool> held{false};      // 锁有没有被拿走
-    std::thread::id owner{};            // 谁拿的（release 时校验，防止跨线程瞎解）
+    // 谁拿的（release 时校验，防止跨线程瞎解）。存线程 id 哈希 +1，0 表示没人。
+    // 用 atomic 是因为「探测是否重入」这一步发生在 mtx.lock() 之前，本来就在锁外，
+    // 直接用 std::thread::id 就是实打实的数据竞争。
+    std::atomic<unsigned long long> owner{0};
     std::atomic<long long> counter{0};  // atomic() 用
 };
 static std::mutex g_syncMutex;
 static std::map<int, std::shared_ptr<SyncBox>> g_syncBoxes;
 static int g_syncNext = 1;
+
+// 当前线程的标识（哈希 +1，保证非 0），每线程算一次就够
+static inline unsigned long long tidKey()
+{
+    static thread_local unsigned long long k =
+        (unsigned long long)std::hash<std::thread::id>()(std::this_thread::get_id()) + 1ULL;
+    return k;
+}
 
 static std::shared_ptr<SyncBox> syncGet(int id)
 {
@@ -4930,7 +4941,25 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             g_workers[wid] = slot;
             g_allWorkers.push_back(slot);   // 退出时按这份全量列表 join
         }
-        std::thread th([wname, wargs, slot]() {            g_liveWorkers.fetch_add(1);
+        // 把父线程的顶层作用域克隆一份带进新线程：每个 Var 换一个独立 box，
+        // 这样 worker 里改变量只动自己的副本，不会和主线程抢同一个 Variant
+        // （共享 box 时两边同时赋值就是堆损坏）。global 变量走 g_shared，仍然是同一份。
+        std::vector<Var> wscope;
+        wscope.reserve(scope.size());
+        for (auto &pv : scope)
+        {
+            Var nv = pv;
+            nv.box = std::make_shared<Variant>(varValue(pv));
+            wscope.push_back(std::move(nv));
+        }
+        std::thread th([wname, wargs, slot, wscope = std::move(wscope)]() mutable {
+            scope = std::move(wscope);   // 线程本地作用域：进来先装上父线程的快照
+            // 子线程里发生的一切错误都先抛成 EvalError，由下面的 catch 收进 slot->hasErr，
+            // 再由主线程按它自己的 try 状态决定「抛出给 catch」还是「打印并计退出码」。
+            // （g_throwErrors / g_tryDepth 现在是每线程的，不能指望从主线程继承）
+            g_throwErrors = true;
+            g_tryDepth = 1;
+            g_liveWorkers.fetch_add(1);
             g_workerUsed.store(true);
             g_exec = true;          // 新线程有自己的副本，本来就默认 true，写一遍更稳
             g_errorCount = 0;       // 错误计数各线程各算，出没出错靠 slot->hasErr 回流
@@ -5073,23 +5102,23 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         if (!b) { if (g_exec) perr("%s: no such lock\n", fn.c_str()); return Variant::makeBool(false); }
         if (fn == "lockAcquire")
         {
-            if (b->held.load() && b->owner == std::this_thread::get_id())
+            if (b->held.load() && b->owner.load() == tidKey())
             {
                 if (g_exec) perr("lockAcquire: this thread already holds the lock (not reentrant)\n");
                 return Variant::makeBool(false);
             }
             b->mtx.lock();
-            b->owner = std::this_thread::get_id();
+            b->owner.store(tidKey());
             b->held.store(true);
             return Variant::makeBool(true);
         }
-        if (b->owner != std::this_thread::get_id())
+        if (b->owner.load() != tidKey())
         {
             if (g_exec) perr("lockRelease: lock is not held by this thread\n");
             return Variant::makeBool(false);
         }
         b->held.store(false);
-        b->owner = std::thread::id{};
+        b->owner.store(0);
         b->mtx.unlock();
         return Variant::makeBool(true);
 #else
