@@ -2,7 +2,9 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
-## 未发布 — 六项语法糖
+## 0.65.0
+
+### 六项语法糖
 
 补齐上一轮语法盘点里剩下的六个缺口，都有 `test/sugars2.esc` 兜底（含 baseline）：
 
@@ -18,7 +20,7 @@
 - `invokeFuncValueArgs` 走「只有一个 return 表达式」的快路径时没把 `ok` 置 true，导致 `f?()` 明明算出了结果却报 `?() call failed`。
 - 预扫 `prescanFuncs` 会把 `impl` 块里的 `func` 当成普通顶层函数登记一条 `params=0` 的空壳，和真定义签名不同、两条并存，`callFuncByName` 命中空壳就返回 0。现在预扫整块跳过 `impl`，`callFuncByName` 也优先取 body 非空的那条。
 
-## 未发布 — worker 并发崩溃修复
+### worker 并发崩溃修复
 
 CI 的 windows job 里 `test/worker_sync.esc` 偶发 `0xC0000374`（堆损坏），本地连跑 20 次都不复现。换到 Linux 上用 ThreadSanitizer 压这个用例，一次抓出 **36 个 data race**，逐类修掉：
 
