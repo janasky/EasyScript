@@ -897,15 +897,11 @@ inline Var makeVar(const std::string &name, Variant v, bool isConst = false, boo
     return x;
 }
 
-// 顶层作用域（frames 为空时变量就住这儿）。
-// 必须是 thread_local：worker 是真线程，共享同一个 vector 的话，两边同时 push_back
-// （扩容搬内存）或同时给同一个 Var 的 box 赋值，就是 Windows 上的 0xC0000374 堆损坏。
-// worker 启动时会拿到父线程这份表的克隆（每个 Var 各带独立 box），之后各写各的。
-thread_local TlsVec<std::vector<Var>> scope;
+std::vector<Var> scope;
 
 // ---------- defer：函数出口统一执行（后写的先执行）----------
-thread_local TlsVec<std::vector<std::vector<std::vector<Token>>>> g_deferFrames;
-thread_local std::vector<std::vector<Token>> *g_curDefers = nullptr;   // 正在录制的函数的 defer 列表
+thread_local std::vector<std::vector<std::vector<Token>>> g_deferFrames;
+std::vector<std::vector<Token>> *g_curDefers = nullptr;   // 正在录制的函数的 defer 列表
 
 // 当前是否处于「真正要执行」的分支：if/elif/else 里没命中的分支只解析不执行
 thread_local bool g_exec = true;
@@ -2446,37 +2442,10 @@ static bool genNext(std::shared_ptr<GenState> g);                // 取下一个
 std::set<std::string> g_globalDecls;   // 用 global 声明过的名字，函数里只认全局
 // 用 global 声明过的名字真正住在这里：所有文件（import 进来的模块）共用同一份
 std::map<std::string, Var> g_shared;
-
-// 多个 worker 同时执行 `global x = ...` 会往上面这张 map / 下面这个 set 里插节点，
-// 改红黑树结构就是明确的数据竞争，在 Windows 上表现为 0xC0000374 堆损坏。
-// 所以「新建条目」这条路统一走这把锁；已经存在的名字只做 find，不加锁
-// （多个线程并发只读遍历同一张 map 是安全的）。
-static std::mutex g_sharedMutex;
-
-// 拿到 name 在共享表里的槽；没有就在锁保护下建一个（v / isConst 只在真正新建时用）
-static Var *sharedEnsure(const std::string &name, const Variant &v, bool isConst)
-{
-    auto it = g_shared.find(name);
-    if (it != g_shared.end()) return &it->second;
-    std::lock_guard<std::mutex> lk(g_sharedMutex);
-    auto it2 = g_shared.find(name);
-    if (it2 != g_shared.end()) return &it2->second;
-    return &(g_shared[name] = makeVar(name, v, isConst));
-}
-
-// global 声明：登记名字 + 首次把值搬进共享表（两步都可能在别的 worker 里同时发生）
-static void sharedDeclareGlobal(const std::string &name, const Variant &init)
-{
-    {
-        std::lock_guard<std::mutex> lk(g_sharedMutex);
-        g_globalDecls.insert(name);
-    }
-    sharedEnsure(name, init, false);
-}
 const int MAX_CALL_DEPTH = 12000;      // 递归深度上限（每层是一个栈帧；exe 用 32MB 栈放着）
 
 // 正在执行的函数所属模块的顶层变量表（import 进来的模块函数读模块常量用）
-thread_local TlsVec<std::vector<std::shared_ptr<DictT>>> g_modScope;
+thread_local std::vector<std::shared_ptr<DictT>> g_modScope;
 
 // ---------- namespace ----------
 // 解析 namespace 块时，导出表放在 g_nsDict 里，函数/变量的登记名加 g_nsPrefix 前缀。
@@ -2504,7 +2473,7 @@ void setVarEx(const std::string &name0, Variant v, bool makeConst)
         auto it = g_shared.find(name);
         if (it == g_shared.end())
         {
-            sharedEnsure(name, v, makeConst);   // 可能是 worker 线程，走加锁的新建路径
+            g_shared[name] = makeVar(name, v, makeConst);
             return;
         }
         if (it->second.isConst && !makeConst) { perr("%s is const\n", name.c_str()); return; }
@@ -2567,7 +2536,7 @@ void declareLocal(const std::string &name, Variant v, bool isConst = false)
         if (g_globalDecls.count(name))     // global 名下声明：还是住在共享表里
         {
             auto it = g_shared.find(name);
-            if (it == g_shared.end()) sharedEnsure(name, v, isConst);
+            if (it == g_shared.end()) g_shared[name] = makeVar(name, v, isConst);
             else
             {
                 // 上一轮的盒子已经被闭包拿走：这一轮的声明要换一个新盒子，

@@ -1385,7 +1385,7 @@ static std::string diagnostics(const std::string &exe, const std::string &text)
     (void)exe;
     bool se = g_exec, sc = g_checkMode, ss = g_stopOnError, sj = g_diagJson;
     auto sd = g_diags;
-    auto sk = g_errSeenKeys.get();
+    auto sk = g_errSeenKeys;
     int sErr = g_errorCount, sDup = g_errDupHidden, sOvf = g_errOverflow;
 
     g_diags.clear();
@@ -2688,23 +2688,21 @@ static void *escRunThread(void *p)
     return 0;
 }
 
-// 退出前的收尾：worker 是同一进程里的真线程。
-// 这里最省事也最稳的做法是「输出刷干净，然后直接 _Exit」：
-//   - worker 线程退出时要做 thread_local 析构，MinGW + 静态链接下这条路径（__cxa_thread_atexit）
-//     在老版本 gcc 上会二次释放，把堆写坏 —— CI 上就是脚本明明跑完了、stdout 一个字节都没 flush、
-//     rc=0xC0000374 的偶发红。不 join、不跑静态析构，就整条躲过去了。
-//   - 进程结束时系统会回收所有线程和内存，worker 卡在 chanRecv 之类的地方也无所谓。
-// 之前是 join(3000) 再视情况强杀，但 join 本身就会踩到上面那个析构。
+// 退出前的收尾：worker 是同一进程里的真线程。以前是 detach，主线程直接 return 会让
+// exit() / _Exit 强杀还在 malloc/free 中的线程 —— Windows 上就是 0xC0000374 堆损坏、输出 0 字节。
+// 现在线程句柄留在 slot 里，这里统一 join：join 返回时连 thread_local 析构都做完了，
+// 之后再走静态析构才是安全的。只有卡在 chanRecv 这种永远等不到的线程才会超时收不掉。
 static int escExitCode(int rc)
 {
 #ifndef ESC_WASM
     if (g_workerUsed.load())
     {
+        int left = escJoinWorkers(3000);
         fflush(stdout);
         fflush(stderr);
         std::cout.flush();      // LSP / REPL 那几处走的是 cout
         std::cerr.flush();
-        std::_Exit(rc);
+        if (left > 0) std::_Exit(rc);   // 还有线程卡住：只能强杀，别碰静态析构
     }
 #endif
     return rc;

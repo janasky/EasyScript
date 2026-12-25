@@ -199,10 +199,7 @@ struct FastRetPlan
     std::vector<TokenType> argDecl;  // 对应实参的声明类型：进快路径前先按声明转，和建帧一致
 };
 
-// fidx -> 计划（函数重定义时清空）。
-// 每线程一份：这份缓存只由 FuncDef 内容决定，是纯函数结果，各线程各算一份完全等价；
-// 共享一份的话，worker 和主线程同时 emplace 就是这个 unordered_map 的堆损坏。
-static thread_local std::unordered_map<size_t, FastRetPlan> g_retPlans;
+static std::unordered_map<size_t, FastRetPlan> g_retPlans;   // fidx -> 计划（函数重定义时清空）
 
 static FastRetPlan analyzeReturnBody(const FuncDef &def)
 {
@@ -325,13 +322,10 @@ static bool evalFastRet(const FastRetPlan &plan, const std::vector<Variant> &arg
 static inline void profAddFast(const std::string &k, long long t0)
 {
     double total = (double)(profNowNs() - t0);
-    {
-        std::lock_guard<std::mutex> plk(g_profMutex);
-        ProfEntry &e = g_prof[k];
-        e.calls++;
-        e.ns += total;
-        e.selfNs += total;
-    }
+    ProfEntry &e = g_prof[k];
+    e.calls++;
+    e.ns += total;
+    e.selfNs += total;
     if (!g_profStack.empty()) g_profStack.back().childNs += total;
 }
 
@@ -5032,21 +5026,25 @@ void Parser::parseStmt()
             advance();
             if (g_exec)
             {
-                // 第一次声明：把这个名字原有的值搬进共享表，各文件看到的就是同一份
-                Variant init(0LL);
-                bool got = false;
-                if (!frames.empty())
-                    for (auto &x : frames.back())
-                        if (x.name == nm) { init = varValue(x); got = true; break; }
-                if (!got)
-                    for (auto &x : scope)
-                        if (x.name == nm) { init = varValue(x); got = true; break; }
-                if (!got && !g_modScope.empty() && g_modScope.back())
+                g_globalDecls.insert(nm);
+                if (g_shared.find(nm) == g_shared.end())
                 {
-                    auto it = g_modScope.back()->find(nm);
-                    if (it != g_modScope.back()->end()) init = it->second;
+                    // 第一次声明：把这个名字原有的值搬进共享表，各文件看到的就是同一份
+                    Variant init(0LL);
+                    bool got = false;
+                    if (!frames.empty())
+                        for (auto &x : frames.back())
+                            if (x.name == nm) { init = varValue(x); got = true; break; }
+                    if (!got)
+                        for (auto &x : scope)
+                            if (x.name == nm) { init = varValue(x); got = true; break; }
+                    if (!got && !g_modScope.empty() && g_modScope.back())
+                    {
+                        auto it = g_modScope.back()->find(nm);
+                        if (it != g_modScope.back()->end()) init = it->second;
+                    }
+                    g_shared[nm] = makeVar(nm, init);
                 }
-                sharedDeclareGlobal(nm, init);   // 登记名字 + 没有就新建，内部加锁
             }
             // 可选初始化：global x = 0
             if (current.type == TOK_EQ)

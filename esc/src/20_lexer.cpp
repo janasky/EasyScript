@@ -4628,8 +4628,9 @@ struct WorkerSlot
     std::shared_ptr<Variant> result = std::make_shared<Variant>(0LL);
     std::atomic<bool> done{false};
     std::atomic<bool> cancelled{false};
-    // 注意：这里刻意不持有 std::thread。worker 线程跑完不返回（见下面的永久阻塞循环），
-    // 所以句柄一旦留下就永远 join 不完，槽位析构时还会 std::terminate。统一 detach。
+    // 线程句柄：不 detach。退出时要 join 它——detach 的线程如果还在 malloc/free 中途，
+    // exit / _Exit 会强杀它，强杀在堆操作上就是 0xC0000374 / SIGSEGV。
+    std::thread th;
     // 子线程里出错时把错误带走，主线程 workerWait 时按主线程的语义重抛/打印
     std::atomic<bool> hasErr{false};
     std::string errType;
@@ -4649,12 +4650,41 @@ static std::vector<std::shared_ptr<WorkerSlot>> g_allWorkers;
 static int g_workerNext = 1;
 
 // 退出前把 worker 线程 join 干净，返回「超时没能收掉」的线程数。
-// 注意：现在 worker 线程跑完不会返回（结尾永久阻塞，见 worker() 里的说明），
-// 所以这里 join 不到任何东西，函数只是留个空壳给可能的调用方，直接返回 0。
+// 为什么不直接 _Exit：TerminateThread 一个正在 malloc/free 的线程，堆就坏了
+// （Windows 0xC0000374、Linux SIGSEGV）。join 返回时线程连 thread_local 析构都做完了，
+// 之后进程再走静态析构才安全。只有卡在 chanRecv 这种等不到的线程才会超时收不掉。
 int escJoinWorkers(int timeoutMs)
 {
-    (void)timeoutMs;
-    return 0;
+    std::vector<std::shared_ptr<WorkerSlot>> all;
+    {
+        std::lock_guard<std::mutex> lk(g_workerMutex);
+        all = g_allWorkers;   // 含被 cancel 后从 g_workers 删掉的那些
+    }
+    // 超时按「总共等这么久」算，不是每个线程各等一份，否则卡住几个就是好几倍
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    int left = 0;
+    for (size_t i = 0; i < all.size(); i++)
+    {
+        std::shared_ptr<WorkerSlot> &s = all[i];
+        if (!s->th.joinable()) continue;
+        while (!s->done.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (s->done.load())
+            s->th.join();      // 连 thread_local 析构一起等完
+        else
+        {
+            s->th.detach();    // 收不掉（多半卡在 chanRecv），只能交给进程
+            left++;
+        }
+    }
+    // join 完线程句柄都不可 join 了，列表可以清空：不清的话 slot 在 lambda 里释放时
+    // 会对 joinable 的 std::thread 调析构 → std::terminate
+    {
+        std::lock_guard<std::mutex> lk(g_workerMutex);
+        g_allWorkers.clear();
+    }
+    return left;
 }
 
 struct SyncBox
@@ -4664,23 +4694,12 @@ struct SyncBox
     std::deque<Variant> q;              // channel 队列
     bool closed = false;
     std::atomic<bool> held{false};      // 锁有没有被拿走
-    // 谁拿的（release 时校验，防止跨线程瞎解）。存线程 id 哈希 +1，0 表示没人。
-    // 用 atomic 是因为「探测是否重入」这一步发生在 mtx.lock() 之前，本来就在锁外，
-    // 直接用 std::thread::id 就是实打实的数据竞争。
-    std::atomic<unsigned long long> owner{0};
+    std::thread::id owner{};            // 谁拿的（release 时校验，防止跨线程瞎解）
     std::atomic<long long> counter{0};  // atomic() 用
 };
 static std::mutex g_syncMutex;
 static std::map<int, std::shared_ptr<SyncBox>> g_syncBoxes;
 static int g_syncNext = 1;
-
-// 当前线程的标识（哈希 +1，保证非 0），每线程算一次就够
-static inline unsigned long long tidKey()
-{
-    static thread_local unsigned long long k =
-        (unsigned long long)std::hash<std::thread::id>()(std::this_thread::get_id()) + 1ULL;
-    return k;
-}
 
 static std::shared_ptr<SyncBox> syncGet(int id)
 {
@@ -4911,25 +4930,7 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             g_workers[wid] = slot;
             g_allWorkers.push_back(slot);   // 退出时按这份全量列表 join
         }
-        // 把父线程的顶层作用域克隆一份带进新线程：每个 Var 换一个独立 box，
-        // 这样 worker 里改变量只动自己的副本，不会和主线程抢同一个 Variant
-        // （共享 box 时两边同时赋值就是堆损坏）。global 变量走 g_shared，仍然是同一份。
-        std::vector<Var> wscope;
-        wscope.reserve(scope.size());
-        for (auto &pv : scope)
-        {
-            Var nv = pv;
-            nv.box = std::make_shared<Variant>(varValue(pv));
-            wscope.push_back(std::move(nv));
-        }
-        std::thread th([wname, wargs, slot, wscope = std::move(wscope)]() mutable {
-            scope = std::move(wscope);   // 线程本地作用域：进来先装上父线程的快照
-            // 子线程里发生的一切错误都先抛成 EvalError，由下面的 catch 收进 slot->hasErr，
-            // 再由主线程按它自己的 try 状态决定「抛出给 catch」还是「打印并计退出码」。
-            // （g_throwErrors / g_tryDepth 现在是每线程的，不能指望从主线程继承）
-            g_throwErrors = true;
-            g_tryDepth = 1;
-            g_liveWorkers.fetch_add(1);
+        std::thread th([wname, wargs, slot]() {            g_liveWorkers.fetch_add(1);
             g_workerUsed.store(true);
             g_exec = true;          // 新线程有自己的副本，本来就默认 true，写一遍更稳
             g_errorCount = 0;       // 错误计数各线程各算，出没出错靠 slot->hasErr 回流
@@ -4966,16 +4967,10 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
             }
             slot->done.store(true);
             g_liveWorkers.fetch_sub(1);
-            // 关键：线程绝不能从这里 return。
-            // MinGW + 静态链接下，线程正常退出会走 thread_local 的 __cxa_thread_atexit 析构链，
-            // 那套东西在这个组合里会二次释放，把堆写坏 —— 表现就是脚本明明跑完了，
-            // 后面某次 malloc/free 才炸 0xC0000374（CI 上稳定复现、本地 gcc 16 不复现），
-            // 而且 stdout 一个字节都没 flush。永远阻塞住，线程资源由进程退出时统一回收
-            // （escExitCode 那边走 std::_Exit，不跑任何析构）。
-            for (;;) std::this_thread::sleep_for(std::chrono::hours(24));
         });
-        // detach：见 WorkerSlot 的注释，句柄留着也 join 不回来
-        th.detach();
+        // 不 detach：句柄留在 slot 里，退出时 escJoinWorkers 会 join 它。
+        // detach 出去的话，进程退出会强杀还在跑 malloc/free 的线程 → 堆损坏。
+        slot->th = std::move(th);
         return Variant((long long)wid);
 #else
         return Variant(-1LL);
@@ -5078,23 +5073,23 @@ Variant callBuiltin(const std::string &fn, std::vector<Variant> &args)
         if (!b) { if (g_exec) perr("%s: no such lock\n", fn.c_str()); return Variant::makeBool(false); }
         if (fn == "lockAcquire")
         {
-            if (b->held.load() && b->owner.load() == tidKey())
+            if (b->held.load() && b->owner == std::this_thread::get_id())
             {
                 if (g_exec) perr("lockAcquire: this thread already holds the lock (not reentrant)\n");
                 return Variant::makeBool(false);
             }
             b->mtx.lock();
-            b->owner.store(tidKey());
+            b->owner = std::this_thread::get_id();
             b->held.store(true);
             return Variant::makeBool(true);
         }
-        if (b->owner.load() != tidKey())
+        if (b->owner != std::this_thread::get_id())
         {
             if (g_exec) perr("lockRelease: lock is not held by this thread\n");
             return Variant::makeBool(false);
         }
         b->held.store(false);
-        b->owner.store(0);
+        b->owner = std::thread::id{};
         b->mtx.unlock();
         return Variant::makeBool(true);
 #else

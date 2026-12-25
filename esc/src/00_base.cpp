@@ -250,12 +250,10 @@ inline bool userOpHasPrefix(const std::string &acc)
     return false;
 }
 
-// 下面这几个都是「当前线程正在解析/执行到哪」的游标，worker 是真线程，
-// 共享一份就会互相串行号，所以一律 thread_local。
-thread_local int g_tokLine = 1;   // 最近一次取字符时的行号，Token 构造时取它
-thread_local int g_tokCol = 1;    // 最近一次取字符时的列号（从 1 开始）
-thread_local int g_tokSrcId = 0;  // 最近一次取字符时用的是哪份源码，Token 构造时取它
-thread_local int g_errSrcId = 0;  // 报错位置所在的那份源码
+int g_tokLine = 1;   // 最近一次取字符时的行号，Token 构造时取它
+int g_tokCol = 1;    // 最近一次取字符时的列号（从 1 开始）
+int g_tokSrcId = 0;  // 最近一次取字符时用的是哪份源码，Token 构造时取它
+int g_errSrcId = 0;  // 报错位置所在的那份源码
 
 // 报错要能显示源码行，连回放（函数体/循环体）也要对得上：
 // 每份被词法分析过的源码留一份，Token 记住自己在哪一份里。
@@ -281,10 +279,10 @@ std::string srcText(int id)
     if (id >= 0 && id < (int)g_srcPool.size()) return g_srcPool[id];
     return std::string();
 }
-thread_local int g_errLine = 1;   // 报错时打印的行号
-thread_local int g_errCol = 1;    // 报错时打印的列号
-thread_local int g_lastIdentLine = 0;   // 最近吃掉的那个标识符的位置：报「未定义变量」时插入符指它
-thread_local int g_lastIdentCol = 0;
+int g_errLine = 1;   // 报错时打印的行号
+int g_errCol = 1;    // 报错时打印的列号
+int g_lastIdentLine = 0;   // 最近吃掉的那个标识符的位置：报「未定义变量」时插入符指它
+int g_lastIdentCol = 0;
 
 // --diagnose：错误不打印成人读的文本，收集成 JSON 交给 VS Code 扩展做 Problems 诊断
 bool g_diagJson = false;
@@ -332,54 +330,8 @@ struct ExitSignal {
     int code;
 };
 
-// ---- 线程本地容器（给 worker 用）----
-// MinGW + 静态链接时，线程里首次初始化的 thread_local 非平凡对象（vector / set / string…）
-// 会在线程退出时走 __cxa_thread_atexit 析构；老版本 gcc 上这条路径会二次释放，
-// 把堆写坏（CI 上就是 worker_basic / worker_sync 必崩、stdout 一个字都没 flush，rc=0xC0000374）。
-// 所以这些变量一律包一层「析构平凡」的壳：真正的容器放在堆上、永不回收
-// （每线程一份、进程结束就还给系统，量很小）。
-template <class T>
-struct TlsVec
-{
-    T *p = nullptr;
-    T &v()
-    {
-        if (!p) p = new T();
-        return *p;
-    }
-    T &get() { return v(); }
-    operator T &() { return v(); }   // 让 std::move(g_x)、传引用形参这类写法照旧可用
-    void push_back(const typename T::value_type &x) { v().push_back(x); }
-    void push_back(typename T::value_type &&x) { v().push_back(std::move(x)); }
-    void pop_back() { v().pop_back(); }
-    typename T::reference back() { return v().back(); }
-    typename T::const_reference back() const { return const_cast<TlsVec *>(this)->v().back(); }
-    bool empty() const { return p == nullptr || p->empty(); }   // 只读，不分配
-    size_t size() const { return p ? p->size() : 0; }
-    void clear()
-    {
-        if (p) p->clear();
-    }
-    void resize(size_t n) { v().resize(n); }
-    void reserve(size_t n) { v().reserve(n); }
-    typename T::reference operator[](size_t i) { return v()[i]; }
-    typename T::const_reference operator[](size_t i) const { return (*p)[i]; }
-    typename T::iterator begin() { return v().begin(); }
-    typename T::iterator end() { return v().end(); }
-    TlsVec &operator=(const T &x)
-    {
-        v() = x;
-        return *this;
-    }
-    TlsVec &operator=(T &&x)
-    {
-        v() = std::move(x);
-        return *this;
-    }
-};
-
-thread_local bool g_throwErrors = false;   // 在 try 块里：报错改成抛异常，交给 catch
-thread_local int g_tryDepth = 0;
+bool g_throwErrors = false;   // 在 try 块里：报错改成抛异常，交给 catch
+int g_tryDepth = 0;
 
 // 运行期报错默认「收集起来继续跑」，最后统一汇总报错条数；
 // --stop-on-error 可以恢复「第一条错就停」。
@@ -400,9 +352,9 @@ std::mutex g_covMutex;
 thread_local int g_errorCount = 0;   // 本次运行累计报错条数，决定进程退出码（worker 各线程各算，错了靠 hasErr 回流）
 // 同一个位置同一条消息只打一遍：循环体里写错一行，以前会刷几十万条、
 // 控制台直接卡死（实测 30 万次循环喷出 46 MB 文本）。重复的只计数，末尾合并成一行。
-thread_local TlsVec<std::set<std::string>> g_errSeenKeys;
-thread_local int g_errDupHidden = 0;       // 被合并掉的重复错误次数
-thread_local int g_errOverflow = 0;        // 超过打印上限、没显示出来的错误处数
+static std::set<std::string> g_errSeenKeys;
+int g_errDupHidden = 0;       // 被合并掉的重复错误次数
+int g_errOverflow = 0;        // 超过打印上限、没显示出来的错误处数
 static const int kErrPrintMax = 200;
 
 // --diagnose --run：真跑一遍脚本，好把运行期错误也收进 Problems（编辑器里不用先手跑一遍）
@@ -784,13 +736,9 @@ static bool lexErrOnce(const char *tag, int sid, int ln, int cl)
 struct ProfEntry { long long calls = 0; double ns = 0.0; double selfNs = 0.0; };
 static bool g_profMode = false;
 static std::map<std::string, ProfEntry> g_prof;
-// g_prof 是各线程汇总到一处的（--profile 要打整体报告），写入必须加锁；
-// 只有 g_profMode 打开时才会走这条路，平时零开销。
-static std::mutex g_profMutex;
 
 struct ProfFrame { std::string key; long long t0; double childNs; };
-// 调用栈是「当前线程正在调谁」，必须每线程一份，不然 worker 会往主线程的栈里塞帧
-static thread_local TlsVec<std::vector<ProfFrame>> g_profStack;
+static std::vector<ProfFrame> g_profStack;
 
 static inline long long profNowNs()
 {
@@ -819,13 +767,10 @@ struct ProfTimer
         std::string k = g_profStack[idx].key;
         double child = g_profStack[idx].childNs;
         g_profStack.pop_back();
-        {
-            std::lock_guard<std::mutex> plk(g_profMutex);   // worker 线程也会记
-            ProfEntry &e = g_prof[k];
-            e.calls++;
-            e.ns += total;
-            e.selfNs += (child < total) ? (total - child) : 0.0;
-        }
+        ProfEntry &e = g_prof[k];
+        e.calls++;
+        e.ns += total;
+        e.selfNs += (child < total) ? (total - child) : 0.0;
         if (!g_profStack.empty()) g_profStack.back().childNs += total;
     }
 };
@@ -863,11 +808,7 @@ static void printCoverage()
 static void printProfile(double totalMs)
 {
     if (!g_profMode || g_prof.empty()) return;
-    std::vector<std::pair<std::string, ProfEntry>> v;
-    {
-        std::lock_guard<std::mutex> plk(g_profMutex);
-        v.assign(g_prof.begin(), g_prof.end());
-    }
+    std::vector<std::pair<std::string, ProfEntry>> v(g_prof.begin(), g_prof.end());
     std::sort(v.begin(), v.end(),
               [](const std::pair<std::string, ProfEntry> &a, const std::pair<std::string, ProfEntry> &b) {
                   return a.second.selfNs > b.second.selfNs;
@@ -950,7 +891,7 @@ void perr(const char *fmt, ...)
     }
     // 去重 + 限条（普通执行路径同样要挡：循环里同一行报错会被重复触发）
     std::string key = std::to_string(g_errLine) + ":" + std::to_string(g_errCol) + ":" + std::string(buf);
-    if (!g_errSeenKeys.get().insert(key).second) { g_errDupHidden++; return; }
+    if (!g_errSeenKeys.insert(key).second) { g_errDupHidden++; return; }
     if ((int)g_errSeenKeys.size() > kErrPrintMax) { g_errOverflow++; g_errorCount++; return; }
 
     char head[64];

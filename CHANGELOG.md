@@ -2,28 +2,6 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
-## 未发布 — worker 并发崩溃修复
-
-CI 的 windows job 里 `test/worker_sync.esc` 偶发 `0xC0000374`（堆损坏），本地连跑 20 次都不复现。换到 Linux 上用 ThreadSanitizer 压这个用例，一次抓出 **36 个 data race**，逐类修掉：
-
-- **变量表 `scope` 改 thread_local**（主因）：worker 和主线程原本共用同一个 `std::vector<Var>`，并发 `push_back` 时扩容搬内存、或同时对同一个 `Var` 的 box 赋值，都会把堆写坏。worker 启动时克隆父线程的顶层作用域，每个 `Var` 各带独立 box；`global` 变量仍共享同一份 `g_shared`。
-- **`g_retPlans` 改 thread_local**：函数返回快路径的 `unordered_map` 缓存，两边同时 `emplace` 同样是堆损坏。这份缓存只由 `FuncDef` 内容决定，各线程各算一份完全等价。
-- **`g_prof` 加锁**：`--profile` 下 worker 与主线程会同时写那张 `std::map`；`g_profStack` 同时改 thread_local。
-- **`g_shared` / `g_globalDecls` 的新建路径加锁**：多个 worker 同时执行 `global x = ...` 会并发往红黑树里插节点。已存在的名字仍走无锁 `find`（多线程并发只读遍历是安全的），热路径不变。
-- **词法与报错游标改 thread_local**：`g_tokLine` / `g_tokCol` / `g_tokSrcId` / `g_errLine` / `g_errCol` / `g_errSrcId` / `g_lastIdentLine` / `g_lastIdentCol`，否则 worker 报错会把主线程的行号写乱。
-- **错误状态改 thread_local**：`g_throwErrors` / `g_tryDepth` / `g_errSeenKeys` / `g_errDupHidden` / `g_errOverflow`。子线程里发生的一切错误先抛成 `EvalError`，由线程体收进 `slot->hasErr`，再由主线程按自己的 try 状态决定「抛出给 catch」还是「打印并计退出码」——所以 worker 里的错误照样能回流。
-- **`SyncBox::owner` 改 atomic**：锁的重入探测发生在 `mtx.lock()` 之前，本来就在锁外，用 `std::thread::id` 是裸竞争；现在存线程 id 哈希 +1。
-
-修完 ThreadSanitizer 从 36 个 race 降到 5 个，剩下 5 个都是「脚本自己的 global 变量被多线程读写」——这一层本来就该由脚本用 `lock` 保护（实测 8 线程 × 5 万次加锁累加，结果精确 400000），而且是值层面的宽松读，不会破坏堆。
-
-回归：`worker_sync.esc` 连跑 20 次 0 失败；8 worker 容器扩容 + global 抢锁混合压测 15 轮结果恒定；`run_all` 236/236；`fmt_check` 连跑 5 次全绿。
-
-**补一刀**：上面这套改完，CI 上又暴露出第二个问题——`thread_local` 的容器在 MinGW + 静态链接下，线程退出时走 `__cxa_thread_atexit` 析构会二次释放，`worker_basic` / `worker_sync` 直接 `0xC0000374`，stdout 一个字节都没 flush（本地 gcc 16 不复现）。所以新增 `TlsVec<T>`：析构平凡，真正的容器放在堆上、永不回收（每线程一份，量很小），`scope` / `g_deferFrames` / `g_modScope` / `g_profStack` / `g_errSeenKeys` 全部换成它。改完 CI 五个 job 全绿。
-
-**再补一刀（这次是根因）**：只包住那 5 个容器还不够——`frames`、`g_callStack`、`frameLevel`、`g_retVal`、`g_lastErrType/Msg/Stack`、`g_memoCache`、`g_modCtx`、`g_gotoBlocks`、`t_errSrcBuf` 等等仍是带析构的 `thread_local`，worker 一碰就注册析构。真正炸的地方不是退出、而是 **worker 线程自己 return 的那一刻**：线程结束会走 `__cxa_thread_atexit` 析构链，MinGW + 静态链接下这条链会二次释放，堆被写坏，之后主线程随便一次 malloc/free 就 `0xC0000374`——所以现象是「脚本明明跑完了却 0 字节输出」，而且崩在第一次 `print` 之前（前面的 `workerWait` 已经让 4 个 worker 返回过）。
-
-与其把十几个对象一个个 pod 化，不如从线程本身收口：**worker 线程跑完不返回**，在末尾永久阻塞；线程 detach，进程退出时由 `std::_Exit` 统一回收，不跑任何析构。这样不管还剩多少个带析构的 `thread_local`，都永远走不到析构那一步。改完 CI windows job 全绿（同一 commit 之前是稳定红）。
-
 ## 0.64.8 — 2026-12-23
 
 **三项顺手语法：`until`、`for (i, v) in a`、`a[..]` 切片**
