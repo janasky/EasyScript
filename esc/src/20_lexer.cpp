@@ -796,6 +796,12 @@ public:
                     advance();
                     return Token(TOK_SAFELBRACK);
                 }
+                // ?( 一定就是安全调用（三元要写 a ? b : c，括号不会紧贴着 ?）
+                if (peek() == '(')
+                {
+                    advance();
+                    return Token(TOK_SAFECALL);
+                }
                 return Token(TOK_QUESTION);
             case '=':
                 // === 与 !== 当同类型比较用（语言里没有区分类型的相等，直接归到 == / !=）
@@ -2787,7 +2793,7 @@ static std::string bcSerialize()
     std::string out;
     out += "ESCB";
     // 3：0.64.8 加了 TOK_UNTIL，TokenType 编号后移，旧 .escb 一律拒收
-    bcPutU32(out, 3);
+    bcPutU32(out, 4);   // 4：加了 TOK_SAFECALL，token 编号变了，旧缓存不能再读
     bcPutU32(out, (unsigned)g_bcUnits.size());
     for (size_t i = 0; i < g_bcUnits.size(); i++)
     {
@@ -2804,7 +2810,7 @@ static bool bcDeserialize(const std::string &blob)
     if (blob.size() < 12 || blob.compare(0, 4, "ESCB") != 0) return false;
     BcReader r(blob);
     r.p = 4;
-    if (r.u32() != 3) return false;
+    if (r.u32() != 4) return false;
     unsigned n = r.u32();
     if (!r.ok || n == 0 || n > 100000) return false;
     g_bcUnits.clear();
@@ -2852,7 +2858,7 @@ static std::string bcHex64(unsigned long long v)
 static bool bcCacheSave(const std::string &path, const std::vector<Token> &toks)
 {
     std::string out = "ESCT";
-    bcPutU32(out, 3);   // 3：TOK_UNTIL 之后 token 编号变了，旧缓存不能再读
+    bcPutU32(out, 4);   // 4：加了 TOK_SAFECALL，token 编号变了，旧缓存不能再读
     bcPutToks(out, toks);
     std::ofstream f(ioPath(path).c_str(), std::ios::binary | std::ios::trunc);
     if (!f) return false;
@@ -2868,7 +2874,7 @@ static bool bcCacheLoad(const std::string &path, std::vector<Token> &toks)
     if (blob.size() < 12 || blob.compare(0, 4, "ESCT") != 0) return false;
     BcReader r(blob);
     r.p = 4;
-    if (r.u32() != 3) return false;
+    if (r.u32() != 4) return false;
     unsigned tc = r.u32();
     if (!bcGetToks(r, toks, tc)) return false;
     return r.p <= blob.size() && !toks.empty();

@@ -2082,6 +2082,84 @@ print(p.label())                # ann/9
 `dict` `str` `chr` `int` `float` `decimal`、类名、结构体名都能当接收者。
 内建方法名优先：给数组加 `push` 不会盖掉原来的 `push`。
 
+### 0.65.0 六项语法糖
+
+**① `while var v = expr {}` 空值绑定**（`until var` 同款）：条件里直接解包可空值，拿到 null 就退出循环。
+只认 null，`0` / `""` / `false` 都不算假。
+
+```esc
+while var line = readLine() { print(line) }     # 读到 null 停
+```
+
+**② `_` 占位符 lambda**：实参里写裸 `_`，整段实参自动变成一个形参名为 `_` 的匿名函数。
+
+```esc
+print([1, 2, 3].map(_ * 2))        # [2, 4, 6]
+print([1, 2, 3].filter(_ > 1))     # [2, 3]
+print(["ab", "c"].map(len(_)))     # [2, 1]
+```
+
+外层自己声明过 `_` 时按普通变量走，不改写。
+
+**③ `f?()` 安全调用**：目标不是函数（典型是 null）就整个调用跳过、结果给 null，实参不求值。
+能接在安全链里。
+
+```esc
+var cb = null
+print(cb?())            # null
+print(cb?(1, 2))        # null，1 和 2 不会被求值
+print(add?(1, 2))       # 3（add 是真函数）
+print(o?.get?())        # o 为 null 时直接 null
+```
+
+**④ `impl T { func m() ... }` 扩展方法**：`func (T self) m()` 的另一种写法，`self` 就是接收者。
+内置类型和自定义类都行。
+
+```esc
+impl int {
+    func twice() -> int { return self * 2 }
+    func clamp(lo, hi) -> int {
+        var r = self
+        if r < lo { r = lo }
+        if r > hi { r = hi }
+        return r
+    }
+}
+impl array {
+    func total() -> int {
+        var s = 0
+        for v in self { s = s + v }
+        return s
+    }
+}
+print(5.twice())            # 10
+print(100.clamp(0, 10))     # 10
+print([1, 2, 3].total())    # 6
+```
+
+**⑤ `a[1..=3]` 闭区间切片**：右端闭合，等价 `a[1:4]`；`a[..=1]` 从头、`a[1..=]` 到尾。
+步长为负时右端自动变成 `end - 1`。老写法 `a[1:3]` / `a[1..3]` 语义不变。
+
+```esc
+var a = [10, 20, 30, 40, 50]
+print(a[1..=3])     # [20, 30, 40]
+print(a[..=1])      # [10, 20]
+```
+
+**⑥ `switch case 1 => ...` 箭头分支**：`=>` 和 `:` 等价，表达式版、语句版、`default` 都吃。
+
+```esc
+var s = switch n {
+    case 1 => "one"
+    case 2 => "two"
+    default => "many"
+}
+switch n {
+    case 1 => print("one")
+    default => print("many")
+}
+```
+
 ### 类属性（getter / setter）
 
 方法名写成 `get 名字` / `set 名字`，就变成属性：`o.x` 读调用 getter，`o.x = v` 写调用 setter。

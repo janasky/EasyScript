@@ -1,0 +1,76 @@
+// 0.64.9 六项语法糖：while var 空值绑定 / _ 占位 lambda / f?() 安全调用
+//                   / impl 扩展方法 / a[1..=3] 闭区间切片 / switch 的 case =>
+
+// ① while var：拿到 null 就停（0 不算假）
+var q = [1, 2, 3]
+var qi = 0
+func nextOrNull() -> int? {
+    if qi >= len(q) { return null }
+    qi = qi + 1
+    return q[qi - 1]
+}
+var acc = 0
+while var v = nextOrNull() {
+    acc = acc + v
+}
+print("while var: " + str(acc))
+
+// ② _ 占位符 lambda
+var xs = [1, 2, 3]
+print("_ map: " + str(xs.map(_ * 2)))
+print("_ filter: " + str(xs.filter(_ > 1)))
+print("_ nested: " + str(xs.map(_ + _)))
+
+// ③ f?() 安全调用：目标不是函数就给 null，链上不炸
+func add(a, b) { return a + b }
+var nilFun = null
+print("safe null: " + str(nilFun?()))
+print("safe real: " + str(add?(1, 2)))
+var box = null
+print("safe chain: " + str(box?.get?()))
+
+// ④ impl 扩展方法
+impl int {
+    func twice() -> int { return self * 2 }
+    func clamp(lo, hi) -> int {
+        var r = self
+        if r < lo { r = lo }
+        if r > hi { r = hi }
+        return r
+    }
+}
+impl array {
+    func total() -> int {
+        var s = 0
+        for e in self { s = s + e }
+        return s
+    }
+}
+impl str {
+    func shout() -> str { return self + "!" }
+}
+print("impl int: " + str(5.twice()))
+print("impl clamp: " + str(100.clamp(0, 10)))
+print("impl array: " + str([1, 2, 3].total()))
+print("impl str: " + "hi".shout())
+
+// ⑤ 闭区间切片 a[1..=3]
+var arr = [10, 20, 30, 40, 50]
+print("slice ..=: " + str(arr[1..=3]))
+print("slice ..= open: " + str(arr[..=1]))
+print("slice ..= tail: " + str(arr[1..=]))
+print("slice : still: " + str(arr[1:3]))
+
+// ⑥ switch 的 case =>（表达式和语句都认）
+var n = 2
+var s = switch n {
+    case 1 => "one"
+    case 2 => "two"
+    default => "many"
+}
+print("switch expr: " + s)
+switch n {
+    case 1 => print("switch stmt: one")
+    case 2 => print("switch stmt: two")
+    default => print("switch stmt: many")
+}

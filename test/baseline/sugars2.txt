@@ -1,0 +1,17 @@
+while var: 6
+_ map: [2, 4, 6]
+_ filter: [2, 3]
+_ nested: [2, 4, 6]
+safe null: null
+safe real: 3
+safe chain: null
+impl int: 10
+impl clamp: 10
+impl array: 6
+impl str: hi!
+slice ..=: [20, 30, 40]
+slice ..= open: [10, 20]
+slice ..= tail: [20, 30, 40, 50]
+slice : still: [20, 30]
+switch expr: two
+switch stmt: two

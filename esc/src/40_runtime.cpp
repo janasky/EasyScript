@@ -696,6 +696,29 @@ void Parser::parseWhile()
     g_pendingLabel.clear();
     advance();   // 吃掉 while / until
 
+    // while var v = expr { }：每轮重新求值，拿到 null 就停，不是 null 就把值绑给 v
+    // （if var / if let 那套的循环版；body 里直接能用 v，不用自己在末尾再取一次）
+    bool isLet = false;
+    std::string letName;
+    if (current.type == TOK_LET || current.type == TOK_VAR)
+    {
+        advance();
+        if (current.type != TOK_IDENT)
+        {
+            perr("need a name after while var\n");
+            return;
+        }
+        letName = current.strVal;
+        advance();
+        if (current.type != TOK_EQ)
+        {
+            perr("need '=' after while var name\n");
+            return;
+        }
+        advance();
+        isLet = true;
+    }
+
     // ---------- 条件：解析一次，同时把 token 录下来，之后每轮重放重算 ----------
     std::vector<Token> condToks;
 
@@ -715,7 +738,12 @@ void Parser::parseWhile()
         return;
     }
 
-    bool runFirst = outer && (negate ? !isTruthy(cond) : isTruthy(cond));
+    // var 绑定的真值就是「不是 null」，不然 isTruthy(0) 也会停
+    auto condOk = [&](const Variant &c) {
+        if (isLet) return negate ? (c.tag == Variant::TAG_NULL) : (c.tag != Variant::TAG_NULL);
+        return negate ? !isTruthy(c) : isTruthy(c);
+    };
+    bool runFirst = outer && condOk(cond);
 
     // ':' / '{' 不属于循环体，先换掉再开始录
     advance();
@@ -749,6 +777,7 @@ void Parser::parseWhile()
     // 第一轮：和后面每轮一样走重放
     if (runFirst && g_flow == FLOW_NORMAL)
     {
+        if (isLet && g_exec) declareLocal(letName, cond);   // body 里要用 v
         g_loopDepth++;          // 重放时 break/continue 仍然要在循环里
         execTokenBlock(bodyToks);
         g_loopDepth--;
@@ -775,8 +804,9 @@ void Parser::parseWhile()
         clex.replayTokens = condToks;
         Parser cp(clex);
         {
-            bool cv = isTruthy(cp.parseExpr());
-            if (negate ? cv : !cv) break;
+            Variant cvR = cp.parseExpr();
+            if (!condOk(cvR)) break;
+            if (isLet && g_exec) declareLocal(letName, cvR);   // 每轮换新值
         }
 
         execTokenBlock(bodyToks);
@@ -1267,7 +1297,7 @@ void Parser::parseSwitch()
                 g_exec = savedWG;
                 if (!isTruthy(gvW)) hit = false;
             }
-            if (current.type != TOK_COLON)
+            if (current.type != TOK_COLON && current.type != TOK_FATARROW)
             {
                 perr("need ':' after case\n");
                 break;
@@ -1292,7 +1322,7 @@ void Parser::parseSwitch()
         else if (current.type == TOK_DEFAULT || current.type == TOK_ELSE)
         {
             advance();
-            if (current.type != TOK_COLON)
+            if (current.type != TOK_COLON && current.type != TOK_FATARROW)
             {
                 perr("need ':' after default\n");
                 break;
@@ -1755,6 +1785,21 @@ void Parser::prescanFuncs()
 
     while (current.type != TOK_EOF)
     {
+        // impl T { func m() ... }：块里的 func 带一个隐式 self 形参，和这里的占位签名对不上，
+        // 整块跳过，交给 parseFunc 真正解析时登记（否则会留下一条 params=0 的空壳抢在前面）
+        if (current.type == TOK_IDENT && current.strVal == "impl")
+        {
+            advance();
+            while (current.type != TOK_LBRACE && current.type != TOK_EOF) advance();
+            int d = 0;
+            while (current.type != TOK_EOF)
+            {
+                if (current.type == TOK_LBRACE) d++;
+                else if (current.type == TOK_RBRACE) { d--; if (d == 0) { advance(); break; } }
+                advance();
+            }
+            continue;
+        }
         if (current.type != TOK_FUNC) { advance(); continue; }
         if (!funcStartsDef()) { advance(); continue; }   // funcref cb = f 不是函数定义，别登记
         advance();
@@ -1993,7 +2038,15 @@ bool Parser::callExtMethod(const std::string &tname, const std::string &meth, Va
 void Parser::parseFunc(std::string namePrefix)
 {
     std::string extTy, extSn;
-    const bool isExt = extMethodAhead(extTy, extSn);   // 先判形态：extMethodAhead 要求当前是 func
+    bool isExt = false;
+    if (!g_implSelf.empty())
+    {
+        // impl T { func m() ... }：和 func (T self) m() 走同一条注册路
+        extTy = g_implSelf;
+        extSn = "self";
+        isExt = true;
+    }
+    if (!isExt) isExt = extMethodAhead(extTy, extSn);   // 先判形态：extMethodAhead 要求当前是 func
     advance();   // 吃掉 func
     if (isExt && current.type == TOK_LPAREN)
     {
@@ -2003,6 +2056,13 @@ void Parser::parseFunc(std::string namePrefix)
         if (current.type == TOK_LT) eatTypeArgsSuffix();
         advance();                                  // this 名
         advance();                                  // )
+        extDeclType = extTy;
+        extSelfName = extSn;
+        extSelfPending = true;
+    }
+    else if (isExt)
+    {
+        // impl T { func m() ... }：self 的绑定已经由 extTy/extSn 给好，这里补上登记
         extDeclType = extTy;
         extSelfName = extSn;
         extSelfPending = true;
@@ -2975,6 +3035,7 @@ Variant Parser::invokeFuncValueArgs(const Variant &fv, std::vector<Variant> &arg
         if (tryFastReturn(fidx, def, args, fast))
         {
             g_voidCall = (def.retType == TOK_IDENT || def.retType == TOK_VOID);
+            ok = true;          // 快路径也算调用成功，否则 ?() 会误判成失败
             return fast;
         }
     }
@@ -5330,6 +5391,26 @@ void Parser::parseStmt()
         }
     }
 
+    // impl int { func twice() ... }：给已有类型挂方法，等价于 func (int self) twice() ...
+    if (current.type == TOK_IDENT && current.strVal == "impl")
+    {
+        Lexer::Snap si = lex.snapshot();
+        Token ti = current;
+        markRecord();
+        advance();
+        bool isTypeNext = (current.type == TOK_INT || current.type == TOK_FLOAT || current.type == TOK_STR ||
+                           current.type == TOK_CHR || current.type == TOK_ARRAY || current.type == TOK_DICT ||
+                           current.type == TOK_PTR || current.type == TOK_IDENT);
+        lex.restore(si);
+        current = ti;
+        rollbackRecord();
+        if (isTypeNext)
+        {
+            parseImplBlock();
+            return;
+        }
+    }
+
     // const 常量声明：const int x = 3 / const x = 3
     if (current.type == TOK_CONST)
     {
@@ -5933,9 +6014,16 @@ Variant callFuncByName(const std::string &nm_, std::vector<Variant> &args, bool 
 {
     std::string nm = nm_;
     found = false;
-    size_t fidx = funcs.size();
+    // 同名可能有多条：预扫留下的占位（body 空）要排在真定义后面，
+    // 优先取 body 非空的那条，否则退回第一个同名（内建占位就是这么被调用的）
+    size_t fidx = funcs.size(), firstSame = funcs.size();
     for (size_t i = 0; i < funcs.size(); i++)
-        if (funcs[i].name == nm) { fidx = i; break; }
+    {
+        if (funcs[i].name != nm) continue;
+        if (firstSame == funcs.size()) firstSame = i;
+        if (!funcs[i].body.empty()) { fidx = i; break; }
+    }
+    if (fidx == funcs.size()) fidx = firstSame;
     if (fidx == funcs.size() && !g_aliases.empty())
     {
         std::string al = resolveAliasName(nm);
@@ -8264,8 +8352,8 @@ static bool bcCompile(const std::string &scriptPath, std::string &blob)
     int hit = 0, total = 0;
     // token 缓存的格式版本：TokenType 枚举一变，旧缓存里存的编号就和新二进制对不上，
     // 必须换 key（改枚举时把这个数字加一），否则会出现「直接跑正常、读缓存报错」
-    // escbc-6：0.64.8 加了 TOK_UNTIL，枚举号整体后移
-    static const char *BC_FMT_VER = "escbc-6";
+    // escbc-7：0.64.9 加了 TOK_SAFECALL，枚举号又动了
+    static const char *BC_FMT_VER = "escbc-7";
 
     g_bcUnits.clear();
 
@@ -9319,7 +9407,7 @@ static int doLint(const std::string &path)
     return errs ? 1 : 0;
 }
 
-static const char *ESC_VERSION = "0.64.8";
+static const char *ESC_VERSION = "0.65.0";
 
 static void printUsage()
 {

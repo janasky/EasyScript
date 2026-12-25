@@ -2,6 +2,22 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 未发布 — 六项语法糖
+
+补齐上一轮语法盘点里剩下的六个缺口，都有 `test/sugars2.esc` 兜底（含 baseline）：
+
+- **`while var v = expr {}` 空值绑定**：和已有 `if var v = expr` 对称。循环条件里直接解包可空值，拿到 null 就停；**0 / "" / false 不算假**，只认 null。`until var` 同款。
+- **`_` 占位符 lambda**：`a.map(_ * 2)` / `a.filter(_ > 1)` / `words.map(len(_))`。实参里出现裸 `_` 时，整段实参被包成一个形参名就叫 `_` 的匿名函数；外层若自己声明过 `_`，按原样当普通变量用，不参与改写。
+- **`f?()` 安全调用**：目标是 null 就整个调用跳过、给 null，实参一概不求值；不是 null 就照常调。能接在 `?.` 链上：`b?.get?()`、`p?.a?.b?()`、`ok.get?()` 都不炸。
+- **`impl T { func m() ... }` 扩展方法**：给内置类型或已有类挂方法，`self` 就是被调的那个值。等价于原有的 `func (T self) m()`，只是写法更像正经语言。`impl int` / `impl array` / `impl str` / `impl 自己的类` 都认。
+- **`a[1..=3]` 闭区间切片**：右端闭合，等价于 `a[1:4]`；`a[..=1]`（从头）、`a[1..=]`（到尾）也能写。步长为负时自动改成 `end - 1`。`a[1:3]` / `a[1..3]` 的老语义一个字没动。
+- **`switch case 1 => ...` 箭头分支**：`:` 和 `=>` 等价，表达式版和语句版都吃，`default =>` 同理。省一对括号、和 lambda 的箭头统一。
+
+顺带修掉两个被这轮功能照出来的老 bug：
+
+- `invokeFuncValueArgs` 走「只有一个 return 表达式」的快路径时没把 `ok` 置 true，导致 `f?()` 明明算出了结果却报 `?() call failed`。
+- 预扫 `prescanFuncs` 会把 `impl` 块里的 `func` 当成普通顶层函数登记一条 `params=0` 的空壳，和真定义签名不同、两条并存，`callFuncByName` 命中空壳就返回 0。现在预扫整块跳过 `impl`，`callFuncByName` 也优先取 body 非空的那条。
+
 ## 未发布 — worker 并发崩溃修复
 
 CI 的 windows job 里 `test/worker_sync.esc` 偶发 `0xC0000374`（堆损坏），本地连跑 20 次都不复现。换到 Linux 上用 ThreadSanitizer 压这个用例，一次抓出 **36 个 data race**，逐类修掉：

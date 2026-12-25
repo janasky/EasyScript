@@ -189,7 +189,7 @@
         },
         {
           "name": "keyword.control.flow.esc",
-          "match": "\\b(if|elif|else|while|until|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|when|try|catch|finally|throw|is|with|defer|yield|match|pass|using|replace|input|label|goto|and|or|not|async|await)\\b"
+          "match": "\\b(if|elif|else|while|until|do|for|foreach|in|return|break|continue|switch|case|default|fallthrough|when|try|catch|finally|throw|is|with|defer|yield|match|pass|using|replace|input|label|goto|and|or|not|async|await|impl)\\b"
         },
         {
           "comment": "repeat / loop：不是保留字，前面有点号时（\"ab\".repeat(3)）不当关键字",
