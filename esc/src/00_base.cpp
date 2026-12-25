@@ -332,6 +332,52 @@ struct ExitSignal {
     int code;
 };
 
+// ---- 线程本地容器（给 worker 用）----
+// MinGW + 静态链接时，线程里首次初始化的 thread_local 非平凡对象（vector / set / string…）
+// 会在线程退出时走 __cxa_thread_atexit 析构；老版本 gcc 上这条路径会二次释放，
+// 把堆写坏（CI 上就是 worker_basic / worker_sync 必崩、stdout 一个字都没 flush，rc=0xC0000374）。
+// 所以这些变量一律包一层「析构平凡」的壳：真正的容器放在堆上、永不回收
+// （每线程一份、进程结束就还给系统，量很小）。
+template <class T>
+struct TlsVec
+{
+    T *p = nullptr;
+    T &v()
+    {
+        if (!p) p = new T();
+        return *p;
+    }
+    T &get() { return v(); }
+    operator T &() { return v(); }   // 让 std::move(g_x)、传引用形参这类写法照旧可用
+    void push_back(const typename T::value_type &x) { v().push_back(x); }
+    void push_back(typename T::value_type &&x) { v().push_back(std::move(x)); }
+    void pop_back() { v().pop_back(); }
+    typename T::reference back() { return v().back(); }
+    typename T::const_reference back() const { return const_cast<TlsVec *>(this)->v().back(); }
+    bool empty() const { return p == nullptr || p->empty(); }   // 只读，不分配
+    size_t size() const { return p ? p->size() : 0; }
+    void clear()
+    {
+        if (p) p->clear();
+    }
+    void resize(size_t n) { v().resize(n); }
+    void reserve(size_t n) { v().reserve(n); }
+    typename T::reference operator[](size_t i) { return v()[i]; }
+    typename T::const_reference operator[](size_t i) const { return (*p)[i]; }
+    typename T::iterator begin() { return v().begin(); }
+    typename T::iterator end() { return v().end(); }
+    TlsVec &operator=(const T &x)
+    {
+        v() = x;
+        return *this;
+    }
+    TlsVec &operator=(T &&x)
+    {
+        v() = std::move(x);
+        return *this;
+    }
+};
+
 thread_local bool g_throwErrors = false;   // 在 try 块里：报错改成抛异常，交给 catch
 thread_local int g_tryDepth = 0;
 
@@ -354,7 +400,7 @@ std::mutex g_covMutex;
 thread_local int g_errorCount = 0;   // 本次运行累计报错条数，决定进程退出码（worker 各线程各算，错了靠 hasErr 回流）
 // 同一个位置同一条消息只打一遍：循环体里写错一行，以前会刷几十万条、
 // 控制台直接卡死（实测 30 万次循环喷出 46 MB 文本）。重复的只计数，末尾合并成一行。
-static thread_local std::set<std::string> g_errSeenKeys;
+thread_local TlsVec<std::set<std::string>> g_errSeenKeys;
 thread_local int g_errDupHidden = 0;       // 被合并掉的重复错误次数
 thread_local int g_errOverflow = 0;        // 超过打印上限、没显示出来的错误处数
 static const int kErrPrintMax = 200;
@@ -744,7 +790,7 @@ static std::mutex g_profMutex;
 
 struct ProfFrame { std::string key; long long t0; double childNs; };
 // 调用栈是「当前线程正在调谁」，必须每线程一份，不然 worker 会往主线程的栈里塞帧
-static thread_local std::vector<ProfFrame> g_profStack;
+static thread_local TlsVec<std::vector<ProfFrame>> g_profStack;
 
 static inline long long profNowNs()
 {
@@ -904,7 +950,7 @@ void perr(const char *fmt, ...)
     }
     // 去重 + 限条（普通执行路径同样要挡：循环里同一行报错会被重复触发）
     std::string key = std::to_string(g_errLine) + ":" + std::to_string(g_errCol) + ":" + std::string(buf);
-    if (!g_errSeenKeys.insert(key).second) { g_errDupHidden++; return; }
+    if (!g_errSeenKeys.get().insert(key).second) { g_errDupHidden++; return; }
     if ((int)g_errSeenKeys.size() > kErrPrintMax) { g_errOverflow++; g_errorCount++; return; }
 
     char head[64];

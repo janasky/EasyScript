@@ -901,10 +901,10 @@ inline Var makeVar(const std::string &name, Variant v, bool isConst = false, boo
 // 必须是 thread_local：worker 是真线程，共享同一个 vector 的话，两边同时 push_back
 // （扩容搬内存）或同时给同一个 Var 的 box 赋值，就是 Windows 上的 0xC0000374 堆损坏。
 // worker 启动时会拿到父线程这份表的克隆（每个 Var 各带独立 box），之后各写各的。
-thread_local std::vector<Var> scope;
+thread_local TlsVec<std::vector<Var>> scope;
 
 // ---------- defer：函数出口统一执行（后写的先执行）----------
-thread_local std::vector<std::vector<std::vector<Token>>> g_deferFrames;
+thread_local TlsVec<std::vector<std::vector<std::vector<Token>>>> g_deferFrames;
 thread_local std::vector<std::vector<Token>> *g_curDefers = nullptr;   // 正在录制的函数的 defer 列表
 
 // 当前是否处于「真正要执行」的分支：if/elif/else 里没命中的分支只解析不执行
@@ -2476,7 +2476,7 @@ static void sharedDeclareGlobal(const std::string &name, const Variant &init)
 const int MAX_CALL_DEPTH = 12000;      // 递归深度上限（每层是一个栈帧；exe 用 32MB 栈放着）
 
 // 正在执行的函数所属模块的顶层变量表（import 进来的模块函数读模块常量用）
-thread_local std::vector<std::shared_ptr<DictT>> g_modScope;
+thread_local TlsVec<std::vector<std::shared_ptr<DictT>>> g_modScope;
 
 // ---------- namespace ----------
 // 解析 namespace 块时，导出表放在 g_nsDict 里，函数/变量的登记名加 g_nsPrefix 前缀。
