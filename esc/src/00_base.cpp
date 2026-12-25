@@ -38,6 +38,39 @@
 #ifndef ESC_WASM
 #include <thread>   // wasi-sysroot 的 libc++ 编的时候没开线程支持，<thread> 直接 #error
 #endif
+#ifdef ESC_WASM
+// wasi 的 libc++ 编译时没开线程（_LIBCPP_HAS_NO_THREADS），<mutex> 里根本不定义 std::mutex /
+// std::lock_guard。wasm 是单线程，补一套空壳让带锁的代码原样编过，运行时就是直通。
+namespace std {
+struct mutex {
+    void lock() {}
+    void unlock() {}
+    bool try_lock() { return true; }
+};
+template <class _M> struct lock_guard {
+    explicit lock_guard(_M &) {}
+    lock_guard(_M &, bool) {}
+};
+template <class _M> struct unique_lock {
+    _M &m_;
+    explicit unique_lock(_M &m) : m_(m) {}
+    void lock() { m_.lock(); }
+    void unlock() { m_.unlock(); }
+};
+}  // namespace std
+// wasi 里没有线程，但 libc++abi 的 cxa_thread_atexit.o 仍引用这两个 TLS 接口
+// （只要程序里有带析构的 thread_local 就会把它拉进来）。补两个空桩，链接就能过；
+// wasm 是单线程，TLS 析构注册走不到这里。
+extern "C" int pthread_key_create(unsigned *key, void (*)(void *)) {
+    if (key) *key = 0;
+    return 0;
+}
+extern "C" int pthread_setspecific(unsigned key, const void *val) {
+    (void)key;
+    (void)val;
+    return 0;
+}
+#endif
 #include <ctime>
 #include <dirent.h>
 #include <sys/stat.h>
