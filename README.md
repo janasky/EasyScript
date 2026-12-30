@@ -2082,6 +2082,76 @@ print(p.label())                # ann/9
 `dict` `str` `chr` `int` `float` `decimal`、类名、结构体名都能当接收者。
 内建方法名优先：给数组加 `push` 不会盖掉原来的 `push`。
 
+### 0.66.0 六个标准库
+
+标准库从 49 个模块加到 55 个，全部是纯 `.esc`，`import "utf8.esc" as utf8` 就能用。
+
+**`utf8.esc`：按码点切字符、按显示宽度排版**（中文占 2 列，组合符占 0 列）：
+
+```esc
+import "utf8.esc" as utf8
+
+print(utf8.width("中文a"))               # 5
+print("[" + utf8.padRight("中", 4) + "]")  # [中  ]，补到 4 列
+print(utf8.truncWidth("中文abc", 3))     # 中（不切坏多字节字符）
+print(utf8.wrapWidth("中文中文中文", 4))   # [中文中, 文中文]
+```
+
+**`net.esc`：IPv4 整数运算与 CIDR**：
+
+```esc
+import "net.esc" as net
+
+print(str(net.toInt("192.168.1.1")))          # 3232235777
+print(net.network("192.168.1.77/24"))         # 192.168.1.0
+print(str(net.inCidr("10.1.2.3", "10.0.0.0/8")))  # 1
+print(str(net.isPrivate("172.20.1.1")))       # 1
+```
+
+**`xml.esc`：解析成 dict 树**（标签 / 属性 / 子节点 / 文本）：
+
+```esc
+import "xml.esc" as xml
+
+dict r = xml.parse("<root><a id='1'>hi</a></root>")
+dict a = xml.find(r, "a")
+print(a["tag"] + " " + xml.textOf(a) + " " + str(xml.attr(a, "id")))   # a hi 1
+```
+
+**`iter.esc`：惰性迭代链**，`take` / `drop` 真的提前停下：
+
+```esc
+import "iter.esc" as iter
+
+print(str(iter.of([1, 2, 3, 4]).map(x => x * 2).filter(x => x > 4).toArray()))  # [6, 8]
+print(str(iter.range2(1, 5).sum()))                                          # 10
+print(str(iter.of([5, 3, 9]).max()))                                         # 9
+```
+
+**`template.esc`：文本模板**，点号取值、过滤器、可嵌套条件块：
+
+```esc
+import "template.esc" as tpl
+
+dict v = {"name": "Bob", "user": {"city": "Kuaiji"}, "vip": 1}
+print(tpl.render("你好 {{name}}，来自 {{user.city}}", v))
+print(tpl.render("{{name|upper}}", v))                                  # BOB
+print(tpl.render("{% if vip %}VIP{% else %}普通{% endif %}", v))        # VIP
+```
+
+**`cache.esc`：带 TTL 的缓存**（秒为单位，`0` 表示永不过期）：
+
+```esc
+import "cache.esc" as cache
+
+let c = Cache(60)
+c.set("a", 1)
+print(str(c.getOr("b", () => 42)))   # 没有就算一次存下来
+print(str(c.stats()))                # {hits: .., misses: .., sets: .., evicted: .., size: ..}
+```
+
+每个库都配了用例与 baseline（`test/utf8lib.esc` 等），`run_all` 244 例全绿。
+
 ### 0.65.0 六项语法糖
 
 > 0.65.1 修掉一处连带问题：`float(v) % float(d)` 里的 `%` 会被当成后缀百分比（判定操作数起点时漏了类型关键字），现在 `a % float(b)` / `n % int(d)` 都按取模走，`p%` 那种后缀写法不变。
