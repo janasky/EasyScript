@@ -2,6 +2,15 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.66.1
+
+### 修：node 跑 wasm 工具随机段错误
+
+- 根因不在 `esc.wasm`，在 node 自带的 `node:wasi`。最小 3 行 wasm（只做一次 `write(1,...)`）配上 `new WASI({stdout:1, stderr:2})` 崩 10/10，去掉那两个数值 fd 参数后崩 0/10；完整 `esc.wasm` 同一份输入连跑 10 次，崩的次数在 0~10 之间随机变，之前「探针崩点漂移」「Linux 时好时坏」都是它。
+- 新增 `wasm/wasi-shim.mjs`：极简 WASI preview1 实现（只做 esc 真正会调的 `fd_write` / `fd_read` / `fd_stat` / `clock` / `random` / `args` / `environ` / `proc_exit`，其余回 `ENOSYS`）。`wasm/run-wasm.mjs` 改用它，不再 `import { WASI } from 'node:wasi'`，也不再打 ExperimentalWarning。
+- 实测：Windows 上 `--tool fmt|lint|doc` 与脚本模式各连跑 10 次，40/40 全过、输出全对（修前 fmt 必崩、doc 崩 7/10）。
+- `esc.wasm`、`docs/esc.wasm.gz`、浏览器 playground 都不用重编：playground 走的是 `wasm/playground.js` 里自带的 shim，从来没受影响。
+
 ## 0.66.0
 
 ### 六个新标准库（49 → 55）
