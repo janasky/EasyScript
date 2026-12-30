@@ -3396,13 +3396,22 @@ Variant Parser::parseAtom()
                 if (current.type == TOK_ELLIPSIS)
                 {
                     advance();
-                    Variant sv = parseExpr();
+                    bool svUnknown = false;
+                    Variant sv;
+                    {
+                        bool sv0 = g_checkUnknown;
+                        g_checkUnknown = false;
+                        sv = parseExpr();
+                        svUnknown = g_checkUnknown;
+                        g_checkUnknown = sv0;
+                    }
                     if (sv.tag == Variant::TAG_DICT)
                     {
                         DictT &sd = dictOf(sv);
                         for (size_t si = 0; si < sd.order.size(); si++) d[sd.order[si]] = sd.at(sd.order[si]);
                     }
-                    else perr("... in a dict literal needs a dict to spread\n");
+                    else if (!svUnknown)
+                        perr("... in a dict literal needs a dict to spread\n");
                     skipNewlines();
                     if (current.type == TOK_COMMA) { advance(); skipNewlines(); if (isListCloseTok(current.type)) break; continue; }
                     break;
@@ -3529,7 +3538,15 @@ Variant Parser::parseAtom()
                     if (current.type == TOK_IDENT) advance();
                 }
                 if (current.type == TOK_IN) advance();
-                Variant cit = parseExpr();
+                bool citUnknown = false;
+                Variant cit;
+                {
+                    bool sv0 = g_checkUnknown;
+                    g_checkUnknown = false;
+                    cit = parseExpr();
+                    citUnknown = g_checkUnknown;
+                    g_checkUnknown = sv0;
+                }
                 // 可选过滤条件：{x for x in xs if x > 0}
                 std::vector<Token> ccond;
                 bool hasCond = false;
@@ -3593,7 +3610,8 @@ Variant Parser::parseAtom()
                         cEmit(two ? Variant((long long)ck) : ch, ch);
                     }
                 }
-                else perr("comprehension needs an array, dict or string to iterate\n");
+                else if (!citUnknown)
+                    perr("comprehension needs an array, dict or string to iterate\n");
                 if (!frames.empty()) frames.back().resize(baseSz);
                 else if (scope.size() > baseSz) scope.resize(baseSz);   // 顶层推导：循环变量不留痕
                 {
@@ -3620,7 +3638,15 @@ Variant Parser::parseAtom()
             if (current.type == TOK_ELLIPSIS)
             {
                 advance();
-                Variant sv = parseExpr();
+                bool svUnknown = false;
+                Variant sv;
+                {
+                    bool sv0 = g_checkUnknown;
+                    g_checkUnknown = false;
+                    sv = parseExpr();
+                    svUnknown = g_checkUnknown;
+                    g_checkUnknown = sv0;
+                }
                 spreadCount++;
                 if (sv.tag == Variant::TAG_ARRAY)
                 {
@@ -3644,7 +3670,8 @@ Variant Parser::parseAtom()
                 else
                 {
                     allSpreadDict = false;
-                    perr("... can only spread array, dict or string\n");
+                    if (!svUnknown)
+                        perr("... can only spread array, dict or string\n");
                 }
                 skipNewlines();
                 if (current.type == TOK_COMMA) { advance(); skipNewlines(); if (isListCloseTok(current.type)) break; continue; }
@@ -5778,6 +5805,7 @@ Variant Parser::parsePrimary()
                 return parsePostfix(Variant(0LL));
             }
             // 预扫阶段变量还没有：下标 / 后缀照样吃掉，别把 ']' '!' '?' 留在流里
+            g_checkUnknown = true;   // 这次求值碰到未知名字，调用方的形状校验别当真
             return parsePostfix(Variant(0LL));
         }
 

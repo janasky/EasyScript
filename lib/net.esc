@@ -1,0 +1,196 @@
+# EasyScript 网络地址工具（IPv4 整数运算，不碰网卡）
+# import "net.esc" as net
+#
+# print(net.toInt("192.168.1.1"))                  # 3232235777
+# print(net.fromInt(3232235777))                   # 192.168.1.1
+# print(net.isPrivate("10.0.0.1"))                 # 1
+# print(net.inCidr("10.1.2.3", "10.0.0.0/8"))      # 1
+# print(net.network("192.168.1.77/24"))            # 192.168.1.0
+
+func _digits(str s) -> int {
+    if s.len() == 0 { return -1 }
+    int v = 0
+    int i = 0
+    while i < s.len() {
+        int d = ord(s[i:i + 1]) - 48
+        if d < 0 || d > 9 { return -1 }
+        v = v * 10 + d
+        i++
+    }
+    return v
+}
+
+func _numStr(int v) -> str {
+    if v == 0 { return "0" }
+    str out = ""
+    while v > 0 {
+        out = chr(48 + v % 10) + out
+        v = v / 10
+    }
+    return out
+}
+
+# "a.b.c.d" -> 整数；不合法返回 -1
+func toInt(str ip) -> int {
+    array p = ip.trim().split(".")
+    if p.len() != 4 { return -1 }
+    int n = 0
+    int i = 0
+    while i < 4 {
+        int v = _digits(p[i].trim())
+        if v < 0 || v > 255 { return -1 }
+        n = (n << 8) | v
+        i++
+    }
+    return n
+}
+
+# 整数 -> "a.b.c.d"（超出 32 位按低 32 位算）
+func fromInt(int n) -> str {
+    int v = n & 0xFFFFFFFF
+    return _numStr((v >> 24) & 255) + "." + _numStr((v >> 16) & 255) + "." + _numStr((v >> 8) & 255) + "." + _numStr(v & 255)
+}
+
+func isValid(str ip) -> int {
+    if toInt(ip) < 0 { return 0 }
+    return 1
+}
+
+# 掩码：bits 位前缀，例如 24 -> 255.255.255.0
+func maskBits(int bits) -> int {
+    if bits <= 0 { return 0 }
+    if bits >= 32 { return 0xFFFFFFFF }
+    return (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF
+}
+
+func mask(str bits) -> str {
+    int b = _digits(bits.trim())
+    if b < 0 { b = 0 }
+    return fromInt(maskBits(b))
+}
+
+# "a.b.c.d/n" 或 "a.b.c.d n" 拆开：返回 [ip, bits]
+func _split(str cidr) -> array {
+    str s = cidr.trim().replace(" ", "/")
+    int sl = s.find("/")
+    if sl < 0 {
+        return [s, 32]
+    }
+    str host = s[0:sl]
+    int b = _digits(s[sl + 1:].trim())
+    if b < 0 { b = 32 }
+    if b > 32 { b = 32 }
+    return [host.trim(), b]
+}
+
+func networkOf(str cidr) -> str {
+    array p = _split(cidr)
+    int ip = toInt(p[0])
+    if ip < 0 { return "" }
+    return fromInt(ip & maskBits(p[1]))
+}
+
+# network("192.168.1.77/24") 的别名
+func network(str cidr) -> str {
+    return networkOf(cidr)
+}
+
+func broadcastOf(str cidr) -> str {
+    array p = _split(cidr)
+    int ip = toInt(p[0])
+    if ip < 0 { return "" }
+    int m = maskBits(p[1])
+    return fromInt((ip & m) | ((~m) & 0xFFFFFFFF))
+}
+
+func broadcast(str cidr) -> str {
+    return broadcastOf(cidr)
+}
+
+# 可用主机数（/31 /32 按点对点与单机处理）
+func hostCount(str cidr) -> int {
+    array p = _split(cidr)
+    int b = p[1]
+    if b >= 32 { return 1 }
+    if b == 31 { return 2 }
+    int n = 1 << (32 - b)
+    return n - 2
+}
+
+func inCidr(str ip, str cidr) -> int {
+    array p = _split(cidr)
+    int a = toInt(ip)
+    if a < 0 { return 0 }
+    int m = maskBits(p[1])
+    int base = toInt(p[0])
+    if base < 0 { return 0 }
+    if (a & m) == (base & m) { return 1 }
+    return 0
+}
+
+# 10/8、172.16/12、192.168/16
+func isPrivate(str ip) -> int {
+    int n = toInt(ip)
+    if n < 0 { return 0 }
+    if ((n >> 24) & 255) == 10 { return 1 }
+    int o1 = (n >> 24) & 255
+    int o2 = (n >> 16) & 255
+    if o1 == 172 && o2 >= 16 && o2 <= 31 { return 1 }
+    if ((n >> 16) & 0xFFFF) == 0xC0A8 { return 1 }
+    return 0
+}
+
+func isLoopback(str ip) -> int {
+    int n = toInt(ip)
+    if n < 0 { return 0 }
+    if (n >> 24) == 127 { return 1 }
+    return 0
+}
+
+func isMulticast(str ip) -> int {
+    int n = toInt(ip)
+    if n < 0 { return 0 }
+    if (n >> 28) == 0xE { return 1 }
+    return 0
+}
+
+func isLinkLocal(str ip) -> int {
+    int n = toInt(ip)
+    if n < 0 { return 0 }
+    if ((n >> 16) & 0xFFFF) == 0xA9FE { return 1 }
+    return 0
+}
+
+# 公网地址：不是私有、不是回环、不是组播、不是链路本地、不是 0.0.0.0
+func isPublic(str ip) -> int {
+    int n = toInt(ip)
+    if n < 0 { return 0 }
+    if n == 0 { return 0 }
+    if isPrivate(ip) == 1 { return 0 }
+    if isLoopback(ip) == 1 { return 0 }
+    if isMulticast(ip) == 1 { return 0 }
+    if isLinkLocal(ip) == 1 { return 0 }
+    return 1
+}
+
+# "host:port" -> [host, port]，没有端口时 port 为 -1
+func splitHostPort(str s) -> array {
+    str t = s.trim()
+    int c = t.find(":")
+    if c < 0 { return [t, -1] }
+    int b = _digits(t[c + 1:].trim())
+    if b < 0 { return [t, -1] }
+    return [t[0:c].trim(), b]
+}
+
+# 端口是否合法
+func isValidPort(int p) -> int {
+    if p > 0 && p < 65536 { return 1 }
+    return 0
+}
+
+# 70000 以内端口的字符串形式，方便拼地址
+func portStr(int p) -> str {
+    if p < 0 { return "0" }
+    return _numStr(p)
+}

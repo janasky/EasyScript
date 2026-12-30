@@ -1,0 +1,194 @@
+# EasyScript UTF-8 工具（按码点算，不按字节算）
+# import "utf8.esc" as utf8
+#
+# print(utf8.len("中文a"))          # 3
+# print(utf8.width("中文a"))        # 5（中=2 文=2 a=1）
+# print(utf8.padRight("中", 4))     # "中" 后面补 2 个空格
+# print(utf8.truncWidth("中文a", 3))  # "中"
+
+# 字符串切成单个字符的数组
+func chars(str s) -> array {
+    array out = {}
+    int i = 0
+    while i < s.len() {
+        out.push(s[i:i + 1])
+        i++
+    }
+    return out
+}
+
+# 每个字符的码点
+func codes(str s) -> array {
+    array out = {}
+    int i = 0
+    while i < s.len() {
+        out.push(ord(s[i:i + 1]))
+        i++
+    }
+    return out
+}
+
+# 码点数组拼回字符串
+func fromCodes(array cp) -> str {
+    str out = ""
+    int i = 0
+    while i < cp.len() {
+        out = out + chr(cp[i])
+        i++
+    }
+    return out
+}
+
+# 字符数（等于 len(字符串)；名字不能叫 len，那样会撞内置函数）
+func charCount(str s) -> int {
+    return s.len()
+}
+
+# 单个码点的显示宽度：0=组合符 2=东亚宽字符/emoji 1=其他
+func charWidth(int cp) -> int {
+    if cp <= 0 { return 0 }
+    if cp < 32 { return 0 }
+    if cp >= 0x0300 && cp <= 0x036F { return 0 }
+    if cp >= 0x0483 && cp <= 0x0489 { return 0 }
+    if cp >= 0x200B && cp <= 0x200F { return 0 }
+    if cp >= 0x1100 && cp <= 0x115F { return 2 }
+    if cp == 0x2329 || cp == 0x232A { return 2 }
+    if cp >= 0x2E80 && cp <= 0xA4CF && cp != 0x303F { return 2 }
+    if cp >= 0xAC00 && cp <= 0xD7A3 { return 2 }
+    if cp >= 0xF900 && cp <= 0xFAFF { return 2 }
+    if cp >= 0xFE10 && cp <= 0xFE19 { return 2 }
+    if cp >= 0xFE30 && cp <= 0xFE6F { return 2 }
+    if cp >= 0xFF00 && cp <= 0xFF60 { return 2 }
+    if cp >= 0xFFE0 && cp <= 0xFFE6 { return 2 }
+    if cp >= 0x1F300 && cp <= 0x1F64F { return 2 }
+    if cp >= 0x1F900 && cp <= 0x1F9FF { return 2 }
+    if cp >= 0x20000 && cp <= 0x3FFFD { return 2 }
+    return 1
+}
+
+# 整串显示宽度（终端里占几列）
+func width(str s) -> int {
+    int w = 0
+    int i = 0
+    while i < s.len() {
+        w = w + charWidth(ord(s[i:i + 1]))
+        i++
+    }
+    return w
+}
+
+func _fill(str ch, int n) -> str {
+    str out = ""
+    int i = 0
+    while i < n {
+        out = out + ch
+        i++
+    }
+    return out
+}
+
+# 右侧补到 w 列
+func padRight(str s, int w, str ch = " ") -> str {
+    int d = w - width(s)
+    if d <= 0 { return s }
+    return s + _fill(ch, d)
+}
+
+# 左侧补到 w 列
+func padLeft(str s, int w, str ch = " ") -> str {
+    int d = w - width(s)
+    if d <= 0 { return s }
+    return _fill(ch, d) + s
+}
+
+# 居中补到 w 列
+func center(str s, int w, str ch = " ") -> str {
+    int d = w - width(s)
+    if d <= 0 { return s }
+    int l = d / 2
+    return _fill(ch, l) + s + _fill(ch, d - l)
+}
+
+# 按显示宽度截断，超了补 tail（tail 只在不超长时加）
+func truncWidth(str s, int w, str tail = "") -> str {
+    if width(s) <= w { return s }
+    str out = ""
+    int used = 0
+    int i = 0
+    while i < s.len() {
+        str c = s[i:i + 1]
+        int cw = charWidth(ord(c))
+        if used + cw > w { break }
+        out = out + c
+        used = used + cw
+        i++
+    }
+    if tail.len() > 0 && width(out + tail) <= w { out = out + tail }
+    return out
+}
+
+# 按显示宽度折行（按空格优先断，没有空格就硬断）
+func wrapWidth(str s, int w) -> array {
+    array out = {}
+    if w <= 0 { out.push(s); return out }
+    str line = ""
+    str word = ""
+    int i = 0
+    while i < s.len() {
+        str c = s[i:i + 1]
+        i++
+        if c == "\n" {
+            if word.len() > 0 { line = line + word; word = "" }
+            out.push(line)
+            line = ""
+            continue
+        }
+        if c == " " { word = word + " " }
+        else { word = word + c }
+        if width(line + word) > w {
+            if width(line) > 0 {
+                out.push(line)
+                line = ""
+            } else {
+                line = word
+                word = ""
+                out.push(line)
+                line = ""
+            }
+            continue
+        }
+        if c == " " { line = line + word; word = "" }
+    }
+    if word.len() > 0 { line = line + word }
+    if line.len() > 0 || out.len() == 0 { out.push(line) }
+    return out
+}
+
+# 前 i 个字符 / [a, b) 字符区间
+func charAt(str s, int i) -> str {
+    if s.len() == 0 { return "" }
+    int n = s.len()
+    if i < 0 { i = i + n }
+    if i < 0 || i >= n { return "" }
+    return s[i:i + 1]
+}
+
+func sliceChars(str s, int a, int b) -> str {
+    int n = s.len()
+    if a < 0 { a = a + n }
+    if b < 0 { b = b + n }
+    if a < 0 { a = 0 }
+    if b > n { b = n }
+    if b <= a { return "" }
+    return s[a:b]
+}
+
+# 是否是全 ASCII（判断能不能安全按字节处理）
+func isAscii(str s) -> int {
+    int i = 0
+    while i < s.len() {
+        if ord(s[i:i + 1]) > 127 { return 0 }
+        i++
+    }
+    return 1
+}

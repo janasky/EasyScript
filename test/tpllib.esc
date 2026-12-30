@@ -1,0 +1,17 @@
+import "lib/template.esc" as tpl
+
+dict v = {"name": "Bob", "age": 18, "user": {"city": "Kuaiji"}, "vip": 1, "tags": ["a", "b"]}
+print(tpl.render("你好 {{name}}，来自 {{user.city}}，{{age}} 岁", v))
+print(tpl.render("{{name|upper}} {{name|lower}} {{name|trim}}", v))
+print(tpl.render("{{tags|json}} {{age|len}} {{name|html}}", v))
+print(tpl.render("{% if vip %}VIP{% else %}普通{% endif %}", v))
+print(tpl.render("{% if nope %}有{% else %}没有{% endif %}", v))
+print(tpl.render("{% if! nope %}反向{% endif %}", v))
+print(tpl.render("{{missing}}/{{nope}}", v))
+print(tpl.render("{{missing}}/{{nope}}", v, "keep"))
+print(tpl.render("{% if a %}{% if b %}AB{% else %}A{% endif %}{% endif %}", {"a": 1, "b": 0}))
+dict r1 = {"age": 1}
+dict r2 = {"age": 2}
+print(str(tpl.renderAll("[{{age}}]", [r1, r2])))
+print(str(tpl.truthy(0)) + str(tpl.truthy(1)) + str(tpl.truthy("")) + str(tpl.truthy("x")) + str(tpl.truthy(null)))
+print(tpl.render("{{user}}", v))

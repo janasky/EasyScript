@@ -920,6 +920,11 @@ thread_local bool g_recOnly = false;
 // --check：只查语法。这个模式下 import 也要跟着展开，被导入模块的语法错才算查得出来
 bool g_checkMode = false;
 
+// --check 下变量一个都没真正声明，未定义的名字只能给占位值（int 0）。这时候再按「值必须是数组/字典」
+// 去校验就是瞎报：推导式迭代、... 展开都会误报。求值前清掉、求值后看这次有没有碰到未知名字，
+// 碰到了就跳过形状校验（真字面量给错类型照样报）。
+bool g_checkUnknown = false;
+
 // match 臂块体：块内最后一条「表达式语句」的值就是块的值（非空指针时每解析一条就记一次）
 Variant *g_blockValPtr = nullptr;
 thread_local bool g_blockHasVal = false;

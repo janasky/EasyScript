@@ -1,0 +1,195 @@
+# EasyScript 文本模板（{{变量}}、{{变量|过滤器}}、{% if %}/{% else %}/{% endif %}）
+# import "template.esc" as tpl
+#
+# dict v = {"name": "小明", "age": 18, "user": {"city": "绍兴"}, "vip": 1}
+# print(tpl.render("你好 {{name}}，来自 {{user.city}}", v))
+# print(tpl.render("{{name|upper}}", v))          # 过滤器
+# print(tpl.render("{% if vip %}VIP{% else %}普通{% endif %}", v))
+
+# 点号路径取值，取不到返回 null
+func lookup(dict vars, str path) {
+    var cur = vars
+    array parts = path.split(".")
+    int i = 0
+    while i < parts.len() {
+        str k = parts[i].trim()
+        if k.len() == 0 { return null }
+        if type(cur) != "dict" { return null }
+        dict d = cur
+        if !d.has(k) { return null }
+        cur = d[k]
+        i++
+    }
+    return cur
+}
+
+# 真假：null / 0 / "" / false / 空数组 / 空 dict 都算假
+func truthy(v) -> int {
+    if v == null { return 0 }
+    if type(v) == "int" { if v == 0 { return 0 }; return 1 }
+    if type(v) == "bool" { if v { return 1 }; return 0 }
+    if type(v) == "str" { if v.len() == 0 { return 0 }; return 1 }
+    if type(v) == "array" { if v.len() == 0 { return 0 }; return 1 }
+    if type(v) == "dict" { if v.keys().len() == 0 { return 0 }; return 1 }
+    return 1
+}
+
+func htmlEscape(str s) -> str {
+    str out = s.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out = out.replace(">", "&gt;")
+    out = out.replace("\"", "&quot;")
+    return out
+}
+
+# 过滤器：upper lower trim len html json 以及 padN（右补空格到 N 列，按字节算够用）
+func applyFilter(str f, v) -> str {
+    str s = str(v)
+    if f == "upper" { return s.upper() }
+    if f == "lower" { return s.lower() }
+    if f == "trim" { return s.trim() }
+    if f == "len" { return str(s.len()) }
+    if f == "html" { return htmlEscape(s) }
+    if f == "json" { return _json(v) }
+    return s
+}
+
+# 极简 JSON 编码（模板里 {{obj|json}} 用）
+func _json(v) -> str {
+    if v == null { return "null" }
+    str t = type(v)
+    if t == "str" {
+        str s = v.replace("\\", "\\\\")
+        s = s.replace("\"", "\\\"")
+        s = s.replace("\n", "\\n")
+        s = s.replace("\t", "\\t")
+        return "\"" + s + "\""
+    }
+    if t == "array" {
+        str out = "["
+        int i = 0
+        while i < v.len() {
+            if i > 0 { out = out + "," }
+            out = out + _json(v[i])
+            i++
+        }
+        return out + "]"
+    }
+    if t == "dict" {
+        str out = "{"
+        array ks = v.keys()
+        int i = 0
+        while i < ks.len() {
+            if i > 0 { out = out + "," }
+            out = out + "\"" + str(ks[i]) + "\":" + _json(v[ks[i]])
+            i++
+        }
+        return out + "}"
+    }
+    return str(v)
+}
+
+# 变量替换：{{a.b|upper}}
+func _subst(str tpl, dict vars, str missing) -> str {
+    str out = ""
+    int pos = 0
+    while pos <= tpl.len() {
+        str rest = tpl[pos:]
+        int a = rest.find("{{")
+        if a < 0 {
+            out = out + rest
+            break
+        }
+        int b = rest.find("}}")
+        if b < a + 2 {
+            out = out + rest
+            break
+        }
+        out = out + rest[0:a]
+        str body = rest[a + 2:b].trim()
+        array chain = body.split("|")
+        var v = lookup(vars, chain[0])
+        if v == null && missing != "" {
+            out = out + "{{" + body + "}}"
+        } elif v != null {
+            str s = str(v)
+            int i = 1
+            while i < chain.len() {
+                str fn = chain[i]
+                fn = fn.trim()
+                s = applyFilter(fn, v)
+                i++
+            }
+            out = out + s
+        }
+        pos = pos + b + 2
+    }
+    return out
+}
+
+# 条件块：{% if 路径 %}...{% else %}...{% endif %}（可嵌套，非递归求值）
+func _cond(str tpl, dict vars) -> str {
+    str out = ""
+    array stack = {}
+    int pos = 0
+    while pos <= tpl.len() {
+        str rest = tpl[pos:]
+        int a = rest.find("{%")
+        if a < 0 {
+            if _active(stack) == 1 { out = out + rest }
+            break
+        }
+        str text = rest[0:a]
+        if _active(stack) == 1 { out = out + text }
+        int b = rest.find("%}")
+        if b < a + 2 {
+            if _active(stack) == 1 { out = out + rest }
+            break
+        }
+        str tag = rest[a + 2:b].trim()
+        pos = pos + b + 2
+        if tag.startsWith("if ") {
+            int t = truthy(lookup(vars, tag[3:].trim()))
+            stack.push({"active": t, "taken": t, "else": 0})
+        } elif tag.startsWith("if!") {
+            int t = truthy(lookup(vars, tag[3:].trim()))
+            if t == 1 { t = 0 } else { t = 1 }
+            stack.push({"active": t, "taken": t, "else": 0})
+        } elif tag == "else" {
+            int n = stack.len()
+            if n > 0 {
+                if stack[n - 1]["taken"] == 1 {
+                    stack[n - 1]["active"] = 0
+                } else {
+                    stack[n - 1]["active"] = 1
+                    stack[n - 1]["taken"] = 1
+                }
+            }
+        } elif tag == "endif" {
+            if stack.len() > 0 { stack.pop() }
+        }
+        # 其他标签（{% for %} 之类）直接忽略
+    }
+    return out
+}
+
+func _active(array stack) -> int {
+    int i = 0
+    while i < stack.len() {
+        if stack[i]["active"] != 1 { return 0 }
+        i++
+    }
+    return 1
+}
+
+# 主入口：先跑条件块，再做变量替换
+func render(str tpl, dict vars, str missing = "") -> str {
+    return _subst(_cond(tpl, vars), vars, missing)
+}
+
+# 一批数据套同一个模板
+func renderAll(str tpl, array rows) -> array {
+    array out = {}
+    for r in rows { out.push(render(tpl, r)) }
+    return out
+}

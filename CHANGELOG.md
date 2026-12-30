@@ -2,6 +2,25 @@
 
 首份 CHANGELOG，从 0.16.0 开始记；更早的版本没有逐条留痕。
 
+## 0.65.2（未发布）
+
+### 六个新标准库（49 → 55）
+
+| 模块 | 干什么 | 入口 |
+|---|---|---|
+| `utf8.esc` | 按码点切字符、算终端显示宽度、按宽度补/截/折行 | charCount/width/charWidth/padRight/padLeft/center/truncWidth/wrapWidth/chars/codes/fromCodes/charAt/sliceChars/isAscii |
+| `net.esc` | IPv4 地址整数运算、CIDR、私有/回环/组播/链路本地判定、host:port 拆分 | toInt/fromInt/mask/network/broadcast/hostCount/inCidr/isPrivate/isPublic/splitHostPort |
+| `xml.esc` | 极简 XML 解析成 dict 树，带注释/声明/自闭合/实体处理 | parse/find/findAll/tags/attr/textOf/stringify/escape/unescape |
+| `iter.esc` | 惰性迭代链，`take`/`drop` 真提前停 | Iter.of/range/range2/chars/keys/repeat → map/filter/take/drop/flatten/uniq/enumerate/zip → toArray/count/first/last/sum/join/each/some/every/reduce/min/max/groupBy |
+| `template.esc` | 文本模板：`{{a.b}}`、`{{x\|upper/lower/trim/len/html/json}}`、`{% if %}/{% else %}/{% endif %}`/`{% if! %}`（可嵌套） | render/renderAll/lookup/truthy/htmlEscape |
+| `cache.esc` | 带 TTL 的内存缓存（秒级过期、续期、清理、命中统计） | Cache(秒) → set/get/has/ttl/touch/remove/prune/size/keys/clear/getOr/stats |
+
+各配 `test/<名>lib.esc` + baseline，`run_all` 从 238 例涨到 244 例，全绿；`fmt_check` 309 文件幂等。
+
+### 修 `--check` 的连带误报
+
+`esc --check` 时变量一个都没声明，未定义名字走占位值 `int 0`，于是「推导式迭代源」「`...` 数组展开」「`...` 字典展开」这三处形状校验会把 `[x for x in n]`、`[...xs]`、`{...d}` 误判成类型错，而真跑起来完全正常。现在加 `g_checkUnknown` 标记：校验前清零、求值后取回，未定义值时只跳过形状校验，真类型错（`[x for x in 5]`）照样报。
+
 ## 0.65.1
 
 - **修 `%` 的歧义**：`float(v) % float(d)` 会报「类型关键字后面要一个变量名」。判定 `%` 是取模还是后缀百分比的 `pctModFollow` 只认数字 / 字符串 / 标识符 / 括号 / 字面容器，没把类型关键字算进「操作数起点」，于是 `%` 被判成后缀百分比，整行拆成 `float(v) / 100.0` 再跟一条以 `float` 开头的语句。现在 `int` / `float` / `chr` / `str` / `array` / `dict` / `ptr` 都算操作数起点：`a % float(b)`、`n % int(d)` 一律按取模走；`p%`、`q% + 1` 这类接不上操作数的老写法一个字没动。用例 `test/percentcast.esc`。

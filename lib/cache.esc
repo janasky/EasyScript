@@ -1,0 +1,175 @@
+# EasyScript 带过期时间的缓存（内存里，进程退出即丢）
+# import "cache.esc" as cache
+#
+# let c = Cache(60)          # 默认 60 秒过期
+# c.set("a", 1)
+# print(c.get("a"))          # 1
+# c.set("b", 2, 5)           # 这个 5 秒后过期
+# print(c.has("b"))          # 1
+# print(c.getOr("c", () => 42))   # 没有就算一次存下来
+# print(str(c.stats()))
+#
+# 时间单位是秒；内部存毫秒时间戳，靠 now()
+
+class Cache {
+    int ttlMs = 60000
+    dict data = {}
+    int hits = 0
+    int misses = 0
+    int sets = 0
+    int evicted = 0
+
+    func init(int ttlSec = 60) {
+        if ttlSec < 0 { ttlSec = 0 }
+        this.ttlMs = ttlSec * 1000
+    }
+
+    func _key(k) -> str {
+        return str(k)
+    }
+
+    # ttlSec 传 -1 用默认值，传 0 表示永不过期
+    func set(k, v, int ttlSec = -1) {
+        str key = this._key(k)
+        int t = this.ttlMs
+        if ttlSec >= 0 { t = ttlSec * 1000 }
+        int exp = 0
+        if t > 0 { exp = now() + t }
+        this.data[key] = {"v": v, "exp": exp}
+        this.sets++
+    }
+
+    func _alive(dict slot) -> int {
+        if slot["exp"] == 0 { return 1 }
+        if now() < slot["exp"] { return 1 }
+        return 0
+    }
+
+    func get(k) {
+        str key = this._key(k)
+        if !this.data.has(key) {
+            this.misses++
+            return null
+        }
+        dict slot = this.data[key]
+        if this._alive(slot) == 0 {
+            this.data.remove(key)
+            this.evicted++
+            this.misses++
+            return null
+        }
+        this.hits++
+        return slot["v"]
+    }
+
+    # 只判在不在，不更新命中统计（顺手清掉过期项）
+    func has(k) -> int {
+        str key = this._key(k)
+        if !this.data.has(key) { return 0 }
+        dict slot = this.data[key]
+        if this._alive(slot) == 0 {
+            this.data.remove(key)
+            this.evicted++
+            return 0
+        }
+        return 1
+    }
+
+    # 剩余毫秒，不存在或已过期返回 -1，永不过期返回 0
+    func ttl(k) -> int {
+        str key = this._key(k)
+        if !this.data.has(key) { return -1 }
+        dict slot = this.data[key]
+        if slot["exp"] == 0 { return 0 }
+        int left = slot["exp"] - now()
+        if left < 0 { return -1 }
+        return left
+    }
+
+    # 手动续期，返回 1 表示续上了
+    func touch(k, int ttlSec = -1) -> int {
+        str key = this._key(k)
+        if !this.has(k) { return 0 }
+        int t = this.ttlMs
+        if ttlSec >= 0 { t = ttlSec * 1000 }
+        dict slot = this.data[key]
+        slot["exp"] = 0
+        if t > 0 { slot["exp"] = now() + t }
+        return 1
+    }
+
+    func remove(k) -> int {
+        str key = this._key(k)
+        if this.data.has(key) {
+            this.data.remove(key)
+            return 1
+        }
+        return 0
+    }
+
+    # 清掉已过期的，返回清掉几个
+    func prune() -> int {
+        array ks = {}
+        for k in this.data { ks.push(k) }
+        int n = 0
+        int i = 0
+        while i < ks.len() {
+            dict slot = this.data[ks[i]]
+            if this._alive(slot) == 0 {
+                this.data.remove(ks[i])
+                this.evicted++
+                n++
+            }
+            i++
+        }
+        return n
+    }
+
+    # 当前有效条目数（顺手清过期）
+    func size() -> int {
+        this.prune()
+        return this.data.len()
+    }
+
+    func keys() -> array {
+        this.prune()
+        array out = {}
+        for k in this.data { out.push(k) }
+        return out
+    }
+
+    # 全部清空
+    func clear() -> void {
+        array ks = {}
+        for k in this.data { ks.push(k) }
+        for k in ks { this.data.remove(k) }
+    }
+
+    # 取不到就调 fn 算一个存上（fn 不带参数）
+    func getOr(k, fn) {
+        var v = this.get(k)
+        if v != null { return v }
+        v = fn()
+        this.set(k, v)
+        return v
+    }
+
+    func stats() -> dict {
+        dict s = {
+            "hits": this.hits,
+            "misses": this.misses,
+            "sets": this.sets,
+            "evicted": this.evicted,
+            "size": this.data.len(),
+            "ttlSec": this.ttlMs / 1000
+        }
+        return s
+    }
+
+    func resetStats() -> void {
+        this.hits = 0
+        this.misses = 0
+        this.sets = 0
+        this.evicted = 0
+    }
+}

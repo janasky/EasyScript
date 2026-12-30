@@ -1,0 +1,22 @@
+import "lib/xml.esc" as xml
+
+print(xml.escape("<a & b>"))
+print(xml.unescape("&lt;a &amp; b&gt;"))
+str doc = "<root><a id='1' x='y z'>hi</a><b/><c><d>deep</d></c></root>"
+dict r = xml.parse(doc)
+print(str(xml.tags(r)))
+dict a = xml.find(r, "a")
+print(a["tag"] + " " + xml.textOf(a))
+print(str(xml.attr(a, "id")) + " [" + str(xml.attr(a, "x")) + "]")
+print(str(xml.attr(a, "nope")))
+print(str(xml.find(r, "nope")))
+print(str(xml.findAll(r, "d").len()))
+print(str(xml.findAll(r, "a").len()))
+print(xml.stringify(a))
+print(xml.stringify(r))
+# 注释、声明、自闭合、实体混在一起
+str doc2 = "<?xml version='1.0'?><!-- c --><p>a<em>b</em>c<br/>d</p>"
+dict r2 = xml.parse(doc2)
+print(xml.textOf(xml.find(r2, "p")))
+print(str(xml.tags(r2)))
+print(xml.stringify(r2))

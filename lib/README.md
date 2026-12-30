@@ -53,6 +53,12 @@ import "xxx.esc" as 别名            # 只给文件名：会自动搜 脚本目
 | graph.esc | 图算法（邻接表） | newGraph/fromEdges/addEdge/addEdgeW/vertexCount/edgeCount/degreeOf/neighborsOf、bfs/bfsPath/dfs/hasPath/dijkstra、topoSort/hasCycle、componentIds/components/componentCount、transpose/toString；图是 dict{"n","directed","adj","w"} |
 | trie.esc | 前缀树 | newTrie/trieOf/insert/has/startsWith/completions/countPrefix/longestPrefix/remove/words/count/clear/toString（内部是「前缀表 + 词表」，语义同字典树） |
 | lru.esc | LRU 缓存（class） | LRU(cap) → get/put/peek/has/remove/keys/oldest/newest/len/isEmpty/isFull/hitRate/stats/clear/toString |
+| utf8.esc | UTF-8 与显示宽度 | chars/codes/fromCodes/charCount/charWidth/width/padRight/padLeft/center/truncWidth/wrapWidth/charAt/sliceChars/isAscii |
+| net.esc | IPv4 地址运算 | toInt/fromInt/isValid/maskBits/mask/networkOf/network/broadcastOf/broadcast/hostCount/inCidr/isPrivate/isLoopback/isMulticast/isLinkLocal/isPublic/splitHostPort/isValidPort/portStr |
+| xml.esc | 极简 XML | escape/unescape/parse/attr/textOf/find/findAll/tags/stringify；节点是 dict{tag,attrs,children,text} |
+| iter.esc | 惰性迭代链（class） | Iter.of/range/range2/chars/keys/repeat → map/filter/take/drop/flatten/uniq/enumerate/zip → toArray/count/isEmpty/first/last/sum/join/each/some/every/reduce/min/max/groupBy/toDict |
+| template.esc | 文本模板 | render(支持 {{a.b}}、{{x|upper/lower/trim/len/html/json}}、{% if %}…{% else %}…{% endif %}/{% if! %})、renderAll、lookup、truthy、htmlEscape |
+| cache.esc | 带 TTL 的缓存（class） | Cache(ttl秒) → set/get/has/ttl/touch/remove/prune/size/keys/clear/getOr/stats/resetStats |
 | semver.esc | 语义化版本 | parse/valid/strOf/cmp/gt/gte/lt/lte/eq、satisfies(支持 ^ ~ >= <= > < = * x||)、bump(major/minor/patch)、diffKind、sortVersions |
 | pretty.esc | 结构化输出美化 | dump(单行)/show(缩进多行)/kvLines/treeLines(路径树)/tableRows(自动对齐)/summary |
 | diff.esc | 文本差异（逐行 LCS） | ops/changed/unified/stats/ratio/same/commonEnds；unified 输出 @@ 头，和 git diff 格式一致 |

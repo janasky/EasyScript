@@ -1,0 +1,228 @@
+# EasyScript 极简 XML（解析成 dict 树，够用不追求完备）
+# import "xml.esc" as xml
+#
+# dict doc = xml.parse("<r><a id=\"1\">hi</a><b/></r>")
+# print(doc["tag"])                 # r
+# print(xml.findAll(doc, "a")[0]["text"])   # hi
+# print(xml.attr(xml.find(doc, "a"), "id")) # 1
+#
+# 节点结构：{"tag": 名字, "attrs": {}, "children": [], "text": 直接文本}
+
+func escape(str s) -> str {
+    str out = s.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out = out.replace(">", "&gt;")
+    out = out.replace("\"", "&quot;")
+    return out
+}
+
+func unescape(str s) -> str {
+    str out = s.replace("&lt;", "<")
+    out = out.replace("&gt;", ">")
+    out = out.replace("&quot;", "\"")
+    out = out.replace("&apos;", "'")
+    out = out.replace("&amp;", "&")
+    return out
+}
+
+func _findFrom(str s, str sub, int from) -> int {
+    if from >= s.len() { return -1 }
+    int p = s[from:].find(sub)
+    if p < 0 { return -1 }
+    return from + p
+}
+
+func _node(str tag) -> dict {
+    return {"tag": tag, "attrs": {}, "children": [], "text": ""}
+}
+
+# 把空格分隔的 键="值" 串拆成 dict（值里可以有空格）
+func _attrs(str s) -> dict {
+    dict out = {}
+    int i = 0
+    int n = s.len()
+    while i < n {
+        while i < n && (s[i:i + 1] == " " || s[i:i + 1] == "\n" || s[i:i + 1] == "\t" || s[i:i + 1] == "\r") { i++ }
+        if i >= n { break }
+        str key = ""
+        while i < n && s[i:i + 1] != "=" && s[i:i + 1] != " " {
+            key = key + s[i:i + 1]
+            i++
+        }
+        if i < n && s[i:i + 1] == "=" {
+            i++
+            str q = s[i:i + 1]
+            str val = ""
+            if q == "\"" || q == "'" {
+                i++
+                while i < n && s[i:i + 1] != q {
+                    val = val + s[i:i + 1]
+                    i++
+                }
+                i++
+            } else {
+                while i < n && s[i:i + 1] != " " {
+                    val = val + s[i:i + 1]
+                    i++
+                }
+            }
+            if key.len() > 0 { out[key] = unescape(val) }
+        }
+    }
+    return out
+}
+
+# 解析整个文档，返回 #root 节点（children 是真顶层元素）
+func parse(str doc) -> dict {
+    dict root = _node("#root")
+    array stack = {root}
+    int pos = 0
+    while pos < doc.len() {
+        int lt = _findFrom(doc, "<", pos)
+        if lt < 0 {
+            _addText(stack, doc[pos:])
+            break
+        }
+        if lt > pos { _addText(stack, doc[pos:lt]) }
+        # 注释与声明直接跳过
+        if doc[lt:lt + 4] == "<!--" {
+            int ce = _findFrom(doc, "-->", lt + 4)
+            if ce < 0 { break }
+            pos = ce + 3
+            continue
+        }
+        if doc[lt:lt + 2] == "<?" {
+            int pe = _findFrom(doc, "?>", lt + 2)
+            if pe < 0 { break }
+            pos = pe + 2
+            continue
+        }
+        if doc[lt:lt + 2] == "<!" {
+            int de = _findFrom(doc, ">", lt + 2)
+            if de < 0 { break }
+            pos = de + 1
+            continue
+        }
+        int gt = _findFrom(doc, ">", lt)
+        if gt < 0 { break }
+        str inner = doc[lt + 1:gt].trim()
+        pos = gt + 1
+        if inner.len() == 0 { continue }
+        if inner[0:1] == "/" {
+            if stack.len() > 1 { stack.pop() }
+            continue
+        }
+        int selfClose = 0
+        if inner[inner.len() - 1:inner.len()] == "/" {
+            selfClose = 1
+            inner = inner[0:inner.len() - 1].trim()
+        }
+        str tag = inner
+        dict attrs = {}
+        int sp = -1
+        int i = 0
+        while i < inner.len() {
+            str c = inner[i:i + 1]
+            if c == " " || c == "\t" || c == "\n" || c == "\r" { sp = i; break }
+            i++
+        }
+        if sp > 0 {
+            tag = inner[0:sp]
+            attrs = _attrs(inner[sp:])
+        }
+        dict node = _node(tag)
+        node["attrs"] = attrs
+        dict par = stack[stack.len() - 1]
+        array kids = par["children"]
+        kids.push(node)
+        if selfClose == 0 { stack.push(node) }
+    }
+    return root
+}
+
+func _addText(array stack, str t) {
+    if t.len() == 0 { return }
+    str v = unescape(t)
+    if v.trim().len() == 0 { return }
+    dict cur = stack[stack.len() - 1]
+    cur["text"] = cur["text"] + v
+}
+
+func attr(dict node, str k) {
+    dict a = node["attrs"]
+    if a.has(k) { return a[k] }
+    return null
+}
+
+func textOf(dict node) -> str {
+    return node["text"]
+}
+
+# 广度优先找第一个 tag 匹配的节点
+func find(dict node, str tag) {
+    if node["tag"] == tag { return node }
+    array ch = node["children"]
+    int i = 0
+    while i < ch.len() {
+        var r = find(ch[i], tag)
+        if r != null { return r }
+        i++
+    }
+    return null
+}
+
+func findAll(dict node, str tag) -> array {
+    array out = {}
+    _collect(node, tag, out)
+    return out
+}
+
+func _collect(dict node, str tag, array out) {
+    if node["tag"] == tag { out.push(node) }
+    array ch = node["children"]
+    int i = 0
+    while i < ch.len() {
+        _collect(ch[i], tag, out)
+        i++
+    }
+}
+
+# 所有后代标签名（去重，按出现顺序）
+func tags(dict node) -> array {
+    array out = {}
+    dict seen = {}
+    _walkTags(node, out, seen)
+    return out
+}
+
+func _walkTags(dict node, array out, dict seen) {
+    array ch = node["children"]
+    int i = 0
+    while i < ch.len() {
+        str t = ch[i]["tag"]
+        if !seen.has(t) {
+            seen[t] = 1
+            out.push(t)
+        }
+        _walkTags(ch[i], out, seen)
+        i++
+    }
+}
+
+# 序列化回字符串
+func stringify(dict node) -> str {
+    if node["tag"] == "#root" {
+        str out = ""
+        for c in node["children"] { out = out + stringify(c) }
+        return out
+    }
+    str s = "<" + node["tag"]
+    dict a = node["attrs"]
+    array ks = a.keys()
+    for k in ks { s = s + " " + str(k) + "=\"" + escape(str(a[k])) + "\"" }
+    str body = escape(node["text"])
+    array ch = node["children"]
+    for c in ch { body = body + stringify(c) }
+    if body.len() == 0 { return s + "/>" }
+    return s + ">" + body + "</" + node["tag"] + ">"
+}

@@ -1,0 +1,14 @@
+&lt;a &amp; b&gt;
+<a & b>
+[root, a, b, c, d]
+a hi
+1 [y z]
+null
+null
+1
+1
+<a id="1" x="y z">hi</a>
+<root><a id="1" x="y z">hi</a><b/><c><d>deep</d></c></root>
+acd
+[p, em, br]
+<p>acd<em>b</em><br/></p>

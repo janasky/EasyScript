@@ -1,0 +1,12 @@
+你好 Bob，来自 Kuaiji，18 岁
+BOB bob Bob
+["a","b"] 2 Bob
+VIP
+没有
+反向
+/
+{{missing}}/{{nope}}
+A
+[[1], [2]]
+01010
+{city: Kuaiji}

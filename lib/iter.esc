@@ -1,0 +1,270 @@
+# EasyScript 惰性迭代链（a.of([...]).map(...).filter(...).toArray() 一行跑完）
+# import "iter.esc" as iter
+#
+# print(str(iter.of([1, 2, 3, 4]).map(x => x * 2).filter(x => x > 4).toArray()))
+# print(str(iter.of([1, 2, 3, 4, 5]).drop(1).take(2).toArray()))
+# print(str(iter.range(1, 5).sum()))
+#
+# take/drop 会真的提前停下（后面的元素不再经过 map/filter）
+
+class Iter {
+    array src = {}
+    array ops = {}
+
+    func init(array a) {
+        this.src = a
+        this.ops = {}
+    }
+
+    func addOp(str k, v) {
+        dict op = {"k": k, "v": v}
+        this.ops.push(op)
+        return this
+    }
+
+    func map(fn) {
+        return this.addOp("map", fn)
+    }
+
+    func filter(fn) {
+        return this.addOp("filter", fn)
+    }
+
+    func take(int n) {
+        return this.addOp("take", n)
+    }
+
+    func drop(int n) {
+        return this.addOp("drop", n)
+    }
+
+    func flatten() {
+        return this.addOp("flat", 0)
+    }
+
+    func uniq() {
+        return this.addOp("uniq", 0)
+    }
+
+    func enumerate() {
+        return this.addOp("enum", 0)
+    }
+
+    func zip(array other) {
+        return this.addOp("zip", other)
+    }
+
+    # 一次遍历跑完整条链
+    func toArray() -> array {
+        int takeN = -1
+        int dropN = 0
+        int wantEnum = 0
+        int wantFlat = 0
+        int wantUniq = 0
+        int wantZip = 0
+        array zOther = {}
+        int k = 0
+        while k < this.ops.len() {
+            dict op = this.ops[k]
+            str kk = op["k"]
+            if kk == "take" { takeN = op["v"] }
+            elif kk == "drop" { dropN = op["v"] }
+            elif kk == "enum" { wantEnum = 1 }
+            elif kk == "flat" { wantFlat = 1 }
+            elif kk == "uniq" { wantUniq = 1 }
+            elif kk == "zip" {
+                wantZip = 1
+                zOther = op["v"]
+            }
+            k++
+        }
+        array out = {}
+        dict seen = {}
+        int emitted = 0
+        int i = 0
+        while i < this.src.len() {
+            if takeN >= 0 && emitted >= takeN { break }
+            if i >= dropN {
+                var x = this.src[i]
+                int dead = 0
+                int j = 0
+                while j < this.ops.len() {
+                    dict op = this.ops[j]
+                    str kk = op["k"]
+                    if kk == "map" {
+                        var mf = op["v"]
+                        x = mf(x)
+                    } elif kk == "filter" {
+                        var ff = op["v"]
+                        if !ff(x) { dead = 1 }
+                    }
+                    j++
+                }
+                if wantZip == 1 && dead == 0 {
+                    if i < zOther.len() { x = [x, zOther[i]] } else { dead = 1 }
+                }
+                if dead == 0 && wantEnum == 1 { x = [i, x] }
+                if dead == 0 {
+                    if wantFlat == 1 && type(x) == "array" {
+                        int m = 0
+                        while m < x.len() {
+                            if wantUniq == 0 || !seen.has(str(x[m])) {
+                                seen[str(x[m])] = 1
+                                out.push(x[m])
+                                emitted++
+                            }
+                            m++
+                        }
+                    } elif wantUniq == 0 || !seen.has(str(x)) {
+                        seen[str(x)] = 1
+                        out.push(x)
+                        emitted++
+                    }
+                }
+            }
+            i++
+        }
+        return out
+    }
+
+    func count() -> int {
+        return this.toArray().len()
+    }
+
+    func isEmpty() -> int {
+        if this.toArray().len() == 0 { return 1 }
+        return 0
+    }
+
+    func first() {
+        array a = this.toArray()
+        if a.len() == 0 { return null }
+        return a[0]
+    }
+
+    func last() {
+        array a = this.toArray()
+        if a.len() == 0 { return null }
+        return a[a.len() - 1]
+    }
+
+    func sum() -> int {
+        int s = 0
+        for v in this.toArray() { s = s + v }
+        return s
+    }
+
+    func join(str sep) -> str {
+        return this.toArray().join(sep)
+    }
+
+    func each(fn) -> void {
+        for v in this.toArray() { fn(v) }
+    }
+
+    func some(fn) -> int {
+        for v in this.toArray() {
+            if fn(v) { return 1 }
+        }
+        return 0
+    }
+
+    func every(fn) -> int {
+        for v in this.toArray() {
+            if !fn(v) { return 0 }
+        }
+        return 1
+    }
+
+    func reduce(fn, init) {
+        var acc = init
+        for v in this.toArray() { acc = fn(acc, v) }
+        return acc
+    }
+
+    func min() {
+        array a = this.toArray()
+        if a.len() == 0 { return null }
+        var m = a[0]
+        for v in a { if v < m { m = v } }
+        return m
+    }
+
+    func max() {
+        array a = this.toArray()
+        if a.len() == 0 { return null }
+        var m = a[0]
+        for v in a { if v > m { m = v } }
+        return m
+    }
+
+    # 分组：fn 返回分组键，得到 {键: [元素...]}
+    func groupBy(fn) -> dict {
+        dict out = {}
+        for v in this.toArray() {
+            str k = str(fn(v))
+            if !out.has(k) { out[k] = [] }
+            out[k].push(v)
+        }
+        return out
+    }
+
+    func toDict(fn) -> dict {
+        dict out = {}
+        for v in this.toArray() { out[fn(v)] = v }
+        return out
+    }
+}
+
+# 单参版本：range(5) -> 0..4
+func range(int n) {
+    array out = {}
+    int i = 0
+    while i < n {
+        out.push(i)
+        i++
+    }
+    return Iter(out)
+}
+
+# 双参版本：range2(1, 5) -> 1..4
+func range2(int a, int b) {
+    array out = {}
+    int i = a
+    while i < b {
+        out.push(i)
+        i++
+    }
+    return Iter(out)
+}
+
+func of(array a) {
+    return Iter(a)
+}
+
+# 字符串按字符切
+func chars(str s) {
+    array out = {}
+    int i = 0
+    while i < s.len() {
+        out.push(s[i:i + 1])
+        i++
+    }
+    return Iter(out)
+}
+
+# dict 的键当序列
+func keys(dict d) {
+    return Iter(d.keys())
+}
+
+# 有界的重复
+func repeat(v, int n) {
+    array out = {}
+    int i = 0
+    while i < n {
+        out.push(v)
+        i++
+    }
+    return Iter(out)
+}
